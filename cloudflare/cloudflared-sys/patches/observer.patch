@@ -1,0 +1,87 @@
+--- a/connection/observer.go
++++ b/connection/observer.go
+@@ -3,6 +3,7 @@
+ import (
+ 	"net"
+ 	"strings"
++	"sync"
+ 
+ 	"github.com/google/uuid"
+ 	"github.com/rs/zerolog"
+@@ -18,11 +19,19 @@
+ 	observerChannelBufferSize = 16
+ )
+ 
++type sinkRegistration struct {
++	sink  EventSink
++	ready chan struct{}
++}
++
+ type Observer struct {
++	stop            chan struct{}
++	done            chan struct{}
++	closeOnce       sync.Once
+ 	log             *zerolog.Logger
+ 	metrics         *tunnelMetrics
+ 	tunnelEventChan chan Event
+-	addSinkChan     chan EventSink
++	addSinkChan     chan sinkRegistration
+ }
+ 
+ type EventSink interface {
+@@ -31,17 +40,28 @@
+ 
+ func NewObserver(log *zerolog.Logger) *Observer {
+ 	o := &Observer{
++		stop:            make(chan struct{}),
++		done:            make(chan struct{}),
+ 		log:             log,
+ 		metrics:         newTunnelMetrics(),
+ 		tunnelEventChan: make(chan Event, observerChannelBufferSize),
+-		addSinkChan:     make(chan EventSink, observerChannelBufferSize),
++		addSinkChan:     make(chan sinkRegistration, observerChannelBufferSize),
+ 	}
+ 	go o.dispatchEvents()
+ 	return o
+ }
+ 
+ func (o *Observer) RegisterSink(sink EventSink) {
+-	o.addSinkChan <- sink
++	ready := make(chan struct{})
++	select {
++	case o.addSinkChan <- sinkRegistration{sink: sink, ready: ready}:
++	case <-o.stop:
++		return
++	}
++	select {
++	case <-ready:
++	case <-o.stop:
++	}
+ }
+ 
+ func (o *Observer) logConnecting(connIndex uint8, address net.IP, protocol Protocol) {
+@@ -105,12 +125,22 @@
+ 	}
+ }
+ 
++// Close waits until every sink callback has returned. Producers may finish later.
++func (o *Observer) Close() {
++	o.closeOnce.Do(func() { close(o.stop) })
++	<-o.done
++}
++
+ func (o *Observer) dispatchEvents() {
++	defer close(o.done)
+ 	var sinks []EventSink
+ 	for {
+ 		select {
+-		case sink := <-o.addSinkChan:
+-			sinks = append(sinks, sink)
++		case <-o.stop:
++			return
++		case registration := <-o.addSinkChan:
++			sinks = append(sinks, registration.sink)
++			close(registration.ready)
+ 		case evt := <-o.tunnelEventChan:
+ 			for _, sink := range sinks {
+ 				sink.OnTunnelEvent(evt)

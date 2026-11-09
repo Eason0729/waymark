@@ -1,0 +1,39 @@
+{
+	"name": "waymark-dashboard",
+	"version": "0.0.1",
+	"private": true,
+	"type": "module",
+	"imports": {
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"dev": "vite dev",
+		"generate": "cargo run --manifest-path ../Cargo.toml -p waymark-management --example export_dashboard_api --locked && openapi-typescript ../target/dashboard/openapi.json -o ../target/dashboard/api.ts",
+		"build": "pnpm generate && vite build",
+		"check": "pnpm generate && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.tests.json",
+		"format": "prettier --write .",
+		"format:check": "prettier --check .",
+		"test": "playwright test"
+	},
+	"devDependencies": {
+		"@playwright/test": "^1.65.0",
+		"@sveltejs/adapter-static": "^4.0.1",
+		"@sveltejs/kit": "^3.0.0",
+		"@sveltejs/vite-plugin-svelte": "^7.2.0",
+		"@types/node": "^26.6.6",
+		"openapi-typescript": "^7.13.0",
+		"prettier": "^3.9.10",
+		"prettier-plugin-svelte": "^4.1.1",
+		"svelte": "^5.57.2",
+		"svelte-check": "^4.6.0",
+		"typescript": "^6.0.3",
+		"vite": "^8.3.0"
+	},
+	"volta": {
+		"node": "24.18.0"
+	},
+	"dependencies": {
+		"openapi-fetch": "^0.17.0"
+	},
+	"packageManager": "pnpm@11.1.2"
+}

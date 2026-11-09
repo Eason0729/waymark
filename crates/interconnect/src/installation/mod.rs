@@ -1,0 +1,324 @@
+//! Installation HTTP exchanges and crash recovery shared by Edge and Devkit.
+//! The state file contains credentials. Its separate lock stays held across atomic replacements.
+mod storage;
+use rustls_platform_verifier::BuilderVerifierExt;
+use serde::{Deserialize, Serialize};
+use std::{path::Path, time::Duration};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use url::Url;
+use waymark_protocol::InstallationCredential;
+use zeroize::Zeroizing;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("installation state is already in use")]
+    InUse,
+    #[error("installation state could not be read or saved")]
+    Storage(#[source] std::io::Error),
+    #[error("installation state is invalid or belongs to another Core")]
+    InvalidState,
+    #[error("Core must be an HTTPS origin (HTTP is allowed on loopback)")]
+    InvalidCore,
+    #[error("Core returned an invalid installation response")]
+    InvalidResponse,
+    #[error("could not contact Core; retry with the same state file")]
+    Transport,
+    #[error("Core rejected the installation request (HTTP {0})")]
+    Rejected(u16),
+}
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    installation_token: String,
+    url: String,
+    expires_at: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Access {
+    access_token: String,
+    expires_at: String,
+}
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    core: String,
+    pending: Option<Pending>,
+    client_id: Option<String>,
+    refresh_token: Option<String>,
+    request_id: Option<String>,
+    access: Option<Access>,
+}
+#[derive(Deserialize)]
+struct Created {
+    installation_token: String,
+    url: String,
+    expires_at: String,
+}
+#[derive(Deserialize)]
+struct Confirmation {
+    client_id: String,
+    refresh_token: String,
+}
+#[derive(Deserialize)]
+struct Rotation {
+    refresh_token: String,
+    access_token: String,
+    expires_at: String,
+}
+
+pub struct Installation {
+    core: Url,
+    http: reqwest::Client,
+    store: storage::Store,
+    state: State,
+}
+impl Installation {
+    /// Read the installation address and ID without taking credential ownership.
+    /// Atomic state replacement permits concurrent readers while the daemon rotates tokens.
+    pub fn identity(path: impl AsRef<Path>) -> Result<(Url, String), Error> {
+        let state = storage::load(path.as_ref())?.ok_or(Error::InvalidState)?;
+        let core = validate_core(&state.core)?;
+        let client_id = state
+            .client_id
+            .filter(|id| !id.is_empty())
+            .ok_or(Error::InvalidState)?;
+        if state.refresh_token.is_none() {
+            return Err(Error::InvalidState);
+        }
+        Ok((core, client_id))
+    }
+    pub fn open(core: &str, path: impl AsRef<Path>) -> Result<Self, Error> {
+        let core = validate_core(core)?;
+        let store = storage::Store::open(path.as_ref())?;
+        let state = store.load()?.unwrap_or_default();
+        Self::from_state(core, store, state)
+    }
+
+    /// Load Core's address and credentials from an existing installation.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
+        let store = storage::Store::open(path.as_ref())?;
+        let state = store.load()?.ok_or(Error::InvalidState)?;
+        let core = validate_core(&state.core)?;
+        Self::from_state(core, store, state)
+    }
+
+    pub fn core_url(&self) -> &Url {
+        &self.core
+    }
+
+    fn from_state(core: Url, store: storage::Store, mut state: State) -> Result<Self, Error> {
+        if !state.core.is_empty() && state.core != core.as_str() {
+            return Err(Error::InvalidState);
+        }
+        state.core = core.to_string();
+        if state.refresh_token.is_some() != state.client_id.is_some()
+            || state.request_id.is_some() && state.refresh_token.is_none()
+            || state.pending.is_some() && state.refresh_token.is_some()
+        {
+            return Err(Error::InvalidState);
+        }
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Error::Transport)?
+        .with_platform_verifier()
+        .map_err(|_| Error::Transport)?
+        .with_no_client_auth();
+        let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|_| Error::Transport)?;
+        Ok(Self {
+            core,
+            http,
+            store,
+            state,
+        })
+    }
+    fn endpoint(&self, path: &str) -> Url {
+        self.core.join(path).expect("fixed endpoint")
+    }
+    fn save(&self) -> Result<(), Error> {
+        self.store.save(&self.state)
+    }
+
+    /// Save the confirmation secret before returning the URL for display.
+    pub async fn approval_url(&mut self) -> Result<Option<String>, Error> {
+        if self.state.refresh_token.is_some() {
+            self.save()?;
+            return Ok(None);
+        }
+        if let Some(pending) = &self.state.pending
+            && expires(&pending.expires_at)? > OffsetDateTime::now_utc()
+        {
+            self.save()?;
+            return Ok(Some(pending.url.clone()));
+        }
+        let response = self
+            .http
+            .post(self.endpoint("/interconnect/install"))
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if response.status() != reqwest::StatusCode::CREATED {
+            return Err(Error::Rejected(response.status().as_u16()));
+        }
+        let created: Created = decode(response).await?;
+        let url = Url::parse(&created.url).map_err(|_| Error::InvalidResponse)?;
+        if url.origin() != self.core.origin()
+            || created.installation_token.is_empty()
+            || expires(&created.expires_at)? <= OffsetDateTime::now_utc()
+        {
+            return Err(Error::InvalidResponse);
+        }
+        self.state.pending = Some(Pending {
+            installation_token: created.installation_token,
+            url: created.url,
+            expires_at: created.expires_at,
+        });
+        self.save()?;
+        Ok(self
+            .state
+            .pending
+            .as_ref()
+            .map(|pending| pending.url.clone()))
+    }
+    /// A pending response leaves the saved installation token available for the next poll.
+    pub async fn confirm(&mut self) -> Result<bool, Error> {
+        if self.state.refresh_token.is_some() {
+            self.save()?;
+            return Ok(true);
+        }
+        let pending = self.state.pending.as_ref().ok_or(Error::InvalidState)?;
+        let response = self
+            .http
+            .post(self.endpoint("/interconnect/confirm"))
+            .json(&serde_json::json!({"installation_token":pending.installation_token}))
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if response.status() == reqwest::StatusCode::ACCEPTED {
+            return Ok(false);
+        }
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::Rejected(response.status().as_u16()));
+        }
+        let value: Confirmation = decode(response).await?;
+        if value.client_id.is_empty() || value.refresh_token.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        self.state.client_id = Some(value.client_id);
+        self.state.refresh_token = Some(value.refresh_token);
+        self.state.pending = None;
+        self.save()?;
+        Ok(true)
+    }
+    /// Persist the old token and request ID before rotating. Restart retries that exact operation.
+    pub async fn credential(&mut self) -> Result<InstallationCredential, Error> {
+        if self.state.request_id.is_none() {
+            if let Some(access) = &self.state.access
+                && expires(&access.expires_at)?
+                    > OffsetDateTime::now_utc() + time::Duration::minutes(5)
+            {
+                self.save()?;
+                return self.current_credential();
+            }
+            if self.state.refresh_token.is_none() {
+                return Err(Error::InvalidState);
+            }
+            self.state.request_id = Some(uuid::Uuid::new_v4().to_string());
+        }
+        self.save()?;
+        let response = self.http.post(self.endpoint("/interconnect/refresh"))
+            .json(&serde_json::json!({"refresh_token":self.state.refresh_token,"request_id":self.state.request_id}))
+            .send().await.map_err(|_| Error::Transport)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(Error::Rejected(response.status().as_u16()));
+        }
+        let value: Rotation = decode(response).await?;
+        if value.refresh_token.is_empty()
+            || value.access_token.is_empty()
+            || expires(&value.expires_at)? <= OffsetDateTime::now_utc()
+        {
+            return Err(Error::InvalidResponse);
+        }
+        self.state.refresh_token = Some(value.refresh_token);
+        self.state.access = Some(Access {
+            access_token: value.access_token,
+            expires_at: value.expires_at,
+        });
+        self.state.request_id = None;
+        self.save()?;
+        self.current_credential()
+    }
+    fn current_credential(&self) -> Result<InstallationCredential, Error> {
+        let access = self.state.access.as_ref().ok_or(Error::InvalidState)?;
+        Ok(InstallationCredential {
+            client_id: self.state.client_id.clone().ok_or(Error::InvalidState)?,
+            access_token: access.access_token.clone(),
+            expires_at: Some(expires(&access.expires_at)?.into()),
+        })
+    }
+}
+fn validate_core(core: &str) -> Result<Url, Error> {
+    let core = Url::parse(core).map_err(|_| Error::InvalidCore)?;
+    let loopback = matches!(core.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if !(core.scheme() == "https" || core.scheme() == "http" && loopback)
+        || !core.username().is_empty()
+        || core.password().is_some()
+        || core.path() != "/"
+        || core.query().is_some()
+        || core.fragment().is_some()
+    {
+        return Err(Error::InvalidCore);
+    }
+    Ok(core)
+}
+
+fn expires(value: &str) -> Result<OffsetDateTime, Error> {
+    OffsetDateTime::parse(value, &Rfc3339).map_err(|_| Error::InvalidResponse)
+}
+async fn decode<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T, Error> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+        if bytes.len() + chunk.len() > 16 * 1024 {
+            return Err(Error::InvalidResponse);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn core_url_and_state_identity_are_checked_before_network_requests() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/client-installation/unit");
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
+        for url in [
+            "http://example.com",
+            "https://name:secret@example.com",
+            "https://example.com/path",
+            "https://example.com/?secret=value",
+            "https://example.com/#fragment",
+        ] {
+            assert!(matches!(
+                Installation::open(url, dir.path().join("state.json")),
+                Err(Error::InvalidCore)
+            ));
+        }
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, b"damaged state").unwrap();
+        assert!(matches!(
+            Installation::open("https://example.com", &path),
+            Err(Error::InvalidState)
+        ));
+    }
+}

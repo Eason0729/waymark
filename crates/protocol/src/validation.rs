@@ -1,0 +1,125 @@
+use std::collections::HashSet;
+
+use crate::{ErrorCode, OperationError};
+
+fn invalid(reason: &str) -> OperationError {
+    OperationError::new(ErrorCode::InvalidArgument, reason)
+}
+
+pub fn hostname(host: &str) -> Result<(), OperationError> {
+    if host.len() > 253 || host.is_empty() || !host.is_ascii() {
+        return Err(invalid("hostname_invalid"));
+    }
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        {
+            return Err(invalid("hostname_invalid"));
+        }
+    }
+    Ok(())
+}
+
+/// Return a normalized request path for route and policy selection.
+pub fn canonical_path(path: &str) -> Result<String, OperationError> {
+    if !path.starts_with('/')
+        || path.contains("//")
+        || path.contains(['?', '#', '\\', ';'])
+        || !path.is_ascii()
+        || path.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return Err(invalid("path_invalid"));
+    }
+    let bytes = path.as_bytes();
+    let mut result = String::with_capacity(path.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'%' {
+            result.push(bytes[index] as char);
+            index += 1;
+            continue;
+        }
+        if index + 2 >= bytes.len()
+            || !bytes[index + 1].is_ascii_hexdigit()
+            || !bytes[index + 2].is_ascii_hexdigit()
+        {
+            return Err(invalid("path_invalid"));
+        }
+        let value = u8::from_str_radix(&path[index + 1..index + 3], 16)
+            .map_err(|_| invalid("path_invalid"))?;
+        if value <= 0x1f
+            || value == 0x7f
+            || matches!(value, b'/' | b'\\' | b'.' | b'%' | b'?' | b'#' | b';')
+        {
+            return Err(invalid("path_invalid"));
+        }
+        if value.is_ascii_alphanumeric() || b"-._~".contains(&value) {
+            result.push(value as char);
+        } else {
+            result.push_str(&format!("%{value:02X}"));
+        }
+        index += 3;
+    }
+    if result.split('/').any(|s| s == "." || s == "..") {
+        return Err(invalid("path_invalid"));
+    }
+    Ok(result)
+}
+
+pub fn path(path: &str) -> Result<(), OperationError> {
+    canonical_path(path).map(|_| ())
+}
+
+pub fn paths(paths: &[String]) -> Result<(), OperationError> {
+    if paths.is_empty() {
+        return Err(invalid("paths_empty"));
+    }
+    let mut seen = HashSet::new();
+    for path in paths {
+        if canonical_path(path)? != *path || !seen.insert(path) {
+            return Err(invalid("path_invalid"));
+        }
+    }
+    Ok(())
+}
+
+pub fn matching_path<'a>(paths: &'a [String], request_path: &str) -> Option<&'a str> {
+    paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| path_matches(p, request_path))
+        .max_by_key(|p| p.len())
+}
+pub fn path_matches(prefix: &str, path: &str) -> bool {
+    path == prefix
+        || prefix == "/"
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|tail| prefix.ends_with('/') || tail.starts_with('/'))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn segment_boundaries_and_encoded_paths() {
+        assert!(path_matches("/api", "/api/a"));
+        assert!(!path_matches("/api", "/apiculture"));
+        assert_eq!(canonical_path("/%61dmin").unwrap(), "/admin");
+        for path in [
+            "/a/../b",
+            "/a%2fb",
+            "/%252e",
+            "/a//b",
+            "/admin;alias",
+            "/a%00",
+        ] {
+            assert!(canonical_path(path).is_err());
+        }
+        assert!(hostname("*.example.com").is_err());
+    }
+}

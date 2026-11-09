@@ -1,0 +1,39 @@
+[package]
+name = "waymark-interconnect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+rustls-platform-verifier.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+url.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+waymark-http.workspace = true
+axum.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+# Enable a Rustls crypto provider for tokio-tungstenite's TLS connector.
+rustls.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tonic.workspace = true
+tower.workspace = true
+waymark-protocol.workspace = true
+
+[lints]
+workspace = true
+
+
+[dev-dependencies]
+tempfile.workspace = true

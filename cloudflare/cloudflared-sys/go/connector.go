@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/cloudflare/cloudflared/client"
+	"github.com/cloudflare/cloudflared/config"
+	"github.com/cloudflare/cloudflared/connection"
+	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
+	"github.com/cloudflare/cloudflared/features"
+	"github.com/cloudflare/cloudflared/ingress"
+	"github.com/cloudflare/cloudflared/ingress/origins"
+	"github.com/cloudflare/cloudflared/orchestration"
+	"github.com/cloudflare/cloudflared/signal"
+	"github.com/cloudflare/cloudflared/supervisor"
+	"github.com/cloudflare/cloudflared/tlsconfig"
+	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/rs/zerolog"
+)
+
+// connectorConfig holds decoded tunnel credentials and the local ingress service value.
+type connectorConfig struct {
+	credentials connection.Credentials
+	service     string
+}
+
+// connectorFailure exposes a non-sensitive stage without leaking credentials or URLs.
+type connectorFailure struct {
+	stage uint32
+	err   error
+}
+
+// These values mirror the public C ABI failure-stage constants.
+const (
+	failureFeatures uint32 = iota + 1
+	failureClientConfig
+	failureIngress
+	failureOrchestrator
+	failureProtocol
+	failureTLS
+	failureTunnel
+)
+
+func (e *connectorFailure) Error() string { return e.err.Error() }
+func (e *connectorFailure) Unwrap() error { return e.err }
+
+func failure(stage uint32, err error) error { return &connectorFailure{stage: stage, err: err} }
+
+func parseConfig(token, service string) (connectorConfig, error) {
+	var tunnelToken connection.TunnelToken
+	decoded, err := base64.StdEncoding.DecodeString(token)
+	if err != nil || json.Unmarshal(decoded, &tunnelToken) != nil || tunnelToken.AccountTag == "" ||
+		len(tunnelToken.TunnelSecret) == 0 || tunnelToken.TunnelID == uuid.Nil {
+		return connectorConfig{}, errors.New("invalid tunnel credential")
+	}
+	u, err := url.Parse(service)
+	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		!((u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && (u.Path == "" || u.Path == "/") ||
+			u.Scheme == "unix" && u.Path != "") {
+		return connectorConfig{}, errors.New("invalid local ingress")
+	}
+	return connectorConfig{credentials: tunnelToken.Credentials(), service: service}, nil
+}
+
+// runConnector uses the daemon API, without CLI signal handlers, metrics listeners or updates.
+func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	if ctx.Err() != nil {
+		return nil
+	}
+	log := zerolog.Nop()
+	observer := connection.NewObserver(&log)
+	// The committed observer patch adds Close so callback storage can be released safely.
+	defer observer.Close()
+	var mutex sync.Mutex
+	connected := make(map[uint8]bool)
+	observer.RegisterSink(connection.EventSinkFunc(func(event connection.Event) {
+		mutex.Lock()
+		defer mutex.Unlock()
+		switch event.EventType {
+		case connection.Connected:
+			connected[event.Index] = true
+		case connection.Disconnected, connection.Reconnecting, connection.Unregistering:
+			delete(connected, event.Index)
+		default:
+			return
+		}
+		status := statusDisconnected
+		if len(connected) != 0 {
+			status = statusConnected
+		}
+		notify(status, uint32(len(connected)))
+	}))
+	selector, err := features.NewFeatureSelector(ctx, cfg.credentials.AccountTag, nil, false, &log)
+	if err != nil {
+		return failure(failureFeatures, err)
+	}
+	clientConfig, err := client.NewConfig("2026.10.3", runtime.GOOS+"_"+runtime.GOARCH, selector)
+	if err != nil {
+		return failure(failureClientConfig, err)
+	}
+	orchestrator, dialer, err := newOrchestrator(ctx, cfg.service, &log)
+	if err != nil {
+		return err
+	}
+	dns := origins.NewDNSResolverService(origins.NewDNSDialer(), &log, origins.NewMetrics(prometheus.NewRegistry()))
+	protocol, err := connection.NewProtocolSelector("auto", &log)
+	if err != nil {
+		return failure(failureProtocol, err)
+	}
+	tlsConfigs := make(map[connection.Protocol]*tls.Config)
+	for _, p := range connection.ProtocolList {
+		settings := p.TLSSettings()
+		tlsConfig, err := tlsconfig.CreateTunnelConfig("", settings.ServerName)
+		if err != nil {
+			return failure(failureTLS, err)
+		}
+		tlsConfig.NextProtos = settings.NextProtos
+		tlsConfigs[p] = tlsConfig
+	}
+	region := cfg.credentials.Endpoint
+	tunnelConfig := &supervisor.TunnelConfig{
+		ClientConfig: clientConfig, GracePeriod: 3 * time.Second, Region: region,
+		EdgeIPVersion: allregions.Auto, HAConnections: 4, Log: &log, Observer: observer,
+		ReportedVersion: "2026.10.3", Retries: 5, MaxEdgeAddrRetries: 8,
+		NamedTunnel:      &connection.TunnelProperties{Credentials: cfg.credentials},
+		ProtocolSelector: protocol, EdgeTLSConfigs: tlsConfigs,
+		RPCTimeout: 5 * time.Second, WriteStreamTimeout: 30 * time.Second,
+		QUICConnectionLevelFlowControlLimit: 30 * 1024 * 1024,
+		QUICStreamLevelFlowControlLimit:     6 * 1024 * 1024,
+		NoPrechecks:                         true, OriginDNSService: dns, OriginDialerService: dialer,
+	}
+	err = supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, signal.New(make(chan struct{})), make(chan struct{}))
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err != nil {
+		return failure(failureTunnel, err)
+	}
+	return nil
+}
+
+func newOrchestrator(ctx context.Context, service string, log *zerolog.Logger) (*orchestration.Orchestrator, *ingress.OriginDialerService, error) {
+	rules, err := ingress.ParseIngress(&config.Configuration{
+		Ingress: []config.UnvalidatedIngressRule{{Service: service}},
+	})
+	if err != nil {
+		return nil, nil, failure(failureIngress, err)
+	}
+	warp := ingress.NewWarpRoutingConfig(&config.WarpRoutingConfig{})
+	dialer := ingress.NewOriginDialer(ingress.OriginConfig{DefaultDialer: ingress.NewDialer(warp), TCPWriteTimeout: 30 * time.Second}, log)
+	// Every request enters this process's proxy, including after remote configuration updates.
+	orchestrator, err := orchestration.NewOrchestrator(ctx, &orchestration.Config{
+		Ingress: &rules, WarpRouting: warp, OriginDialerService: dialer,
+	}, nil, rules.Rules, log)
+	if err != nil {
+		return nil, nil, failure(failureOrchestrator, err)
+	}
+	return orchestrator, dialer, nil
+}

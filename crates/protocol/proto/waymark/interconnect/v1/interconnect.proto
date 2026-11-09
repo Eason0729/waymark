@@ -1,0 +1,89 @@
+syntax = "proto3";
+package waymark.interconnect.v1;
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+
+service Interconnect {
+  rpc GetTunnel(google.protobuf.Empty) returns (Tunnel);
+  rpc AddRoute(AddRouteRequest) returns (Route);
+  rpc UpdateRoute(UpdateRouteRequest) returns (Route);
+  rpc Connect(stream ClientEvent) returns (stream ServerEvent);
+  rpc Authenticate(SsoToken) returns (Authentication);
+  rpc Logout(SsoToken) returns (google.protobuf.Empty);
+}
+
+message Tunnel {
+  string id = 1;
+  string token = 2;
+}
+message Route {
+  string id = 1;
+  string hostname = 2;
+  repeated string paths = 3;
+  reserved 4, 5, 6, 7, 9;
+  reserved "active", "expires_at", "owner_user_id";
+  string client_id = 8;
+}
+message AddRouteRequest {
+  reserved 1;
+  reserved "request_id";
+  string hostname = 2;
+  repeated string paths = 3;
+  reserved 4;
+}
+message UpdateRouteRequest {
+  reserved 1;
+  reserved "request_id";
+  string id = 2;
+  repeated string paths = 3;
+}
+message Open {
+  repeated string active_ids = 1;
+  reserved 2;
+}
+message Activity {
+  string id = 1;
+  bool active = 2;
+}
+message ClientEvent {
+  oneof event {
+    Open open = 1;
+    Activity activity = 2;
+  }
+}
+message State {
+  repeated Route routes = 1;
+}
+message Deleted {
+  string id = 1;
+}
+message ServerEvent {
+  oneof event {
+    State state = 1;
+    Route changed = 2;
+    Deleted deleted = 3;
+    google.protobuf.Empty authentication_changed = 4;
+  }
+}
+message SsoToken {
+  string token = 1;
+}
+message User {
+  string id = 1;
+  string name = 2;
+  bool admin = 3;
+}
+message AgentRuntime {
+  string id = 1;
+  string name = 2;
+  User user = 3;
+  repeated string service_addresses = 4;
+}
+message Authentication {
+  oneof identity {
+    User user = 1;
+    AgentRuntime agent = 2;
+  }
+  google.protobuf.Timestamp expires_at = 3;
+  uint32 cache_ttl_ms = 4;
+}

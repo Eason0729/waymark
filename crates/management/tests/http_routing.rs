@@ -1,0 +1,192 @@
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    extract::ConnectInfo,
+    routing::get,
+};
+use http::{Request, StatusCode};
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn a_static_build_registers_each_file_with_its_mime_and_head_response() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/dashboard/routing");
+    std::fs::create_dir_all(&root).unwrap();
+    let directory = tempfile::tempdir_in(root).unwrap();
+    std::fs::create_dir(directory.path().join("nested")).unwrap();
+    std::fs::write(
+        directory.path().join("index.html"),
+        "<html>dashboard</html>",
+    )
+    .unwrap();
+    std::fs::write(
+        directory.path().join("nested/application.js"),
+        "export const value = 1;",
+    )
+    .unwrap();
+    let core = waymark_management::Core::in_memory(waymark_management::CoreConfig {
+        zone: "example.test".into(),
+        hostname: "login.example.test".into(),
+    })
+    .await
+    .unwrap();
+    let api = Router::new().route("/web/me", get(|| async { StatusCode::UNAUTHORIZED }));
+    let router =
+        waymark_management::http::frontend_from_directory(core.clone(), api, directory.path())
+            .unwrap();
+    for (method, path, status, content_type, body) in [
+        (
+            "GET",
+            "/nested/application.js",
+            StatusCode::OK,
+            Some("text/javascript"),
+            "export const value = 1;",
+        ),
+        (
+            "HEAD",
+            "/nested/application.js",
+            StatusCode::OK,
+            Some("text/javascript"),
+            "",
+        ),
+        (
+            "GET",
+            "/approve?id=123",
+            StatusCode::OK,
+            Some("text/html; charset=utf-8"),
+            "<html>dashboard</html>",
+        ),
+        (
+            "GET",
+            "/unknown.js",
+            StatusCode::OK,
+            Some("text/html; charset=utf-8"),
+            "<html>dashboard</html>",
+        ),
+        ("GET", "/web/me", StatusCode::UNAUTHORIZED, None, ""),
+        ("GET", "/web/missing", StatusCode::NOT_FOUND, None, ""),
+        (
+            "POST",
+            "/nested/application.js",
+            StatusCode::METHOD_NOT_ALLOWED,
+            None,
+            "",
+        ),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .extension(ConnectInfo(
+                        "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {path}");
+        if let Some(content_type) = content_type {
+            assert_eq!(response.headers()[http::header::CONTENT_TYPE], content_type);
+        }
+        if method == "HEAD" {
+            assert_eq!(response.headers()[http::header::CONTENT_LENGTH], "23");
+        }
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), body);
+    }
+    core.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn assets_use_regular_routes_and_api_errors_do_not_fall_back_to_index() {
+    let api = Router::new()
+        .route("/web/me", get(|| async { StatusCode::UNAUTHORIZED }))
+        .route("/interconnect", get(|| async { StatusCode::BAD_REQUEST }));
+    let assets = Router::new().route("/build-a92.js", get(|| async { "javascript" }));
+    let core = waymark_management::Core::in_memory(waymark_management::CoreConfig {
+        zone: "example.test".into(),
+        hostname: "login.example.test".into(),
+    })
+    .await
+    .unwrap();
+    let router = waymark_management::http::frontend(core.clone(), api, assets, "<html>app</html>");
+    for (method, path, status, body) in [
+        ("GET", "/build-a92.js", StatusCode::OK, "javascript"),
+        ("GET", "/any/page", StatusCode::OK, "<html>app</html>"),
+        ("HEAD", "/any/page", StatusCode::OK, ""),
+        ("POST", "/any/page", StatusCode::NOT_FOUND, ""),
+        ("GET", "/web/me", StatusCode::UNAUTHORIZED, ""),
+        ("POST", "/web/me", StatusCode::METHOD_NOT_ALLOWED, ""),
+        ("GET", "/web/unknown", StatusCode::NOT_FOUND, ""),
+        ("GET", "/interconnect", StatusCode::BAD_REQUEST, ""),
+        ("GET", "/interconnect/unknown", StatusCode::NOT_FOUND, ""),
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .extension(ConnectInfo(
+                        "127.0.0.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .method(method)
+                    .uri(path)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{method} {path}");
+        assert_eq!(to_bytes(response.into_body(), 1024).await.unwrap(), body);
+    }
+}
+#[tokio::test]
+async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
+    use waymark_http::{Budget, RateLimitConfig, RateLimiter};
+    let config = RateLimitConfig {
+        sso_ip: Budget {
+            amount: 1,
+            window: std::time::Duration::from_secs(60),
+            burst: 1,
+        },
+        ..Default::default()
+    };
+    let core = waymark_management::Core::in_memory_with_limiter(
+        waymark_management::CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        RateLimiter::new(config),
+    )
+    .await
+    .unwrap();
+    let router = waymark_management::http::router(core.clone());
+    for expected in [
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::TOO_MANY_REQUESTS,
+    ] {
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/web/session")
+                    .header("host", "login.example.test")
+                    .header("origin", "https://login.example.test")
+                    .header("x-waymark-csrf", "1")
+                    .header("content-type", "application/json")
+                    .extension(ConnectInfo(
+                        "192.0.2.1:1234".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .body(Body::from(r#"{"name":"unknown","password":"wrong"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::TOO_MANY_REQUESTS {
+            assert!(response.headers().contains_key("retry-after"));
+        }
+    }
+    core.shutdown().await.unwrap();
+}

@@ -1,0 +1,18 @@
+[package]
+name = "cloudflared-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+links = "waymark_cloudflared"
+
+[build-dependencies]
+bindgen.workspace = true
+cc.workspace = true
+serde_json.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -1,0 +1,19 @@
+services:
+  core:
+    image: ${WAYMARK_IMAGE:-waymark-core:local}
+    env_file: ${WAYMARK_ENV_FILE:-.env}
+    environment:
+      WAYMARK_STATE_DIR: ${WAYMARK_STATE_DIR:-/var/lib/waymark}
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - core-state:${WAYMARK_STATE_DIR:-/var/lib/waymark}
+      - type: bind
+        source: ${WAYMARK_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: ${WAYMARK_DOCKER_SOCKET:-/var/run/docker.sock}
+        read_only: true
+
+volumes:
+  core-state:

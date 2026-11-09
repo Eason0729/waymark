@@ -1,0 +1,359 @@
+//! SQLite persistence; connections remain private to this module.
+mod accounts;
+mod browser;
+mod entities;
+mod mapping;
+mod migrations;
+mod records;
+mod refresh;
+pub(crate) use accounts::*;
+use entities::{
+    client, local_credential, metadata, provider_work, registration, route, tunnel, user,
+};
+pub(crate) use records::*;
+pub(crate) use refresh::RefreshRotation;
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectOptions, ConnectionTrait, Database, DatabaseConnection,
+    DbErr, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, Set, TransactionTrait,
+    sea_query::OnConflict,
+};
+use sea_orm_migration::MigratorTrait;
+use std::path::Path;
+use waymark_protocol::{ErrorCode, InstallationCredential, OperationError, Tunnel, User};
+pub(crate) fn storage_error(cause: impl std::fmt::Display) -> OperationError {
+    tracing::error!(error = %cause, "Core persistence operation failed");
+    OperationError::new(ErrorCode::Internal, "storage_failure")
+}
+pub(crate) struct Store {
+    db: DatabaseConnection,
+}
+pub(crate) struct PersistentState {
+    pub registrations: Vec<Registration>,
+    pub authentication_version: u64,
+}
+impl Store {
+    pub async fn open(path: Option<&Path>) -> Result<Self, OperationError> {
+        if let Some(path) = path {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)
+            {
+                Ok(_) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let metadata = std::fs::symlink_metadata(path).map_err(storage_error)?;
+                    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+                        return Err(OperationError::new(
+                            ErrorCode::FailedPrecondition,
+                            "state_file_permissions",
+                        ));
+                    }
+                }
+                Err(error) => return Err(storage_error(error)),
+            }
+        }
+        let path = path.map(Path::to_path_buf);
+        let mut options = ConnectOptions::new("sqlite::memory:");
+        options
+            .max_connections(1)
+            .min_connections(1)
+            .sqlx_logging(false)
+            .map_sqlx_sqlite_opts(move |mut sqlite| {
+                if let Some(path) = &path {
+                    sqlite = sqlite.filename(path).in_memory(false);
+                }
+                sqlite
+                    .foreign_keys(true)
+                    .pragma("journal_mode", "WAL")
+                    .pragma("synchronous", "FULL")
+            });
+        let db = Database::connect(options).await.map_err(storage_error)?;
+        migrations::Migrator::up(&db, None)
+            .await
+            .map_err(storage_error)?;
+        Ok(Self { db })
+    }
+
+    pub async fn load_state(&self) -> Result<PersistentState, OperationError> {
+        let registrations = registration::Entity::find()
+            .find_with_related(route::Entity)
+            .all(&self.db)
+            .await
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|(r, p)| mapping::registration(r, p))
+            .collect::<Result<_, _>>()
+            .map_err(storage_error)?;
+        let revision = metadata::Entity::find_by_id("authentication_version")
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+            .ok_or_else(|| storage_error("missing authentication version"))?;
+        Ok(PersistentState {
+            registrations,
+            authentication_version: mapping::unsigned(revision.value).map_err(storage_error)?,
+        })
+    }
+    pub async fn local_credential(&self) -> Result<Option<InstallationCredential>, OperationError> {
+        Ok(local_credential::Entity::find_by_id(1)
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+            .map(|r| InstallationCredential {
+                client_id: r.client_id,
+                access_token: r.credential,
+                expires_at: None,
+            }))
+    }
+
+    pub async fn initialize_local(
+        &self,
+        value: &Installation,
+        secret: &str,
+        hash: Vec<u8>,
+        tunnel: Option<Tunnel>,
+    ) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        if let Some(tunnel) = &tunnel {
+            save_tunnel(&tx, tunnel).await.map_err(storage_error)?;
+        }
+        mapping::client_active(value, Some(hash), tunnel)
+            .insert(&tx)
+            .await
+            .map_err(storage_error)?;
+        local_credential::ActiveModel {
+            singleton: Set(1),
+            client_id: Set(value.client_id.clone()),
+            credential: Set(secret.to_owned()),
+        }
+        .insert(&tx)
+        .await
+        .map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+
+    pub async fn client(&self, id: &str) -> Result<Option<Installation>, OperationError> {
+        client::Entity::find_by_id(id)
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+            .map(mapping::client)
+            .transpose()
+            .map_err(storage_error)
+    }
+
+    pub async fn client_by_credential(
+        &self,
+        hash: &[u8],
+        at: i64,
+    ) -> Result<Option<(Installation, Option<i64>)>, OperationError> {
+        if let Some(client) = client::Entity::find()
+            .filter(client::Column::CredentialHash.eq(hash.to_vec()))
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+        {
+            return Ok(Some((
+                mapping::client(client).map_err(storage_error)?,
+                None,
+            )));
+        }
+        let Some(token) = entities::access_token::Entity::find()
+            .filter(entities::access_token::Column::TokenHash.eq(hash.to_vec()))
+            .filter(entities::access_token::Column::ExpiresAt.gt(at))
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+        else {
+            return Ok(None);
+        };
+        let client = self.client(&token.client_id).await?;
+        Ok(client.map(|client| (client, Some(token.expires_at))))
+    }
+
+    pub async fn revoke_client(&self, id: &str, revision: u64) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        let mut value = client::Entity::find_by_id(id)
+            .one(&tx)
+            .await
+            .map_err(storage_error)?
+            .ok_or_else(|| storage_error("client missing during revocation"))?
+            .into_active_model();
+        value.revoked = Set(true);
+        value.update(&tx).await.map_err(storage_error)?;
+        save_authentication_version(&tx, revision)
+            .await
+            .map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+
+    pub async fn tunnel(&self, client_id: &str) -> Result<Option<Tunnel>, OperationError> {
+        let Some(client) = client::Entity::find_by_id(client_id)
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+        else {
+            return Ok(None);
+        };
+        mapping::tunnel_access(client).map_err(storage_error)
+    }
+
+    pub async fn user(&self, id: &str) -> Result<Option<User>, OperationError> {
+        Ok(user::Entity::find_by_id(id)
+            .filter(user::Column::Enabled.eq(true))
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+            .map(subject))
+    }
+
+    pub async fn commit_route(&self, registration: &Registration) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        let r = &registration.route;
+        let model = registration::ActiveModel {
+            id: Set(r.id.clone()),
+            hostname: Set(r.hostname.clone()),
+            client_id: Set(r.client_id.clone()),
+            tunnel_id: Set(registration.tunnel_id.clone()),
+        };
+        let exists = registration::Entity::find_by_id(&r.id)
+            .one(&tx)
+            .await
+            .map_err(storage_error)?
+            .is_some();
+        if exists {
+            model.update(&tx).await.map_err(storage_error)?;
+        } else {
+            model.insert(&tx).await.map_err(storage_error)?;
+        }
+        route::Entity::delete_many()
+            .filter(route::Column::RegistrationId.eq(&r.id))
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
+        for (i, path) in r.paths.iter().enumerate() {
+            route::ActiveModel {
+                registration_id: Set(r.id.clone()),
+                position: Set(i as i32),
+                path: Set(path.clone()),
+            }
+            .insert(&tx)
+            .await
+            .map_err(storage_error)?;
+        }
+        if !exists {
+            provider_work::ActiveModel {
+                hostname: Set(r.hostname.clone()),
+                tunnel_id: Set(registration.tunnel_id.clone()),
+                delete: Set(false),
+                ..Default::default()
+            }
+            .insert(&tx)
+            .await
+            .map_err(storage_error)?;
+        }
+        tx.commit().await.map_err(storage_error)
+    }
+    // The caller holds the ordered runtime lock through the final activity check and this transaction.
+    pub async fn delete_route(&self, registration: &Registration) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        tx.execute_unprepared(
+            "UPDATE metadata SET value=value WHERE name='authentication_version'",
+        )
+        .await
+        .map_err(storage_error)?;
+        registration::Entity::delete_by_id(&registration.route.id)
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
+        provider_work::ActiveModel {
+            hostname: Set(registration.route.hostname.clone()),
+            tunnel_id: Set(registration.tunnel_id.clone()),
+            delete: Set(true),
+            ..Default::default()
+        }
+        .insert(&tx)
+        .await
+        .map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+    pub async fn provider_work(&self) -> Result<Vec<ProviderWork>, OperationError> {
+        Ok(provider_work::Entity::find()
+            .order_by_asc(provider_work::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|w| ProviderWork {
+                id: w.id,
+                hostname: w.hostname,
+                tunnel_id: w.tunnel_id,
+                delete: w.delete,
+            })
+            .collect())
+    }
+    pub async fn finish_provider_work(&self, id: i64) -> Result<(), OperationError> {
+        provider_work::Entity::delete_by_id(id)
+            .exec(&self.db)
+            .await
+            .map_err(storage_error)?;
+        Ok(())
+    }
+    pub async fn assign_tunnel(&self, id: &str, access: &Tunnel) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        save_tunnel(&tx, access).await.map_err(storage_error)?;
+        let c = client::Entity::find_by_id(id)
+            .one(&tx)
+            .await
+            .map_err(storage_error)?
+            .ok_or_else(|| storage_error("installation missing"))?;
+        if c.revoked {
+            return Err(OperationError::new(
+                ErrorCode::Unauthenticated,
+                "installation_revoked",
+            ));
+        }
+        let mut c = c.into_active_model();
+        c.tunnel_id = Set(Some(access.id.clone()));
+        c.connector_token = Set(Some(access.token.clone()));
+        c.update(&tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+}
+fn subject(value: user::Model) -> User {
+    User {
+        id: value.id,
+        name: value.name,
+        admin: value.admin,
+    }
+}
+async fn save_authentication_version<C: ConnectionTrait>(
+    db: &C,
+    revision: u64,
+) -> Result<(), DbErr> {
+    metadata::Entity::insert(metadata::ActiveModel {
+        name: Set("authentication_version".into()),
+        value: Set(mapping::revision(revision)?),
+    })
+    .on_conflict(
+        OnConflict::column(metadata::Column::Name)
+            .update_column(metadata::Column::Value)
+            .to_owned(),
+    )
+    .exec_without_returning(db)
+    .await?;
+    Ok(())
+}
+async fn save_tunnel<C: ConnectionTrait>(db: &C, value: &Tunnel) -> Result<(), DbErr> {
+    tunnel::Entity::insert(mapping::tunnel_active(value))
+        .on_conflict(
+            OnConflict::column(tunnel::Column::Id)
+                .do_nothing()
+                .to_owned(),
+        )
+        .exec_without_returning(db)
+        .await?;
+    Ok(())
+}

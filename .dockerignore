@@ -1,0 +1,9 @@
+target
+**/node_modules
+**/.svelte-kit
+.git
+.env
+.env.*
+!.env.example
+.worktrees
+docs

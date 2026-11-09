@@ -1,0 +1,271 @@
+use std::{ffi::CString, sync::mpsc};
+
+use cloudflared_sys as sys;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// Credentials and ingress service value passed to one embedded tunnel connector.
+/// Debug output omits the connector token.
+pub struct ConnectorConfig {
+    pub token: String,
+    /// Local cloudflared ingress `service`: an HTTP(S) URL or
+    /// `unix:/absolute/socket/path`, retained across remote tunnel updates.
+    pub service: String,
+}
+
+impl std::fmt::Debug for ConnectorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectorConfig")
+            .field("service", &self.service)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Tunnel connector connection and termination observations.
+/// `Connected` reports the number of established provider connections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectorEvent {
+    Connecting,
+    Connected { connections: u32 },
+    Disconnected,
+    Stopped,
+    Failed,
+}
+
+/// Configuration, native execution and completion failures of the owned tunnel connector.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ConnectorError {
+    #[error("connector configuration contains a NUL byte")]
+    InvalidString,
+    #[error("the connector requires a Tokio runtime")]
+    NoRuntime,
+    #[error("cannot start connector completion thread: {0}")]
+    Worker(String),
+    #[error("embedded connector returned status {0}")]
+    Native(i32),
+    #[error("embedded connector failed during {0:?}")]
+    Failed(ConnectorFailureStage),
+    #[error("connector completion channel closed unexpectedly")]
+    CompletionLost,
+}
+
+/// Stage at which the connector failed; underlying errors may contain credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectorFailureStage {
+    Features,
+    ClientConfiguration,
+    Ingress,
+    Orchestrator,
+    Protocol,
+    Tls,
+    Tunnel,
+    Unknown,
+}
+
+fn failure_stage(stage: u32) -> ConnectorFailureStage {
+    match stage {
+        sys::WM_FAILURE_FEATURES => ConnectorFailureStage::Features,
+        sys::WM_FAILURE_CLIENT_CONFIG => ConnectorFailureStage::ClientConfiguration,
+        sys::WM_FAILURE_INGRESS => ConnectorFailureStage::Ingress,
+        sys::WM_FAILURE_ORCHESTRATOR => ConnectorFailureStage::Orchestrator,
+        sys::WM_FAILURE_PROTOCOL => ConnectorFailureStage::Protocol,
+        sys::WM_FAILURE_TLS => ConnectorFailureStage::Tls,
+        sys::WM_FAILURE_TUNNEL => ConnectorFailureStage::Tunnel,
+        _ => ConnectorFailureStage::Unknown,
+    }
+}
+
+/// Own a connector until native completion. Dropping requests cancellation;
+/// `shutdown` additionally waits until Go can no longer invoke Rust callbacks.
+pub struct Connector {
+    cancel: CancellationToken,
+    events: watch::Receiver<ConnectorEvent>,
+    completion: watch::Receiver<Option<Result<(), ConnectorError>>>,
+}
+
+/// Requests native cancellation when the Tokio cancellation task ends or is dropped.
+/// The independent completion thread retains callback storage until native wait finishes.
+struct StopOnDrop(u64);
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: Handles are opaque integer IDs. Stop is concurrent/idempotent;
+        // an already released ID returns WM_UNKNOWN_HANDLE and is never reused.
+        unsafe { sys::wm_tunnel_stop(self.0) };
+    }
+}
+
+unsafe extern "C" fn status(context: usize, native: u32, connections: u32) {
+    // The callback runs only library code. Abort on an unexpected panic rather
+    // than unwinding through C/Go or silently losing the connector's state.
+    if std::panic::catch_unwind(|| {
+        // SAFETY: The completion thread owns this Box, allocated before start.
+        // It drops the Box only after wm_tunnel_wait reports callback quiescence.
+        let sender = unsafe { &*(context as *const watch::Sender<ConnectorEvent>) };
+        let event = match native {
+            sys::WM_CONNECTING => ConnectorEvent::Connecting,
+            sys::WM_CONNECTED => ConnectorEvent::Connected { connections },
+            sys::WM_DISCONNECTED => ConnectorEvent::Disconnected,
+            sys::WM_STOPPED => ConnectorEvent::Stopped,
+            _ => ConnectorEvent::Failed,
+        };
+        sender.send_replace(event);
+    })
+    .is_err()
+    {
+        std::process::abort();
+    }
+}
+
+fn native_result(code: i32) -> Result<(), ConnectorError> {
+    if code == sys::WM_OK as i32 {
+        Ok(())
+    } else {
+        Err(ConnectorError::Native(code))
+    }
+}
+
+impl Connector {
+    /// Start the embedded daemon. Success means configuration was accepted;
+    /// subscribe to events to observe an established tunnel connection.
+    pub fn start(
+        config: ConnectorConfig,
+        cancellation: &CancellationToken,
+    ) -> Result<Self, ConnectorError> {
+        let runtime =
+            tokio::runtime::Handle::try_current().map_err(|_| ConnectorError::NoRuntime)?;
+        let token = CString::new(config.token).map_err(|_| ConnectorError::InvalidString)?;
+        let service = CString::new(config.service).map_err(|_| ConnectorError::InvalidString)?;
+        let (event_sender, events) = watch::channel(ConnectorEvent::Connecting);
+        let callback_data = Box::new(event_sender);
+        let context = callback_data.as_ref() as *const watch::Sender<ConnectorEvent> as usize;
+        let (completion_sender, completion) = watch::channel(None);
+        let (handle_sender, handle_receiver) = mpsc::sync_channel::<Option<u64>>(1);
+        // Allocate the native waiter before starting Go. It remains independent
+        // of Tokio task cancellation and retains callback storage through wait.
+        std::thread::Builder::new()
+            .name("cloudflared-completion".into())
+            .spawn(move || {
+                let Ok(Some(handle)) = handle_receiver.recv() else {
+                    return;
+                };
+                // SAFETY: Start issued this handle; this thread is its only releaser.
+                let status = unsafe { sys::wm_tunnel_wait(handle) };
+                let outcome = if status == sys::WM_CONNECTOR_FAILED as i32 {
+                    // SAFETY: Wait finished and this thread owns the unreleased handle.
+                    Err(ConnectorError::Failed(failure_stage(unsafe {
+                        sys::wm_tunnel_failure_stage(handle)
+                    })))
+                } else {
+                    native_result(status)
+                };
+                // SAFETY: Wait has completed, so release cannot free a running connector.
+                let released = native_result(unsafe { sys::wm_tunnel_release(handle) });
+                drop(callback_data);
+                completion_sender.send_replace(Some(outcome.and(released)));
+            })
+            .map_err(|e| ConnectorError::Worker(e.to_string()))?;
+        let mut handle = 0;
+        // SAFETY: Both strings remain allocated during start, which copies them.
+        // The Go implementation does not modify these input buffers. Callback data
+        // is owned by the already running completion thread until wait returns.
+        let started = unsafe {
+            sys::wm_tunnel_start(
+                token.as_ptr().cast_mut(),
+                service.as_ptr().cast_mut(),
+                Some(status),
+                context,
+                &mut handle,
+            )
+        };
+        if let Err(error) = native_result(started) {
+            let _ = handle_sender.send(None);
+            return Err(error);
+        }
+        handle_sender
+            .send(Some(handle))
+            .expect("completion thread waits for its handle");
+        let cancel = cancellation.child_token();
+        let stop = StopOnDrop(handle);
+        let stop_requested = cancel.clone();
+        let mut done = completion.clone();
+        runtime.spawn(async move {
+            let _stop = stop;
+            tokio::select! {
+                _ = stop_requested.cancelled() => (),
+                _ = done.wait_for(Option::is_some) => (),
+            }
+        });
+        Ok(Self {
+            cancel,
+            events,
+            completion,
+        })
+    }
+
+    /// Observe the latest connector state. Intermediate states can be combined.
+    pub fn subscribe(&self) -> watch::Receiver<ConnectorEvent> {
+        self.events.clone()
+    }
+
+    pub async fn wait(&mut self) -> Result<(), ConnectorError> {
+        self.completion
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| ConnectorError::CompletionLost)?
+            .as_ref()
+            .expect("completed result")
+            .clone()
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), ConnectorError> {
+        self.cancel.cancel();
+        self.wait().await
+    }
+}
+
+impl Drop for Connector {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn malformed_credentials_fail_before_network_start() {
+        let result = Connector::start(
+            ConnectorConfig {
+                token: "invalid".into(),
+                service: "http://127.0.0.1:8080".into(),
+            },
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(result, Err(ConnectorError::Native(code)) if code == sys::WM_INVALID_ARGUMENT as i32)
+        );
+    }
+
+    #[test]
+    fn debug_output_does_not_contain_the_connector_token() {
+        let config = ConnectorConfig {
+            token: "secret-token".into(),
+            service: "unix:/tmp/proxy.sock".into(),
+        };
+        assert!(!format!("{config:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn native_failure_stages_are_reported_without_provider_details() {
+        assert_eq!(
+            failure_stage(sys::WM_FAILURE_TLS),
+            ConnectorFailureStage::Tls
+        );
+        assert_eq!(
+            failure_stage(sys::WM_FAILURE_TUNNEL),
+            ConnectorFailureStage::Tunnel
+        );
+        assert_eq!(failure_stage(u32::MAX), ConnectorFailureStage::Unknown);
+    }
+}

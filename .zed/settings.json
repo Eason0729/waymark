@@ -1,0 +1,9 @@
+{
+  "languages": {
+    "Svelte": { "formatter": "auto", "format_on_save": "on" },
+    "TypeScript": { "formatter": "auto", "format_on_save": "on" },
+    "CSS": { "formatter": "auto", "format_on_save": "on" },
+    "Rust": { "formatter": "language_server", "format_on_save": "on" }
+  },
+  "prettier": { "allowed": true }
+}

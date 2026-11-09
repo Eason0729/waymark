@@ -1,0 +1,74 @@
+name: Check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [stable, "1.94.0"]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: cloudflare/cloudflared-sys/go/go.mod
+          cache-dependency-path: cloudflare/cloudflared-sys/go/go.sum
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes protobuf-compiler build-essential libclang-dev patch
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - name: Fetch locked Go dependencies
+        working-directory: cloudflare/cloudflared-sys/go
+        run: go mod download
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+      - name: Test Go connector with race detection
+        run: WAYMARK_GO_TEST=1 cargo check --package cloudflared-sys --locked
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/target/dashboard/browsers
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare build directories and Rust tools
+        run: |
+          mkdir -p target/dashboard/scratch
+          echo "TMPDIR=$GITHUB_WORKSPACE/target/dashboard/scratch" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install --yes protobuf-compiler build-essential
+      - uses: volta-cli/action@v4
+        with:
+          package-json-path: dashboard/package.json
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: dashboard/package.json
+      - name: Install frontend dependencies
+        run: pnpm --dir dashboard install --frozen-lockfile
+      - name: Check frontend
+        run: |
+          pnpm --dir dashboard format:check
+          pnpm --dir dashboard check
+          pnpm --dir dashboard build
+      - name: Install Chromium
+        run: pnpm --dir dashboard exec playwright install --with-deps chromium
+      - name: Test browser flows against Core
+        run: pnpm --dir dashboard test

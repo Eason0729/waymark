@@ -1,0 +1,10 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"strict": true,
+		"paths": {
+			"#api": ["../target/dashboard/api.ts"]
+		}
+	},
+	"include": ["src", "vite.config.ts"]
+}
