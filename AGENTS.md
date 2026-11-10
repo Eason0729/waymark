@@ -1,9 +1,13 @@
 ## HackMD
 
-The contract is the user-approved Waymark specification in the HackMD book (https://hackmd.io/c/HkpDEwspGl).
+The contract is the user-approved Waymark specification: ./spec.md
 
-Use 6.1-Terra/Haiku-5.5 subagent to explore/read HackMD with HackMD MCP.
-Direct read/write HackMD only when user request edit.
+### Technical writing
+
+- keep common sense out.
+- Use few word and technical term on spec.md:
+  - waymark is a centralized distributed system: few word hint the reader that we don't solve "Byzantine Generals Problem".
+  - don't write exact step of how to do token rotation, just write token rotation.
 
 ## Stack
 
