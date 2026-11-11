@@ -60,31 +60,26 @@ impl Api {
 fn user(name: &str, admin: bool) -> Authentication {
     Authentication {
         identity: Some(authentication::Identity::User(User {
-            id: format!("id-{name}"),
             name: name.into(),
             admin,
         })),
         expires_at: Some((SystemTime::now() + Duration::from_secs(3600)).into()),
-        cache_ttl_ms: 1000,
     }
 }
-fn mcp(name: Option<&str>, admin: bool, address: &str) -> Authentication {
+fn mcp(name: Option<&str>, admin: bool, label: &str) -> Authentication {
     Authentication {
         identity: Some(authentication::Identity::Mcp(McpAuthentication {
             user: name.map(|name| User {
-                id: format!("id-{name}"),
                 name: name.into(),
                 admin,
             }),
-            service_addresses: vec![address.into()],
+            label: vec![label.into()],
         })),
         expires_at: Some((SystemTime::now() + Duration::from_secs(3600)).into()),
-        cache_ttl_ms: 1000,
     }
 }
 #[tonic::async_trait]
 impl Interconnect for Api {
-    type ConnectStream = tokio_stream::wrappers::ReceiverStream<Result<ServerEvent, tonic::Status>>;
     async fn authenticate(
         &self,
         _request: tonic::Request<Token>,
@@ -108,20 +103,14 @@ impl Interconnect for Api {
     }
     async fn add_route(
         &self,
-        _: tonic::Request<AddRouteRequest>,
-    ) -> Result<tonic::Response<Route>, tonic::Status> {
+        _: tonic::Request<Route>,
+    ) -> Result<tonic::Response<()>, tonic::Status> {
         panic!("unexpected add_route")
-    }
-    async fn update_route(
-        &self,
-        _: tonic::Request<UpdateRouteRequest>,
-    ) -> Result<tonic::Response<Route>, tonic::Status> {
-        panic!("unexpected update_route")
     }
     async fn connect(
         &self,
-        _: tonic::Request<tonic::Streaming<ClientEvent>>,
-    ) -> Result<tonic::Response<Self::ConnectStream>, tonic::Status> {
+        _: tonic::Request<tonic::Streaming<Labels>>,
+    ) -> Result<tonic::Response<()>, tonic::Status> {
         panic!("unexpected connect")
     }
     async fn logout(&self, _: tonic::Request<Token>) -> Result<tonic::Response<()>, tonic::Status> {
@@ -164,25 +153,19 @@ impl Fixture {
         result
     }
     fn route(&self, path: &str, rule: Authorization, backend: crate::BackendRef) {
-        let route = Route {
-            id: path.into(),
-            hostname: "app.example.test".into(),
-            paths: vec![path.into()],
-            ..Default::default()
-        };
         self.proxy.inner.routing.write().unwrap().forwarding.insert(
-            (route.hostname.clone(), path.into()),
+            ("app".into(), path.into()),
             Arc::new(Forwarding::new(
-                route,
+                "app.example.test".into(),
                 rule,
                 vec![(path.into(), backend)],
                 None,
             )),
         );
     }
-    fn invalidate(&self) {
-        let id = self.proxy.inner.authentication.connection().id;
-        self.proxy.inner.authentication.invalidate_from(id);
+    /// Wait until cached identities, including those of open streams, must be authenticated again.
+    async fn outlive_cache(&self) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
     fn disconnect(&self) {
         let id = self.proxy.inner.authentication.connection().id;
@@ -232,7 +215,7 @@ async fn human_rules_use_current_identity_and_named_users_have_no_admin_bypass()
         ),
         (
             Authorization::User,
-            mcp(Some("alice"), true, "https://app.example.test/"),
+            mcp(Some("alice"), true, "app"),
             StatusCode::FORBIDDEN,
         ),
     ] {
@@ -318,7 +301,7 @@ async fn login_redirect_retains_path_and_query_and_ambiguous_cookies_are_rejecte
     upstream.shutdown().await;
 }
 #[tokio::test]
-async fn mcp_checks_runtime_address_and_associated_user_and_strips_its_bearer() {
+async fn mcp_checks_approved_label_and_associated_user_and_strips_its_bearer() {
     let upstream = Upstream::start(Router::new().fallback(any(
         |request: Request<Body>| async move {
             assert!(!request.headers().contains_key("authorization"));
@@ -327,34 +310,30 @@ async fn mcp_checks_runtime_address_and_associated_user_and_strips_its_bearer() 
     )))
     .await;
     for (rule, identity, status) in [
-        (
-            Authorization::Mcp,
-            mcp(None, false, "https://app.example.test/tools"),
-            StatusCode::OK,
-        ),
+        (Authorization::Mcp, mcp(None, false, "app"), StatusCode::OK),
         (
             Authorization::McpAdmin,
-            mcp(None, false, "https://app.example.test/tools"),
+            mcp(None, false, "app"),
             StatusCode::FORBIDDEN,
         ),
         (
             Authorization::McpAdmin,
-            mcp(Some("alice"), true, "https://app.example.test/tools"),
+            mcp(Some("alice"), true, "app"),
             StatusCode::OK,
         ),
         (
             Authorization::McpUser("bob".into()),
-            mcp(Some("alice"), true, "https://app.example.test/tools"),
+            mcp(Some("alice"), true, "app"),
             StatusCode::FORBIDDEN,
         ),
         (
             Authorization::McpUser("bob".into()),
-            mcp(Some("bob"), false, "https://app.example.test/tools"),
+            mcp(Some("bob"), false, "app"),
             StatusCode::OK,
         ),
         (
             Authorization::Mcp,
-            mcp(Some("alice"), true, "https://app.example.test/tool"),
+            mcp(Some("alice"), true, "other"),
             StatusCode::FORBIDDEN,
         ),
         (
@@ -376,7 +355,7 @@ async fn mcp_discovery_is_public_and_public_routes_keep_their_own_discovery() {
     let upstream =
         Upstream::start(Router::new().fallback(any(|| async { "upstream metadata" }))).await;
     let f = Fixture::new(
-        Api::new(mcp(None, false, "https://app.example.test/tools")),
+        Api::new(mcp(None, false, "app")),
         upstream.backend(),
         Authorization::Mcp,
         "/tools",
@@ -415,7 +394,7 @@ async fn mcp_discovery_is_public_and_public_routes_keep_their_own_discovery() {
     upstream.shutdown().await;
 }
 #[tokio::test(start_paused = true)]
-async fn cached_identity_expires_at_the_smaller_of_ttl_one_second_and_token_expiry() {
+async fn cached_identity_expires_at_the_smaller_of_one_second_and_token_expiry() {
     let cache = AuthenticationCache::default();
     cache.connected();
     let api = Api::user("alice", false);
@@ -456,9 +435,8 @@ async fn cached_identity_expires_at_the_smaller_of_ttl_one_second_and_token_expi
     assert_eq!(api.calls(), 2);
     let mut short = user("alice", false);
     short.expires_at = Some((SystemTime::now() + Duration::from_millis(100)).into());
-    short.cache_ttl_ms = 10_000;
     api.set(Ok(short));
-    cache.invalidate_from(cache.connection().id);
+    tokio::time::advance(Duration::from_secs(1)).await;
     cache
         .authenticate(
             &waymark_interconnect::in_process(api.clone()),
@@ -479,49 +457,9 @@ async fn cached_identity_expires_at_the_smaller_of_ttl_one_second_and_token_expi
         .await
         .unwrap();
     assert_eq!(api.calls(), 4);
-    let mut long = user("alice", false);
-    long.cache_ttl_ms = 10_000;
-    api.set(Ok(long));
-    cache.invalidate_from(cache.connection().id);
-    cache
-        .authenticate(
-            &waymark_interconnect::in_process(api.clone()),
-            "installation",
-            "token",
-            &closed,
-        )
-        .await
-        .unwrap();
-    tokio::time::advance(Duration::from_millis(1001)).await;
-    cache
-        .authenticate(
-            &waymark_interconnect::in_process(api.clone()),
-            "installation",
-            "token",
-            &closed,
-        )
-        .await
-        .unwrap();
-    assert_eq!(api.calls(), 6);
-    let mut none = user("alice", false);
-    none.cache_ttl_ms = 0;
-    api.set(Ok(none));
-    cache.invalidate_from(cache.connection().id);
-    for _ in 0..2 {
-        cache
-            .authenticate(
-                &waymark_interconnect::in_process(api.clone()),
-                "installation",
-                "token",
-                &closed,
-            )
-            .await
-            .unwrap();
-    }
-    assert_eq!(api.calls(), 8);
 }
 #[tokio::test]
-async fn invalidation_discards_an_authentication_response_that_was_already_in_flight() {
+async fn reconnection_discards_an_authentication_response_that_was_already_in_flight() {
     let cache = Arc::new(AuthenticationCache::default());
     let id = cache.connected();
     let api = Api::user("alice", true);
@@ -540,7 +478,7 @@ async fn invalidation_discards_an_authentication_response_that_was_already_in_fl
     });
     entered.await.unwrap();
     api.set(Ok(user("alice", false)));
-    cache.invalidate_from(id);
+    let next = cache.connected();
     let _ = release.send(());
     let result = lookup.await.unwrap().unwrap();
     assert!(matches!(
@@ -548,7 +486,6 @@ async fn invalidation_discards_an_authentication_response_that_was_already_in_fl
         Some(authentication::Identity::User(User { admin: false, .. }))
     ));
     assert_eq!(api.calls(), 2);
-    let next = cache.connected();
     cache.disconnected_from(id);
     assert!(cache.connection().connected);
     cache.disconnected_from(next);
@@ -572,8 +509,8 @@ async fn sse() -> (
     .await;
     (upstream, sender)
 }
-#[tokio::test]
-async fn idle_sse_pauses_for_reauthentication_resumes_and_closes_on_revocation() {
+#[tokio::test(start_paused = true)]
+async fn idle_sse_pauses_after_one_second_resumes_and_closes_on_revocation() {
     let (upstream, sender) = sse().await;
     let f = Fixture::new(
         Api::user("alice", true),
@@ -599,7 +536,7 @@ async fn idle_sse_pauses_for_reauthentication_resumes_and_closes_on_revocation()
         "first"
     );
     let (release, entered) = f.api.hold_next();
-    f.invalidate();
+    f.outlive_cache().await;
     entered.await.unwrap();
     sender
         .send(Ok(bytes::Bytes::from_static(b"second")))
@@ -625,7 +562,7 @@ async fn idle_sse_pauses_for_reauthentication_resumes_and_closes_on_revocation()
         ErrorCode::Unauthenticated,
         "revoked",
     )));
-    f.invalidate();
+    f.outlive_cache().await;
     let closed = tokio::time::timeout(Duration::from_secs(1), response.body_mut().frame())
         .await
         .unwrap();
@@ -714,7 +651,7 @@ async fn known_expiry_closes_an_idle_stream_without_waiting_for_another_frame() 
     f.shutdown().await;
     upstream.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn websocket_uploads_and_downloads_wait_for_fresh_authentication() {
     use axum::extract::ws::WebSocketUpgrade;
     let messages = Arc::new(AtomicUsize::new(0));
@@ -776,7 +713,7 @@ async fn websocket_uploads_and_downloads_wait_for_fresh_authentication() {
         "first"
     );
     let (release, entered) = f.api.hold_next();
-    f.invalidate();
+    f.outlive_cache().await;
     entered.await.unwrap();
     browser.send(Message::Text("second".into())).await.unwrap();
     assert!(
@@ -801,7 +738,7 @@ async fn websocket_uploads_and_downloads_wait_for_fresh_authentication() {
         ErrorCode::Unauthenticated,
         "revoked",
     )));
-    f.invalidate();
+    f.outlive_cache().await;
     let closed = tokio::time::timeout(Duration::from_secs(1), browser.next())
         .await
         .unwrap();
@@ -813,7 +750,7 @@ async fn websocket_uploads_and_downloads_wait_for_fresh_authentication() {
 }
 
 #[tokio::test]
-async fn real_interconnect_events_and_reconnection_reauthenticate_existing_streams() {
+async fn revocation_and_reconnection_reach_existing_streams_within_one_second() {
     use crate::{ApplicationInstance, InterconnectClient, Service, ServiceRoute};
     use waymark_management::{
         Core, CoreConfig,
@@ -874,7 +811,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         let installation_access_token = core
             .bootstrap_local(
                 "core",
-                Some(Tunnel {
+                Some(waymark_management::AssignedTunnel {
                     id: "tunnel".into(),
                     token: "connector".into(),
                 }),
@@ -894,7 +831,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             .replace_instances(vec![ApplicationInstance {
                 instance_id: "service".into(),
                 services: vec![Service {
-                    hostname: "app.example.test".into(),
+                    label: "app".into(),
                     routes: vec![
                         ServiceRoute {
                             path: "/".into(),
@@ -970,7 +907,9 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         core.execute_account_command(&dashboard, demote)
             .await
             .unwrap();
-        let closed = tokio::time::timeout(Duration::from_secs(3), response.body_mut().frame())
+        // Without a disconnect, the next reauthentication (within one second) sees the demotion.
+        let limit = Duration::from_millis(if disconnect { 3000 } else { 1500 });
+        let closed = tokio::time::timeout(limit, response.body_mut().frame())
             .await
             .unwrap();
         assert!(closed.is_none_or(|r| r.is_err()));
@@ -994,7 +933,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn private_uploads_stream_before_completion_and_pause_without_replaying_the_operation() {
     for remains_admin in [false, true] {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1038,7 +977,7 @@ async fn private_uploads_stream_before_completion_and_pause_without_replaying_th
         assert_eq!(frames.recv().await.unwrap(), "first");
         f.api.set(Ok(user("alice", remains_admin)));
         let (release, entered) = f.api.hold_next();
-        f.invalidate();
+        f.outlive_cache().await;
         entered.await.unwrap();
         input
             .send(Ok(bytes::Bytes::from_static(b"second")))
@@ -1143,7 +1082,7 @@ async fn private_responses_cannot_inherit_upstream_public_cache_directives() {
     f.shutdown().await;
     upstream.shutdown().await;
 }
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn optional_user_stream_can_continue_anonymously_after_cookie_revocation() {
     let (upstream, sender) = sse().await;
     let f = Fixture::new(
@@ -1162,7 +1101,7 @@ async fn optional_user_stream_can_continue_anonymously_after_cookie_revocation()
         ErrorCode::Unauthenticated,
         "revoked",
     )));
-    f.invalidate();
+    f.outlive_cache().await;
     sender
         .send(Ok(bytes::Bytes::from_static(b"anonymous")))
         .await

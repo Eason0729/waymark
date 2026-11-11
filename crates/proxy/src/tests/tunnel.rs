@@ -5,14 +5,14 @@ use crate::{
 };
 use axum::{Router, body::Body, routing::any};
 use bytes::Bytes;
-use futures_util::stream;
+use futures_util::{StreamExt, stream};
 use http::StatusCode;
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
 use tokio::sync::oneshot;
-use waymark_management::{Core, CoreConfig};
+use waymark_management::{AssignedTunnel, Core, CoreConfig};
 
 struct Fixture {
     core: Core,
@@ -22,10 +22,10 @@ struct Fixture {
     upstream: Upstream,
 }
 impl Fixture {
-    async fn new(tunnel: Option<Tunnel>) -> Self {
+    async fn new(tunnel: Option<AssignedTunnel>) -> Self {
         Self::with_limiter(tunnel, RateLimiter::default()).await
     }
-    async fn with_limiter(tunnel: Option<Tunnel>, limiter: RateLimiter) -> Self {
+    async fn with_limiter(tunnel: Option<AssignedTunnel>, limiter: RateLimiter) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let core = Core::in_memory(CoreConfig {
             zone: "example.test".into(),
@@ -66,7 +66,7 @@ impl Fixture {
             .replace_instances(vec![ApplicationInstance {
                 instance_id: "app".into(),
                 services: vec![Service {
-                    hostname: "app.example.test".into(),
+                    label: "app".into(),
                     routes: vec![ServiceRoute {
                         path: "/".into(),
                         authorization: Authorization::Public,
@@ -110,8 +110,8 @@ impl Fixture {
         self.upstream.shutdown().await;
     }
 }
-fn tunnel(token: &str) -> Option<Tunnel> {
-    Some(Tunnel {
+fn tunnel(token: &str) -> Option<AssignedTunnel> {
+    Some(AssignedTunnel {
         id: "assigned-tunnel".into(),
         token: token.into(),
     })
@@ -121,127 +121,45 @@ fn address(service: &str) -> std::net::SocketAddr {
 }
 
 #[tokio::test]
-async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
+async fn a_lost_add_route_reply_reconnects_and_adds_the_label_again() {
     use tower::{ServiceExt, util::BoxCloneSyncService};
 
-    for operation in ["AddRoute", "UpdateRoute"] {
-        let mut f = Fixture::new(tunnel("connector-only")).await;
-        let mut inventory: Vec<_> = f
-            ._source
-            .0
-            .routing
-            .read()
-            .unwrap()
-            .instances
-            .as_ref()
-            .unwrap()
-            .values()
-            .cloned()
-            .collect();
-        let mut client = f.client.take().unwrap();
-        let server = waymark_protocol::interconnect_server::InterconnectServer::new(f.core.clone());
-        let once = Arc::new(AtomicBool::new(true));
-        let creates = Arc::new(AtomicUsize::new(0));
-        let counted = creates.clone();
-        let lost = CancellationToken::new();
-        let failed = lost.clone();
-        let service = tower::service_fn(move |request: http::Request<tonic::body::Body>| {
-            let server = server.clone();
-            let once = once.clone();
-            let lost = lost.clone();
-            let counted = counted.clone();
-            async move {
-                let path = request.uri().path();
-                if path == "/waymark.interconnect.v1.Interconnect/AddRoute" {
-                    counted.fetch_add(1, Ordering::SeqCst);
-                }
-                let discard = path == format!("/waymark.interconnect.v1.Interconnect/{operation}")
-                    && once.swap(false, Ordering::SeqCst);
-                let response = server.oneshot(request).await.unwrap();
-                if discard {
-                    lost.cancel();
-                    return Err(tonic::Status::unavailable("reply_lost"));
-                }
-                Ok(response)
+    let mut f = Fixture::new(tunnel("connector-only")).await;
+    let mut client = f.client.take().unwrap();
+    let server = waymark_protocol::interconnect_server::InterconnectServer::new(f.core.clone());
+    let once = Arc::new(AtomicBool::new(true));
+    let adds = Arc::new(AtomicUsize::new(0));
+    let counted = adds.clone();
+    let service = tower::service_fn(move |request: http::Request<tonic::body::Body>| {
+        let server = server.clone();
+        let once = once.clone();
+        let counted = counted.clone();
+        async move {
+            let add = request.uri().path() == "/waymark.interconnect.v1.Interconnect/AddRoute";
+            if add {
+                counted.fetch_add(1, Ordering::SeqCst);
             }
-        });
-        client.service =
-            waymark_interconnect::InterconnectClient::new(BoxCloneSyncService::new(service));
-        let stop = CancellationToken::new();
-        let running = tokio::spawn(client.run(stop.clone()));
-        let path = if operation == "UpdateRoute" {
-            f.ready().await;
-            inventory[0].services[0].routes[0].path = "/tools".into();
-            f._source.replace_instances(inventory.clone()).unwrap();
-            "/tools"
-        } else {
-            "/"
-        };
-        tokio::time::timeout(Duration::from_secs(3), failed.cancelled())
-            .await
-            .unwrap();
-        tokio::time::timeout(Duration::from_secs(4), async {
-            loop {
-                let connection = f.proxy.inner.authentication.connection();
-                if connection.connected
-                    && connection.id >= 2
-                    && f.proxy
-                        .inner
-                        .routing
-                        .read()
-                        .unwrap()
-                        .forwarding
-                        .contains_key(&("app.example.test".into(), path.into()))
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
+            let response = server.oneshot(request).await.unwrap();
+            if add && once.swap(false, Ordering::SeqCst) {
+                return Err(tonic::Status::unavailable("reply_lost"));
             }
-        })
-        .await
-        .unwrap();
-        assert_eq!(creates.load(Ordering::SeqCst), 1);
-        let id = f
-            .proxy
-            .inner
-            .routing
-            .read()
-            .unwrap()
-            .forwarding
-            .values()
-            .next()
-            .unwrap()
-            .registration
-            .id
-            .clone();
-        stop.cancel();
-        running.await.unwrap().unwrap();
-
-        let access_token = f.core.bootstrap_local("restart", None).await.unwrap();
-        let (client, proxy, mut source) = InterconnectClient::new(
-            waymark_interconnect::in_process(f.core.clone()),
-            access_token,
-            f.core.rate_limiter(),
-            ProxyConfig {
-                core_hostname: "login.example.test".into(),
-            },
-        )
-        .unwrap();
-        source.replace_instances(inventory).unwrap();
-        f.proxy = proxy;
-        f._source = source;
-        let stop = CancellationToken::new();
-        let running = tokio::spawn(client.run(stop.clone()));
-        f.ready().await;
-        let forwarding = f.proxy.inner.routing.read().unwrap().forwarding.clone();
-        assert_eq!(forwarding.len(), 1);
-        let route = &forwarding.values().next().unwrap().registration;
-        assert_eq!(route.id, id);
-        assert_eq!(route.paths, [path]);
-        stop.cancel();
-        running.await.unwrap().unwrap();
-        f.shutdown().await;
-    }
+            Ok(response)
+        }
+    });
+    client.service =
+        waymark_interconnect::InterconnectClient::new(BoxCloneSyncService::new(service));
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(client.run(stop.clone()));
+    f.ready().await;
+    assert_eq!(adds.load(Ordering::SeqCst), 2);
+    let forwarding = f.proxy.inner.routing.read().unwrap().forwarding.clone();
+    assert_eq!(
+        forwarding.keys().collect::<Vec<_>>(),
+        [&("app".to_owned(), "/".to_owned())]
+    );
+    stop.cancel();
+    running.await.unwrap().unwrap();
+    f.shutdown().await;
 }
 
 #[tokio::test]

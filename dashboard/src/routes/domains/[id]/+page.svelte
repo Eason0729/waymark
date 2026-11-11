@@ -95,12 +95,6 @@
 					<dd>{item.hostname}</dd>
 				</div>
 				<div>
-					<dt>Paths</dt>
-					<dd>
-						{#each item.paths as path}<div class="mono">{path}</div>{/each}
-					</dd>
-				</div>
-				<div>
 					<dt>Installation</dt>
 					<dd>
 						<a href={`/installations/${encodeURIComponent(item.client_id)}`}

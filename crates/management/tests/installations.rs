@@ -918,7 +918,6 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
     use tokio::sync::mpsc;
     use tokio_stream::wrappers::ReceiverStream;
     use tokio_util::sync::CancellationToken;
-    use waymark_protocol::{ClientEvent, Open, client_event};
 
     for expire in [false, true] {
         let dir = directory();
@@ -957,23 +956,21 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
         .unwrap();
         let (sender, receiver) = mpsc::channel(4);
         sender
-            .send(ClientEvent {
-                event: Some(client_event::Event::Open(Open::default())),
-            })
+            .send(waymark_protocol::Labels::default())
             .await
             .unwrap();
-        let mut events = api
-            .connect(tonic::Request::new(ReceiverStream::new(receiver)))
-            .await
-            .unwrap()
-            .into_inner();
-        assert!(events.message().await.unwrap().is_some());
+        let mut connect = api.clone();
+        let mut session = tokio::spawn(async move {
+            connect
+                .connect(tonic::Request::new(ReceiverStream::new(receiver)))
+                .await
+        });
         f.core
             .refresh_installation(first["refresh_token"].as_str().unwrap(), "second")
             .await
             .unwrap();
         assert!(
-            tokio::time::timeout(Duration::from_millis(20), events.message())
+            tokio::time::timeout(Duration::from_millis(20), &mut session)
                 .await
                 .is_err()
         );
@@ -991,7 +988,7 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
                 "token_invalid"
             );
             assert!(
-                tokio::time::timeout(Duration::from_millis(20), events.message())
+                tokio::time::timeout(Duration::from_millis(20), &mut session)
                     .await
                     .is_err()
             );
@@ -1005,11 +1002,11 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
             );
         }
         f.core.revoke_installation(&f.admin, id).await.unwrap();
-        let ended = tokio::time::timeout(Duration::from_secs(2), events.message())
+        let ended = tokio::time::timeout(Duration::from_secs(2), session)
             .await
+            .unwrap()
             .unwrap();
-        assert!(ended.is_err() || ended.unwrap().is_none());
-        drop(events);
+        assert!(ended.is_err());
         drop(sender);
         drop(api);
         stop.cancel();

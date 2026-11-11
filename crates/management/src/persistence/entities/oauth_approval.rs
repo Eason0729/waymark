@@ -8,7 +8,7 @@ pub struct Model {
     pub client_id: String,
     pub client_name: String,
     pub user_id: String,
-    pub service_address: String,
+    pub label: String,
     pub scope: String,
     pub created_at: i64,
     pub expires_at: Option<i64>,

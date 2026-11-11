@@ -17,11 +17,9 @@ impl Store {
         verify: impl FnOnce(&[u8]) -> AuthResult<()>,
     ) -> AuthResult<bool> {
         let tx = self.db.begin().await.map_err(storage_error)?;
-        tx.execute_unprepared(
-            "UPDATE metadata SET value=value WHERE name='authentication_version'",
-        )
-        .await
-        .map_err(storage_error)?;
+        tx.execute_unprepared("UPDATE metadata SET value=value WHERE name='write_lock'")
+            .await
+            .map_err(storage_error)?;
         let existing = tx
             .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,

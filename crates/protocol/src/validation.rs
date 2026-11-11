@@ -25,6 +25,14 @@ pub fn hostname(host: &str) -> Result<(), OperationError> {
     Ok(())
 }
 
+/// A single DNS label: the most specific label of a hostname under the configured zone.
+pub fn label(label: &str) -> Result<(), OperationError> {
+    if label.contains('.') {
+        return Err(invalid("label_invalid"));
+    }
+    hostname(label).map_err(|_| invalid("label_invalid"))
+}
+
 /// Return a normalized request path for route and policy selection.
 pub fn canonical_path(path: &str) -> Result<String, OperationError> {
     if !path.starts_with('/')
@@ -88,13 +96,6 @@ pub fn paths(paths: &[String]) -> Result<(), OperationError> {
     Ok(())
 }
 
-pub fn matching_path<'a>(paths: &'a [String], request_path: &str) -> Option<&'a str> {
-    paths
-        .iter()
-        .map(String::as_str)
-        .filter(|p| path_matches(p, request_path))
-        .max_by_key(|p| p.len())
-}
 pub fn path_matches(prefix: &str, path: &str) -> bool {
     path == prefix
         || prefix == "/"
@@ -122,5 +123,9 @@ mod tests {
             assert!(canonical_path(path).is_err());
         }
         assert!(hostname("*.example.com").is_err());
+        assert!(label("app").is_ok());
+        for value in ["app.example", "", "-app", "App"] {
+            assert!(label(value).is_err());
+        }
     }
 }

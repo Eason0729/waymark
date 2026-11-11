@@ -13,8 +13,7 @@ use tokio::{
     sync::{Mutex, Semaphore},
     task::JoinHandle,
 };
-use waymark_management::{CloudflareConfig, Core, CoreConfig};
-use waymark_protocol::interconnect::*;
+use waymark_management::{AssignedTunnel, CloudflareConfig, Core, CoreConfig};
 
 pub const TUNNEL: &str = "9c0a7922-53da-4a1f-9865-937a6bc93398";
 const IDENTIFIER: &str = "0123456789abcdef0123456789abcdef";
@@ -27,8 +26,8 @@ pub fn config() -> CloudflareConfig {
     }
 }
 
-pub fn tunnel() -> Tunnel {
-    Tunnel {
+pub fn tunnel() -> AssignedTunnel {
+    AssignedTunnel {
         id: TUNNEL.into(),
         token: "connector-secret".into(),
     }

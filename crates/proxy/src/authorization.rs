@@ -41,14 +41,15 @@ impl std::str::FromStr for Authorization {
     }
 }
 impl Authorization {
-    pub fn allows(&self, authentication: Option<&Authentication>, address: &str) -> bool {
+    /// Whether the identity may use a route of `label`.
+    pub fn allows(&self, authentication: Option<&Authentication>, label: &str) -> bool {
         let identity = authentication.and_then(|a| a.identity.as_ref());
         let user = match identity {
             Some(Identity::User(u)) => Some(u),
             _ => None,
         };
         let mcp = match identity {
-            Some(Identity::Mcp(a)) if a.service_addresses.iter().any(|s| s == address) => Some(a),
+            Some(Identity::Mcp(a)) if a.label.iter().any(|l| l == label) => Some(a),
             _ => None,
         };
         match self {

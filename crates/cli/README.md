@@ -22,7 +22,7 @@ A healthy Interconnect connection remains open after its access token expires. R
 Devkit exposes an existing local application with:
 
 ```sh
-devkit proxy --port 1234 --hostname app.example.com
+devkit proxy --port 1234 --label app
 ```
 
 Use `--path /prefix` and `--authorization user` to change the defaults (`/` and `public`). Authorization accepts the same values as `waymark.auth` Docker labels.
@@ -36,7 +36,7 @@ Use `--path /prefix` and `--authorization user` to change the defaults (`/` and 
       "command": ["pnpm", "dev"],
       "directory": "./app",
       "services": [
-        { "hostname": "app.example.com", "port": 1234, "authorization": "user" }
+        { "label": "app", "port": 1234, "authorization": "user" }
       ]
     }
   ]

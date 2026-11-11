@@ -1,7 +1,7 @@
 //! OAuth requests, public-client metadata and opaque access-token responses.
 mod client_metadata;
 mod validation;
-pub(crate) use validation::{callback, service_address};
+pub(crate) use validation::{callback, label};
 
 use crate::authentication::User;
 pub use client_metadata::fetch_client_metadata;
@@ -48,7 +48,7 @@ pub struct OAuthConsentDetails {
     pub id: String,
     pub client_id: String,
     pub client_name: String,
-    pub service_address: String,
+    pub label: String,
     pub redirect_uri: String,
     pub scope: String,
     pub expires_at: String,
@@ -68,7 +68,7 @@ pub struct OAuthApproval {
     pub client_id: String,
     pub client_name: String,
     pub user: User,
-    pub service_address: String,
+    pub label: String,
     pub scope: String,
     pub created_at: String,
     pub revoked: bool,

@@ -2,7 +2,7 @@
 mod provider_support;
 use provider_support::*;
 use std::time::Duration;
-use waymark_protocol::{AddRouteRequest, CallContext, Interconnect};
+use waymark_protocol::{CallContext, Interconnect, Route};
 async fn wait(remote: &Remote, exists: bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -41,26 +41,19 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
     core.start_provider(config(), remote.client.clone())
         .await
         .unwrap();
-    let request = AddRouteRequest {
-        hostname: "app.example.test".into(),
-        paths: vec!["/".into()],
+    let request = Route {
+        label: "app".into(),
     };
-    let route = core
-        .add_route(context.request(request.clone()).unwrap())
+    core.add_route(context.request(request.clone()).unwrap())
         .await
-        .unwrap()
-        .into_inner();
+        .unwrap();
     wait(&remote, true).await;
-    assert_eq!(
-        core.add_route(context.request(request).unwrap())
-            .await
-            .unwrap()
-            .into_inner()
-            .id,
-        route.id
-    );
+    core.add_route(context.request(request).unwrap())
+        .await
+        .unwrap();
+    let id = core.registrations(&admin).await.unwrap()[0].id.clone();
     // The durable delete waits behind the uncertain provider reply and then cleans DNS.
-    core.delete_registration(&admin, &route.id).await.unwrap();
+    core.delete_registration(&admin, &id).await.unwrap();
     wait(&remote, false).await;
     let state = remote.state.lock().await;
     assert_eq!(state.dns_creates, 1);

@@ -97,8 +97,8 @@
 							<dd class="mono">{item.client_id}</dd>
 						</div>
 						<div>
-							<dt>Service address</dt>
-							<dd class="mono">{item.service_address}</dd>
+							<dt>Label</dt>
+							<dd class="mono">{item.label}</dd>
 						</div>
 						<div>
 							<dt>User</dt>

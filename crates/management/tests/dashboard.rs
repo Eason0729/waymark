@@ -4,12 +4,10 @@ use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::Path, time::SystemTime};
 use waymark_management::{
-    Core, CoreConfig,
+    AssignedTunnel, Core, CoreConfig,
     authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey, Proof},
 };
-use waymark_protocol::{
-    AddRouteRequest, CallContext, ClientEvent, Interconnect, Open, Tunnel, client_event,
-};
+use waymark_protocol::{CallContext, Interconnect, Labels, Route};
 
 async fn execute(core: &Core, session: &str, command: AccountCommand, password: &str) -> Value {
     let request = AccountRequest {
@@ -138,7 +136,7 @@ async fn serve_dashboard() {
     let access_token = core
         .bootstrap_local(
             "Core",
-            Some(Tunnel {
+            Some(AssignedTunnel {
                 id: "test-tunnel".into(),
                 token: "connector".into(),
             }),
@@ -146,44 +144,46 @@ async fn serve_dashboard() {
         .await
         .unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    let mut registrations = Vec::new();
-    for hostname in [
-        "retained.waymark.test",
-        "running.waymark.test",
-        "remove.waymark.test",
-    ] {
-        registrations.push(
-            core.add_route(
-                context
-                    .request(AddRouteRequest {
-                        hostname: hostname.into(),
-                        paths: vec!["/".into(), "/api".into()],
-                    })
-                    .unwrap(),
-            )
-            .await
-            .unwrap()
-            .into_inner(),
-        );
-    }
-    let (activity, input) = tokio::sync::mpsc::channel(8);
-    activity
-        .send(ClientEvent {
-            event: Some(client_event::Event::Open(Open {
-                active_ids: vec![registrations[1].id.clone()],
-            })),
-        })
-        .await
-        .unwrap();
-    let mut interconnect = waymark_interconnect::in_process(core.clone());
-    let connection = interconnect
-        .connect(
+    for label in ["retained", "running", "remove"] {
+        core.add_route(
             context
-                .request(tokio_stream::wrappers::ReceiverStream::new(input))
+                .request(Route {
+                    label: label.into(),
+                })
                 .unwrap(),
         )
         .await
         .unwrap();
+    }
+    let (activity, input) = tokio::sync::mpsc::channel(8);
+    activity
+        .send(Labels {
+            labels: vec!["running".into()],
+        })
+        .await
+        .unwrap();
+    let mut interconnect = waymark_interconnect::in_process(core.clone());
+    let request = context
+        .request(tokio_stream::wrappers::ReceiverStream::new(input))
+        .unwrap();
+    let connection = tokio::spawn(async move { interconnect.connect(request).await });
+    while !core
+        .registrations(&administrator)
+        .await
+        .unwrap()
+        .iter()
+        .any(|r| r.active)
+    {
+        tokio::task::yield_now().await;
+    }
+    let mut registrations = core.registrations(&administrator).await.unwrap();
+    // Browser tests read them in creation order: retained, running, remove.
+    registrations.sort_by_key(|r| {
+        ["retained", "running", "remove"]
+            .map(|l| format!("{l}.waymark.test"))
+            .iter()
+            .position(|h| *h == r.hostname)
+    });
     let mut oauth = serde_json::Map::new();
     for name in [
         "approve",
@@ -257,7 +257,8 @@ async fn serve_dashboard() {
     })
     .await
     .unwrap();
-    drop((connection, activity));
+    drop(activity);
+    connection.abort();
     let _ = std::fs::remove_file(path);
     core.shutdown().await.unwrap();
 }

@@ -10,7 +10,8 @@ use waymark_proxy::{Authorization, BackendRef, Service, ServiceRoute};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ServiceConfig {
-    pub hostname: String,
+    /// The most specific DNS label of the public hostname under the zone.
+    pub label: String,
     pub port: u16,
     #[serde(default = "root_path")]
     pub path: String,
@@ -25,7 +26,7 @@ fn public() -> String {
 }
 impl ServiceConfig {
     pub fn validate(&self) -> io::Result<()> {
-        waymark_protocol::validation::hostname(&self.hostname).map_err(io::Error::other)?;
+        waymark_protocol::validation::label(&self.label).map_err(io::Error::other)?;
         waymark_protocol::validation::paths(std::slice::from_ref(&self.path))
             .map_err(io::Error::other)?;
         self.authorization
@@ -42,7 +43,7 @@ impl ServiceConfig {
     pub fn service(&self, backend: BackendRef) -> io::Result<Service> {
         self.validate()?;
         Ok(Service {
-            hostname: self.hostname.clone(),
+            label: self.label.clone(),
             routes: vec![ServiceRoute {
                 path: self.path.clone(),
                 authorization: self.authorization.parse().map_err(io::Error::other)?,

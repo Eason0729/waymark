@@ -6,6 +6,7 @@ pub mod oauth;
 mod persistence;
 mod service;
 
+pub use persistence::AssignedTunnel;
 use std::sync::Arc;
 use waymark_protocol::InstallationAccessToken;
 
@@ -17,10 +18,11 @@ pub struct CoreConfig {
 }
 
 /// A dashboard registration, including activity derived from the current client session.
-#[derive(Clone, Debug, serde::Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 pub struct DomainRegistration {
-    #[serde(flatten)]
-    pub route: waymark_protocol::Route,
+    pub id: String,
+    pub hostname: String,
+    pub client_id: String,
     pub active: bool,
 }
 

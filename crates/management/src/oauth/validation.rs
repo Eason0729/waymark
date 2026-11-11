@@ -120,7 +120,8 @@ impl OAuthClientMetadata {
 }
 
 impl OAuthAuthorizationRequest {
-    pub(crate) fn validate(&self) -> AuthResult<String> {
+    /// Validate the request and return the label of its resource under `zone`.
+    pub(crate) fn validate(&self, zone: &str) -> AuthResult<String> {
         if self.response_type != "code" {
             return Err(AuthError::new(400, "unsupported_response_type"));
         }
@@ -144,7 +145,7 @@ impl OAuthAuthorizationRequest {
         {
             return Err(AuthError::new(400, "invalid_request"));
         }
-        service_address(&self.resource)
+        label(&self.resource, zone)
     }
 
     pub(crate) fn error_redirect(&self, error: &str) -> String {
@@ -152,15 +153,21 @@ impl OAuthAuthorizationRequest {
     }
 }
 
-pub(crate) fn service_address(raw: &str) -> AuthResult<String> {
-    let mut resource = https_url(raw).map_err(|_| AuthError::new(400, "invalid_target"))?;
+/// The label of an MCP resource URL `https://{label}.{zone}/...`; a token covers every path
+/// under that label.
+pub(crate) fn label(raw: &str, zone: &str) -> AuthResult<String> {
+    let invalid = || AuthError::new(400, "invalid_target");
+    let resource = https_url(raw).map_err(|_| invalid())?;
     if resource.query().is_some() || resource.port_or_known_default() != Some(443) {
-        return Err(AuthError::new(400, "invalid_target"));
+        return Err(invalid());
     }
-    let path = waymark_protocol::validation::canonical_path(resource.path())
-        .map_err(|_| AuthError::new(400, "invalid_target"))?;
-    resource.set_path(&path);
-    Ok(resource.into())
+    waymark_protocol::validation::canonical_path(resource.path()).map_err(|_| invalid())?;
+    let label = resource
+        .host_str()
+        .and_then(|host| host.strip_suffix(&format!(".{zone}")))
+        .ok_or_else(invalid)?;
+    waymark_protocol::validation::label(label).map_err(|_| invalid())?;
+    Ok(label.to_owned())
 }
 
 pub(crate) fn callback(redirect_uri: &str, state: Option<&str>, key: &str, value: &str) -> String {
@@ -228,7 +235,8 @@ mod tests {
     }
     #[test]
     fn pkce_scope_and_resource_are_validated() {
-        assert_eq!(request().validate().unwrap(), "https://app.example/mcp");
+        assert_eq!(request().validate("example").unwrap(), "app");
+        assert!(request().validate("other.example").is_err());
         for (field, values) in [
             ("response_type", vec!["token", ""]),
             ("scope", vec!["", "openid", "mcp extra", "mcp mcp"]),
@@ -258,7 +266,7 @@ mod tests {
                 assert!(
                     serde_json::from_value::<OAuthAuthorizationRequest>(json)
                         .unwrap()
-                        .validate()
+                        .validate("example")
                         .is_err(),
                     "{field}={value}"
                 );
@@ -266,7 +274,7 @@ mod tests {
         }
         let mut root = request();
         root.resource = "https://app.example".into();
-        assert_eq!(root.validate().unwrap(), "https://app.example/");
+        assert_eq!(root.validate("example").unwrap(), "app");
     }
     #[test]
     fn only_public_clients_are_accepted() {

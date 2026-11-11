@@ -111,10 +111,10 @@ fn devkit_proxy_command(program: &str) -> Command {
                 .value_parser(value_parser!(u16).range(1..)),
         )
         .arg(
-            Arg::new("hostname")
-                .long("hostname")
+            Arg::new("label")
+                .long("label")
                 .required(true)
-                .value_name("HOSTNAME"),
+                .value_name("LABEL"),
         )
         .arg(Arg::new("path").long("path").default_value("/"))
         .arg(
@@ -150,10 +150,7 @@ async fn run_devkit(operation: &str, args: &ArgMatches, path: &Path) -> ExitCode
 #[cfg(unix)]
 fn service_config(args: &ArgMatches) -> daemon::config::ServiceConfig {
     daemon::config::ServiceConfig {
-        hostname: args
-            .get_one::<String>("hostname")
-            .expect("required")
-            .clone(),
+        label: args.get_one::<String>("label").expect("required").clone(),
         port: *args.get_one::<u16>("port").expect("required"),
         path: args.get_one::<String>("path").expect("default").clone(),
         authorization: args

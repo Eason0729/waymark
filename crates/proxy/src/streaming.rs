@@ -44,6 +44,8 @@ struct CurrentAuthorization {
     version: u64,
     connection_id: u64,
     expires: Instant,
+    /// When the identity must be authenticated again; bounds how long a revocation goes unseen.
+    reusable_until: Instant,
     closed: Option<AuthorizationError>,
 }
 
@@ -52,7 +54,7 @@ pub(crate) struct Reauthentication {
     pub service: waymark_interconnect::InterconnectClient,
     pub access_token: String,
     pub rule: Authorization,
-    pub address: String,
+    pub label: String,
     pub token: Arc<str>,
 }
 
@@ -88,6 +90,7 @@ impl StreamGate {
             current.version = authentication.version;
             current.connection_id = authentication.connection_id;
             current.expires = current.expires.min(authentication.expires);
+            current.reusable_until = authentication.reusable_until;
             self.changed.send_modify(|v| *v += 1);
             true
         })
@@ -101,6 +104,7 @@ impl StreamGate {
             self.upload.set_authenticated(false);
             current.version = connection.version;
             current.connection_id = connection.id;
+            current.reusable_until = current.expires;
             self.changed.send_modify(|v| *v += 1);
             true
         })
@@ -119,7 +123,9 @@ impl StreamGate {
         if current.expires <= Instant::now() {
             return Err(AuthorizationError::Invalid);
         }
-        Ok(connection.connected && connection.version == current.version)
+        Ok(connection.connected
+            && connection.version == current.version
+            && Instant::now() < current.reusable_until)
     }
     pub fn failure(&self) -> Option<AuthorizationError> {
         self.cache.with_connection(|c| self.is_open(c)).err()
@@ -203,6 +209,7 @@ impl StreamAuthorization {
                 version: initial.version,
                 connection_id: initial.connection_id,
                 expires: initial.expires,
+                reusable_until: initial.reusable_until,
                 closed: None,
             }),
             changed,
@@ -264,7 +271,7 @@ impl StreamGate {
             let deadline = resume_by.expect("disconnected deadline");
             return wait_for_reconnect(cancel, current.expires, deadline, changes).await;
         }
-        if current.version != connection.version {
+        if current.version != connection.version || Instant::now() >= current.reusable_until {
             return self
                 .reauthenticate(
                     reauthentication,
@@ -275,13 +282,14 @@ impl StreamGate {
                 )
                 .await;
         }
-        // Cache TTL bounds reuse by later requests. Existing streams follow change events and expiry.
+        // The stream authenticates again when its cached identity is no longer reusable.
         tokio::select! {
             biased;
             _ = cancel.cancelled() => ControlFlow::Break(AuthorizationError::Unavailable),
             _ = tokio::time::sleep_until(current.expires) => {
                 ControlFlow::Break(AuthorizationError::Invalid)
             }
+            _ = tokio::time::sleep_until(current.reusable_until) => ControlFlow::Continue(()),
             _ = changes.changed() => ControlFlow::Continue(()),
         }
     }
@@ -347,7 +355,7 @@ impl StreamGate {
 impl Reauthentication {
     fn allows(&self, authentication: &CachedAuthentication) -> bool {
         self.rule
-            .allows(Some(&authentication.authentication), &self.address)
+            .allows(Some(&authentication.authentication), &self.label)
     }
 }
 

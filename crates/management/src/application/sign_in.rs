@@ -263,25 +263,20 @@ impl Core {
         .await
     }
 
-    /// Revoke a browser session or OAuth access token and publish the authentication change.
+    /// Revoke a browser session or OAuth access token.
     pub async fn logout(&self, token: &str) -> AuthResult<()> {
         self.authentication()?;
         let hash = digest(token);
-        let (version, mut hub) = self
+        let ((), _hub) = self
             .transact_authentication(|snapshot, _| {
-                let mut revoked = snapshot.revoke_browser_session_by_token(&hash);
+                snapshot.revoke_browser_session_by_token(&hash);
                 let id = data_encoding::HEXLOWER.encode(&hash);
                 if let Some(token) = snapshot.oauth_access_tokens.get_mut(&id) {
-                    revoked |= !token.revoked;
                     token.revoked = true;
                 }
-                if revoked {
-                    snapshot.authentication_version += 1;
-                }
-                Ok(snapshot.authentication_version as u64)
+                Ok(())
             })
             .await?;
-        hub.publish_authentication_version(version);
         Ok(())
     }
 
@@ -311,7 +306,7 @@ impl Core {
                 || hub
                     .registrations
                     .values()
-                    .any(|registration| registration.route.hostname == host)
+                    .any(|registration| registration.hostname == host)
         });
         let plain_https = url.scheme() == "https"
             && url.username().is_empty()

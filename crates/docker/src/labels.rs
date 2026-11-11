@@ -3,7 +3,8 @@ use waymark_protocol::validation;
 use waymark_proxy::ServiceRoute;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Labels {
-    pub hosts: Vec<String>,
+    /// `waymark.host`: the most specific DNS label of the public hostname.
+    pub label: String,
     pub port: u16,
     pub routes: Vec<ServiceRoute>,
 }
@@ -12,18 +13,8 @@ impl Labels {
         let Some(auth) = labels.get("waymark.auth") else {
             return Ok(None);
         };
-        let mut hosts = labels
-            .get("waymark.host")
-            .ok_or("missing waymark.host")?
-            .split(',')
-            .map(str::trim)
-            .map(String::from)
-            .collect::<Vec<_>>();
-        for host in &hosts {
-            validation::hostname(host).map_err(|_| "invalid exact hostname")?;
-        }
-        hosts.sort();
-        hosts.dedup();
+        let label = labels.get("waymark.host").ok_or("missing waymark.host")?;
+        validation::label(label).map_err(|_| "invalid waymark.host")?;
         let port = labels
             .get("waymark.port")
             .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
@@ -36,7 +27,7 @@ impl Labels {
             .unwrap_or("/");
         let path = validation::canonical_path(path).map_err(|_| "invalid waymark.path")?;
         Ok(Some(Self {
-            hosts,
+            label: label.clone(),
             port,
             routes: vec![ServiceRoute {
                 path,
@@ -52,7 +43,7 @@ mod tests {
     use waymark_proxy::Authorization;
     fn labels() -> BTreeMap<String, String> {
         [
-            ("waymark.host", "app.example.test"),
+            ("waymark.host", "app"),
             ("waymark.port", "80"),
             ("waymark.auth", "public"),
         ]
@@ -85,7 +76,8 @@ mod tests {
             ("waymark.port", "0"),
             ("waymark.port", "65536"),
             ("waymark.port", "+80"),
-            ("waymark.host", "*.example.test"),
+            ("waymark.host", "*"),
+            ("waymark.host", "app.example.test"),
             ("waymark.path", "/a%2fb"),
         ] {
             let mut l = labels();

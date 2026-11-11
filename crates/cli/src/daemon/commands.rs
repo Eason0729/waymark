@@ -30,7 +30,14 @@ async fn run(
         _ = stop.cancelled() => Ok(()),
         result = async {
             command.ready().await?;
-            for service in &services { println!("Serving https://{}{} from http://{}", service.hostname, service.path, service.address()); }
+            for service in &services {
+                println!(
+                    "Serving label {} path {} from http://{}",
+                    service.label,
+                    service.path,
+                    service.address()
+                );
+            }
             command.disconnected().await
         } => result,
     };

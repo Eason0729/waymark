@@ -1,4 +1,3 @@
-use waymark_protocol::Route;
 #[derive(Clone, Debug)]
 pub(crate) struct Installation {
     pub client_id: String,
@@ -6,10 +5,20 @@ pub(crate) struct Installation {
     pub approved_at: Option<std::time::SystemTime>,
     pub revoked: bool,
 }
+/// A route: one DNS label under the zone, owned by the client that added it first.
 #[derive(Clone)]
 pub(crate) struct Registration {
-    pub route: Route,
+    pub id: String,
+    /// `{label}.{zone}`, the DNS record Core manages for the route.
+    pub hostname: String,
+    pub client_id: String,
     pub tunnel_id: String,
+}
+/// A client's Cloudflare tunnel and the connector credential returned by `GetTunnel`.
+#[derive(Clone, Debug)]
+pub struct AssignedTunnel {
+    pub id: String,
+    pub token: String,
 }
 pub(crate) struct ProviderWork {
     pub id: i64,

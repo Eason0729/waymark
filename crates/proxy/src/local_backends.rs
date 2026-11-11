@@ -8,11 +8,12 @@ use waymark_protocol::{ErrorCode, OperationError, validation};
 
 use crate::{BackendRef, Inner, ServiceRoute};
 
-/// Requested hostname and routes, paired with their local backend before acceptance.
+/// Requested label and routes, paired with their local backend before acceptance.
 /// The backend is local configuration and is never serialized into Interconnect messages.
 #[derive(Clone)]
 pub struct Service {
-    pub hostname: String,
+    /// The most specific DNS label of the public hostname under the zone.
+    pub label: String,
     pub routes: Vec<ServiceRoute>,
     pub backend: BackendRef,
 }
@@ -28,13 +29,13 @@ pub struct ApplicationInstance {
 /// Dropping the writer invalidates discovery and retains registrations.
 pub struct ApplicationSource(pub(crate) Arc<Inner>);
 
-/// Backends grouped by public hostname and path.
+/// Backends grouped by label and path.
 #[derive(Clone)]
 pub(crate) struct ServiceBackends {
     pub route: ServiceRoute,
     pub backends: Vec<(String, BackendRef)>,
 }
-/// Group every instance's backends by hostname and route path.
+/// Group every instance's backends by label and route path.
 /// Instances that share a route must request the same authorization for it.
 pub(crate) fn service_backends(
     instances: &BTreeMap<String, ApplicationInstance>,
@@ -43,7 +44,7 @@ pub(crate) fn service_backends(
     for instance in instances.values() {
         for service in &instance.services {
             validate_service(service)?;
-            let routes = result.entry(service.hostname.clone()).or_default();
+            let routes = result.entry(service.label.clone()).or_default();
             for route in &service.routes {
                 add_backend(routes, route, &instance.instance_id, &service.backend)?;
             }
@@ -56,7 +57,7 @@ pub(crate) fn service_backends(
 }
 
 fn validate_service(service: &Service) -> Result<(), OperationError> {
-    validation::hostname(&service.hostname)?;
+    validation::label(&service.label)?;
     let paths: Vec<_> = service.routes.iter().map(|r| r.path.clone()).collect();
     validation::paths(&paths)
 }
@@ -160,10 +161,10 @@ impl ApplicationSource {
         if routing.stopped {
             return Err(crate::proxy_stopped());
         }
-        // Removed executions stop immediately. A configuration change waits for UpdateRoute acceptance.
-        for ((hostname, path), forwarding) in &routing.forwarding {
+        // Removed executions stop immediately; the client rebuilds changed configuration.
+        for ((label, path), forwarding) in &routing.forwarding {
             let backends = next
-                .get(hostname)
+                .get(label)
                 .and_then(|rs| rs.iter().find(|r| r.route.path == *path))
                 .map(|r| r.backends.clone())
                 .unwrap_or_default();

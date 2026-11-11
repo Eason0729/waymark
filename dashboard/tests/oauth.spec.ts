@@ -31,7 +31,7 @@ test('SSO consent returns a code and lists a revocable approval', async ({ page,
 	await login(page, 'member', fixture().user_password);
 	await expect(page).toHaveURL(`${origin}/mcp?id=${id}`);
 	await expect(page.getByText('Example approve', { exact: true })).toBeVisible();
-	await expect(page.getByText('https://running.waymark.test/api', { exact: true })).toBeVisible();
+	await expect(page.getByText('running', { exact: true })).toBeVisible();
 	await expect(page.locator('strong').filter({ hasText: 'member' })).toBeVisible();
 	await page.screenshot({ path: `${output}oauth-consent.png`, fullPage: true });
 	await page.getByRole('button', { name: 'Approve', exact: true }).click();

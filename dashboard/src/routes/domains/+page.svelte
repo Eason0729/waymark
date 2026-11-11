@@ -91,7 +91,7 @@
 					<table>
 						<thead
 							><tr
-								><th>Hostname / paths</th><th>Activity</th><th>Installation</th><th
+								><th>Hostname</th><th>Activity</th><th>Installation</th><th
 									><span class="sr-only">Details</span></th
 								></tr
 							></thead
@@ -100,7 +100,7 @@
 									><td
 										><a class="item-name" href={`/domains/${encodeURIComponent(item.id)}`}
 											>{item.hostname}</a
-										><span class="identifier">{item.paths.join(', ')}</span></td
+										></td
 									><td
 										><span class="status" class:positive={item.active}
 											>{item.active ? 'Active' : 'Inactive'}</span

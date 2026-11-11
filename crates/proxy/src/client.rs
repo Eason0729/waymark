@@ -3,8 +3,8 @@ use crate::{
     local_backends::{self, ServiceBackends},
     rebuild_forwarding,
 };
-use futures_util::StreamExt;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -14,8 +14,8 @@ use waymark_protocol::{
 pub struct InterconnectClient {
     service: waymark_interconnect::InterconnectClient,
     inner: Arc<Inner>,
-    routes: BTreeMap<String, Route>,
-    configurations: BTreeMap<String, Vec<crate::ServiceRoute>>,
+    /// Labels Core accepted from this client in the current session.
+    accepted: BTreeSet<String>,
 }
 impl InterconnectClient {
     pub fn new(
@@ -41,8 +41,7 @@ impl InterconnectClient {
             Self {
                 service: service.clone(),
                 inner: inner.clone(),
-                routes: BTreeMap::new(),
-                configurations: BTreeMap::new(),
+                accepted: BTreeSet::new(),
             },
             Proxy {
                 inner: inner.clone(),
@@ -68,19 +67,21 @@ impl InterconnectClient {
             .ok_or_else(|| OperationError::new(ErrorCode::Unavailable, "observation_lost"))
     }
 
-    /// Register every local hostname with Core, then rebuild forwarding and report activity.
+    /// Add a route for every local label, rebuild forwarding, then report the active labels.
     async fn reconcile(
         &mut self,
-        sender: &mpsc::Sender<ClientEvent>,
+        sender: &mpsc::Sender<Labels>,
         cancel: &CancellationToken,
     ) -> Result<(), OperationError> {
         let instances_version = *self.inner.instances_changed.borrow();
         let services = local_backends::service_backends(&self.observed_instances()?)?;
+        // A label without local backends may be deleted by an administrator; add it again later.
+        self.accepted.retain(|label| services.contains_key(label));
         let mut registration_errors = BTreeMap::new();
-        for (hostname, routes) in &services {
-            match self.register(hostname, routes, cancel).await {
+        for label in services.keys() {
+            match self.add_route(label, cancel).await {
                 Err(error) if is_registration_rejected(&error) => {
-                    registration_errors.insert(hostname.clone(), error);
+                    registration_errors.insert(label.clone(), error);
                 }
                 result => result?,
             }
@@ -92,180 +93,82 @@ impl InterconnectClient {
                 routing.registration_errors = registration_errors;
             }
         }
-        rebuild_forwarding(&self.inner, &self.routes, &self.configurations)?;
-        self.send_activity(sender, &services).await
+        rebuild_forwarding(&self.inner, &self.accepted)?;
+        self.report_labels(sender, &services).await
     }
 
-    /// Add the hostname's route, or update it when its paths or service routes changed.
-    async fn register(
+    async fn add_route(
         &mut self,
-        hostname: &str,
-        routes: &[ServiceBackends],
+        label: &str,
         cancel: &CancellationToken,
     ) -> Result<(), OperationError> {
-        let paths: Vec<_> = routes.iter().map(|r| r.route.path.clone()).collect();
-        let configuration: Vec<_> = routes.iter().map(|r| r.route.clone()).collect();
-        let record = self
-            .routes
-            .values()
-            .find(|r| r.hostname == hostname)
-            .cloned();
-        let result = match record {
-            None => {
-                let request = self.context(cancel.clone()).request(AddRouteRequest {
-                    hostname: hostname.to_owned(),
-                    paths,
-                })?;
-                self.service.add_route(request).await
-            }
-            Some(route)
-                if route.paths != paths
-                    || self.configurations.get(hostname) != Some(&configuration) =>
-            {
-                let request = self.context(cancel.clone()).request(UpdateRouteRequest {
-                    id: route.id,
-                    paths,
-                })?;
-                self.service.update_route(request).await
-            }
-            _ => return Ok(()),
-        };
-        let route = result.map_err(route_error)?.into_inner();
-        self.configurations
-            .insert(hostname.to_owned(), configuration);
-        self.routes.insert(route.id.clone(), route);
+        if self.accepted.contains(label) {
+            return Ok(());
+        }
+        let request = self.context(cancel.clone()).request(Route {
+            label: label.to_owned(),
+        })?;
+        self.service
+            .add_route(request)
+            .await
+            .map_err(OperationError::from)?;
+        self.accepted.insert(label.to_owned());
         Ok(())
     }
 
-    /// Report each route as active while a local backend serves its hostname.
-    async fn send_activity(
+    /// Report the accepted labels that a local backend serves.
+    async fn report_labels(
         &self,
-        sender: &mpsc::Sender<ClientEvent>,
+        sender: &mpsc::Sender<Labels>,
         services: &BTreeMap<String, Vec<ServiceBackends>>,
     ) -> Result<(), OperationError> {
-        for route in self.routes.values() {
-            let activity = Activity {
-                id: route.id.clone(),
-                active: services.contains_key(&route.hostname),
-            };
-            let event = ClientEvent {
-                event: Some(client_event::Event::Activity(activity)),
-            };
-            sender.send(event).await.map_err(|_| connection_closed())?;
-        }
-        Ok(())
+        let labels = self
+            .accepted
+            .iter()
+            .filter(|label| services.contains_key(*label))
+            .cloned()
+            .collect();
+        sender
+            .send(Labels { labels })
+            .await
+            .map_err(|_| connection_closed())
     }
 
-    /// One Interconnect session: open, receive `State`, then serve route events and
-    /// local instance changes until the session ends.
+    /// One Interconnect session: `Connect` runs until Core or the transport ends it, while local
+    /// instance changes add routes and report labels.
     async fn session(&mut self) -> Result<(), OperationError> {
         let cancel = self.inner.closed.child_token();
         let _guard = cancel.clone().drop_guard();
         let mut changed = self.inner.instances_changed.subscribe();
-        let local = local_backends::service_backends(&self.observed_instances()?)?;
+        self.accepted.clear();
         let (sender, receiver) = mpsc::channel(64);
-        sender
-            .send(self.open_event(&local))
-            .await
-            .expect("open queue");
         self.inner.routing.write().expect("routing").session_cancel = Some(cancel.clone());
-        let mut events = self.connect(receiver, &cancel).await?;
-        let state = receive_state(&mut events, &cancel).await?;
-        self.routes = state
-            .routes
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
-        rebuild_forwarding(&self.inner, &self.routes, &self.configurations)?;
-        let connection_id = self.inner.authentication.connected();
-        self.inner.routing.write().expect("routing").connected = true;
-        let (notifications, receiver) = mpsc::channel(64);
-        let relay_error = Arc::new(std::sync::Mutex::new(None));
-        let guard = ConnectionGuard {
-            cache: self.inner.authentication.clone(),
-            id: connection_id,
-            cancel: cancel.clone(),
-        };
-        let relay_failed = relay_error.clone();
-        self.inner.tasks.spawn(async move {
-            if let Err(error) = relay_server_events(events, notifications, guard).await {
-                *relay_failed.lock().expect("connection error") = Some(error);
-            }
-        });
-        let result = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => Err(connection_closed()),
-            result = self.serve_session(sender, receiver, &cancel, &mut changed) => result,
-        };
-        let error = relay_error.lock().expect("connection error").take();
-        error.map_or(result, Err)
-    }
-
-    /// `Open` lists the known routes whose hostname still has a local backend.
-    fn open_event(&self, local: &BTreeMap<String, Vec<ServiceBackends>>) -> ClientEvent {
-        let active_ids = self
-            .routes
-            .values()
-            .filter(|r| local.contains_key(&r.hostname))
-            .map(|r| r.id.clone())
-            .collect();
-        ClientEvent {
-            event: Some(client_event::Event::Open(Open { active_ids })),
-        }
-    }
-
-    async fn connect(
-        &mut self,
-        receiver: mpsc::Receiver<ClientEvent>,
-        cancel: &CancellationToken,
-    ) -> Result<tonic::Streaming<ServerEvent>, OperationError> {
         let request = self
             .context(cancel.clone())
             .request(ReceiverStream::new(receiver))?;
-        let response = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(connection_closed()),
-            response = self.service.connect(request) => response,
+        let mut rpc = self.service.clone();
+        let connect = async move { rpc.connect(request).await };
+        tokio::pin!(connect);
+        let connection_id = self.inner.authentication.connected();
+        self.inner.routing.write().expect("routing").connected = true;
+        let _connection = ConnectionGuard {
+            cache: self.inner.authentication.clone(),
+            id: connection_id,
         };
-        Ok(response.map_err(OperationError::from)?.into_inner())
-    }
-
-    async fn serve_session(
-        &mut self,
-        sender: mpsc::Sender<ClientEvent>,
-        mut events: mpsc::Receiver<ServerEvent>,
-        cancel: &CancellationToken,
-        changed: &mut tokio::sync::watch::Receiver<u64>,
-    ) -> Result<(), OperationError> {
-        self.reconcile(&sender, cancel).await?;
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(connection_closed()),
-                event = events.recv() => {
-                    self.apply_route_event(event.ok_or_else(connection_closed)?)?;
-                }
-                _ = changed.changed() => self.reconcile(&sender, cancel).await?,
+                ended = &mut connect => return session_ended(ended),
+                result = self.reconcile(&sender, &cancel) => result?,
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(connection_closed()),
+                ended = &mut connect => return session_ended(ended),
+                _ = changed.changed() => (),
             }
         }
-    }
-
-    fn apply_route_event(&mut self, event: ServerEvent) -> Result<(), OperationError> {
-        match event.event {
-            Some(server_event::Event::Changed(route)) => {
-                self.routes.insert(route.id.clone(), route);
-            }
-            Some(server_event::Event::Deleted(deleted)) => {
-                self.routes.remove(&deleted.id);
-            }
-            _ => {
-                return Err(OperationError::new(
-                    ErrorCode::InvalidArgument,
-                    "unexpected_state",
-                ));
-            }
-        }
-        rebuild_forwarding(&self.inner, &self.routes, &self.configurations)
     }
 
     async fn run_sessions(
@@ -452,66 +355,11 @@ fn is_registration_rejected(error: &OperationError) -> bool {
     )
 }
 
-/// A route that Core no longer knows means this session's view is stale.
-fn route_error(status: tonic::Status) -> OperationError {
-    if status.code() == tonic::Code::NotFound {
-        OperationError::new(ErrorCode::Unavailable, "route_state_changed")
-    } else {
-        OperationError::from(status)
-    }
-}
-
-/// The first server event of an Interconnect session must be `State`.
-async fn receive_state(
-    events: &mut tonic::Streaming<ServerEvent>,
-    cancel: &CancellationToken,
-) -> Result<State, OperationError> {
-    let first = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(connection_closed()),
-        event = events.next() => event,
-    };
-    let first = first
-        .ok_or_else(connection_closed)?
-        .map_err(OperationError::from)?;
-    let Some(server_event::Event::State(state)) = first.event else {
-        return Err(OperationError::new(
-            ErrorCode::InvalidArgument,
-            "state_required",
-        ));
-    };
-    Ok(state)
-}
-
-/// Relay server events to the session until the stream ends.
-/// Authentication changes go straight to the cache; a full queue ends the session.
-async fn relay_server_events(
-    mut events: tonic::Streaming<ServerEvent>,
-    notifications: mpsc::Sender<ServerEvent>,
-    guard: ConnectionGuard,
-) -> Result<(), OperationError> {
-    loop {
-        let event = tokio::select! {
-            biased;
-            _ = guard.cancel.cancelled() => return Ok(()),
-            event = events.next() => event,
-        };
-        let event = match event {
-            Some(Ok(event)) => event,
-            Some(Err(error)) => return Err(OperationError::from(error)),
-            None => return Ok(()),
-        };
-        if matches!(
-            event.event,
-            Some(server_event::Event::AuthenticationChanged(()))
-        ) {
-            guard.cache.invalidate_from(guard.id);
-        } else if notifications.try_send(event).is_err() {
-            return Err(OperationError::new(
-                ErrorCode::ResourceExhausted,
-                "notification_overflow",
-            ));
-        }
+/// Core answers `Connect` only when the session ends.
+fn session_ended(ended: Result<tonic::Response<()>, tonic::Status>) -> Result<(), OperationError> {
+    match ended {
+        Ok(_) => Err(connection_closed()),
+        Err(status) => Err(OperationError::from(status)),
     }
 }
 
@@ -525,15 +373,14 @@ impl Drop for InterconnectClient {
     }
 }
 
+/// Ends the authentication cache's connection when the session ends.
 struct ConnectionGuard {
     cache: Arc<crate::authentication::AuthenticationCache>,
     id: u64,
-    cancel: CancellationToken,
 }
 impl Drop for ConnectionGuard {
     fn drop(&mut self) {
         self.cache.disconnected_from(self.id);
-        self.cancel.cancel();
     }
 }
 

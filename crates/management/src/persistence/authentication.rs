@@ -108,7 +108,6 @@ pub(crate) struct AcceptedStep {
 /// In-memory copy of the authentication tables, keyed by row ID.
 #[derive(Default, Clone)]
 pub(crate) struct AuthenticationSnapshot {
-    pub authentication_version: i64,
     pub accounts: BTreeMap<String, Account>,
     pub browser_sessions: BTreeMap<String, BrowserSession>,
     pub login_challenges: BTreeMap<String, LoginChallengeRecord>,
@@ -248,11 +247,9 @@ impl Store {
     ) -> AuthResult<R> {
         let tx = self.db.begin().await.map_err(storage_error)?;
         // Obtain SQLite write ownership before reading authority, including across service instances.
-        tx.execute_unprepared(
-            "UPDATE metadata SET value=value WHERE name='authentication_version'",
-        )
-        .await
-        .map_err(storage_error)?;
+        tx.execute_unprepared("UPDATE metadata SET value=value WHERE name='write_lock'")
+            .await
+            .map_err(storage_error)?;
         let before = load_snapshot(&tx).await?;
         let mut snapshot = before.clone();
         snapshot.prune_expired(at);
@@ -264,13 +261,7 @@ impl Store {
 }
 
 async fn load_snapshot(tx: &DatabaseTransaction) -> AuthResult<AuthenticationSnapshot> {
-    let version = metadata::Entity::find_by_id("authentication_version")
-        .one(tx)
-        .await
-        .map_err(storage_error)?
-        .ok_or_else(AuthError::unavailable)?;
     Ok(AuthenticationSnapshot {
-        authentication_version: version.value,
         accounts: load_accounts(tx).await?,
         browser_sessions: load_rows(tx).await?,
         login_challenges: load_rows(tx).await?,
@@ -292,11 +283,6 @@ async fn save_snapshot(
     before: &AuthenticationSnapshot,
     after: AuthenticationSnapshot,
 ) -> AuthResult<()> {
-    if after.authentication_version != before.authentication_version {
-        super::save_authentication_version(tx, after.authentication_version as u64)
-            .await
-            .map_err(storage_error)?;
-    }
     save_accounts(tx, &before.accounts, &after.accounts).await?;
     sync_rows(tx, &before.browser_sessions, &after.browser_sessions).await?;
     sync_rows(tx, &before.login_challenges, &after.login_challenges).await?;

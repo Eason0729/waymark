@@ -1,13 +1,13 @@
 //! Tunnel requests reuse the persisted assignment or the installation's stable provider name.
 use super::*;
-use crate::persistence::Installation;
+use crate::persistence::{AssignedTunnel, Installation};
 use std::future::Future;
-use waymark_protocol::{CallContext, Tunnel};
+use waymark_protocol::CallContext;
 
 impl Core {
     /// Prepare Core's assigned tunnel and reserved management hostname before serving publicly.
     /// Restart reconciles the same assignment and DNS record after an interrupted write.
-    pub async fn management_tunnel(&self) -> Result<Tunnel, OperationError> {
+    pub async fn management_tunnel(&self) -> Result<AssignedTunnel, OperationError> {
         let access_token = self.bootstrap_local("Core", None).await?;
         let tunnel = self
             .provision_tunnel(CallContext::with_access_token(access_token.access_token))
@@ -30,14 +30,14 @@ impl Core {
     pub(crate) async fn provision_tunnel(
         &self,
         context: CallContext,
-    ) -> Result<Tunnel, OperationError> {
+    ) -> Result<AssignedTunnel, OperationError> {
         self.with_provider_deadline(&context.cancellation, self.assign_tunnel(&context))
             .await
     }
 
     /// Reuse the client's stored tunnel, or find or create its provider tunnel and store it.
     /// The client is authenticated again around each step because the provider call is slow.
-    async fn assign_tunnel(&self, context: &CallContext) -> Result<Tunnel, OperationError> {
+    async fn assign_tunnel(&self, context: &CallContext) -> Result<AssignedTunnel, OperationError> {
         let (client, stored) = self.stored_tunnel(context).await?;
         if let Some(tunnel) = stored {
             return Ok(tunnel);
@@ -65,7 +65,7 @@ impl Core {
     async fn stored_tunnel(
         &self,
         context: &CallContext,
-    ) -> Result<(Installation, Option<Tunnel>), OperationError> {
+    ) -> Result<(Installation, Option<AssignedTunnel>), OperationError> {
         let _hub = self.0.hub.lock().await;
         let client = self.authenticate_client(context).await?;
         let tunnel = self.0.store.tunnel(&client.client_id).await?;
@@ -90,7 +90,7 @@ impl Core {
 }
 
 impl Provider {
-    async fn tunnel(&self, client_id: &str) -> Result<Tunnel, OperationError> {
+    async fn tunnel(&self, client_id: &str) -> Result<AssignedTunnel, OperationError> {
         let name = format!("waymark-{client_id}");
         let tunnels = self
             .client
@@ -125,7 +125,7 @@ impl Provider {
             .tunnel_token(&self.config.account_id, tunnel.id)
             .await
             .map_err(provider_error)?;
-        Ok(Tunnel {
+        Ok(AssignedTunnel {
             id: tunnel.id.to_string(),
             token,
         })

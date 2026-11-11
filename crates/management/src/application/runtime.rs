@@ -116,15 +116,15 @@ impl Core {
         let registrations: BTreeMap<_, _> = persisted
             .registrations
             .into_iter()
-            .map(|d| (d.route.id.clone(), d))
+            .map(|d| (d.id.clone(), d))
             .collect();
         if registrations
             .values()
-            .any(|registration| registration.route.hostname == config.hostname)
+            .any(|registration| registration.hostname == config.hostname)
         {
             return Err(error(ErrorCode::AlreadyExists, "hostname_used"));
         }
-        let hub = InterconnectHub::new(registrations, persisted.authentication_version);
+        let hub = InterconnectHub::new(registrations);
         let service = Self(Arc::new(CoreContext {
             config,
             limiter,

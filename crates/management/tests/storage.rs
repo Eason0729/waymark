@@ -1,10 +1,10 @@
 #![allow(clippy::too_many_lines, clippy::excessive_nesting)]
-use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+use std::time::Duration;
 use waymark_management::{
-    Core, CoreConfig,
+    AssignedTunnel, Core, CoreConfig,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
-use waymark_protocol::{AddRouteRequest, CallContext, Interconnect, Tunnel};
+use waymark_protocol::{CallContext, Interconnect, Route};
 fn config() -> CoreConfig {
     CoreConfig {
         zone: "example.test".into(),
@@ -25,7 +25,7 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
     let access_token = core
         .bootstrap_local(
             "Core",
-            Some(Tunnel {
+            Some(AssignedTunnel {
                 id: "assigned".into(),
                 token: "connector".into(),
             }),
@@ -34,9 +34,8 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
         .unwrap();
     core.add_route(
         CallContext::with_access_token(access_token.access_token)
-            .request(AddRouteRequest {
-                hostname: "app.example.test".into(),
-                paths: vec!["/".into()],
+            .request(Route {
+                label: "app".into(),
             })
             .unwrap(),
     )
@@ -54,7 +53,7 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
     assert_eq!(error.reason, "hostname_used");
 }
 #[tokio::test]
-async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registration() {
+async fn registration_survives_restart_and_deletion_allows_a_new_registration() {
     let dir = directory();
     let path = dir.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
@@ -77,7 +76,7 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
     let access_token = core
         .bootstrap_local(
             "core",
-            Some(Tunnel {
+            Some(AssignedTunnel {
                 id: "tunnel".into(),
                 token: "connector".into(),
             }),
@@ -85,15 +84,13 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
         .await
         .unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    let input = AddRouteRequest {
-        hostname: "app.example.test".into(),
-        paths: vec!["/".into()],
+    let input = Route {
+        label: "app".into(),
     };
-    let route = core
-        .add_route(context.request(input.clone()).unwrap())
+    core.add_route(context.request(input.clone()).unwrap())
         .await
-        .unwrap()
-        .into_inner();
+        .unwrap();
+    let route = core.registrations(&admin).await.unwrap().remove(0);
     core.shutdown().await.unwrap();
     drop(core);
     let restarted = Core::open(config(), &path).await.unwrap();
@@ -107,13 +104,13 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
             .unwrap()
             .is_none()
     );
+    restarted
+        .add_route(context.request(input.clone()).unwrap())
+        .await
+        .unwrap();
     assert_eq!(
-        restarted
-            .add_route(context.request(input.clone()).unwrap())
-            .await
-            .unwrap()
-            .into_inner(),
-        route
+        restarted.registrations(&admin).await.unwrap(),
+        std::slice::from_ref(&route)
     );
     // A retained route gets a full offline window after restart.
     tokio::time::pause();
@@ -131,98 +128,18 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
             .reason,
         "route_recently_online"
     );
-    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    tokio::time::advance(Duration::from_secs(3)).await;
     restarted
         .delete_registration(&admin, &route.id)
         .await
         .unwrap();
     assert!(restarted.registrations(&admin).await.unwrap().is_empty());
-    let next = restarted
+    restarted
         .add_route(context.request(input).unwrap())
         .await
-        .unwrap()
-        .into_inner();
-    assert_ne!(next.id, route.id);
-    let db = Database::connect(format!("sqlite://{}", path.display()))
-        .await
         .unwrap();
-    assert!(
-        db.query_one_raw(Statement::from_string(
-            DbBackend::Sqlite,
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='request_mutations'"
-        ))
-        .await
-        .unwrap()
-        .is_none()
-    );
-    db.close().await.unwrap();
+    let next = restarted.registrations(&admin).await.unwrap().remove(0);
+    assert_ne!(next.id, route.id);
     restarted.shutdown().await.unwrap();
     running.abort();
-}
-
-#[tokio::test]
-async fn another_client_cannot_reuse_or_replace_a_hostname() {
-    use sha2::{Digest, Sha256};
-    use waymark_protocol::UpdateRouteRequest;
-
-    let dir = directory();
-    let path = dir.path().join("core.db");
-    let core = Core::open(config(), &path).await.unwrap();
-    let access_token = core
-        .bootstrap_local(
-            "owner",
-            Some(Tunnel {
-                id: "tunnel".into(),
-                token: "connector".into(),
-            }),
-        )
-        .await
-        .unwrap();
-    let owner = CallContext::with_access_token(access_token.access_token);
-    let input = AddRouteRequest {
-        hostname: "app.example.test".into(),
-        paths: vec!["/".into()],
-    };
-    let route = core
-        .add_route(owner.request(input.clone()).unwrap())
-        .await
-        .unwrap()
-        .into_inner();
-    let db = Database::connect(format!("sqlite://{}", path.display()))
-        .await
-        .unwrap();
-    db.execute_raw(Statement::from_sql_and_values(DbBackend::Sqlite,
-        "INSERT INTO clients(id,display_name,approved_seconds,approved_nanos,revoked,credential_hash,tunnel_id,connector_token,tunnel_expires_seconds,tunnel_expires_nanos) SELECT 'other','other',approved_seconds,approved_nanos,0,?,tunnel_id,connector_token,tunnel_expires_seconds,tunnel_expires_nanos FROM clients LIMIT 1",
-        [Sha256::digest(b"other-secret").to_vec().into()])).await.unwrap();
-    db.close().await.unwrap();
-    let other = CallContext::with_access_token("other-secret");
-    assert_eq!(
-        core.add_route(other.request(input.clone()).unwrap())
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::AlreadyExists
-    );
-    assert_eq!(
-        core.update_route(
-            other
-                .request(UpdateRouteRequest {
-                    id: route.id.clone(),
-                    paths: vec!["/other".into()]
-                })
-                .unwrap()
-        )
-        .await
-        .unwrap_err()
-        .code(),
-        tonic::Code::NotFound
-    );
-    assert_eq!(
-        core.add_route(owner.request(input).unwrap())
-            .await
-            .unwrap()
-            .into_inner(),
-        route
-    );
-    core.shutdown().await.unwrap();
 }

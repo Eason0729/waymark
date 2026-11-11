@@ -11,6 +11,8 @@ use waymark_protocol::{Authentication, CallContext, Token};
 
 pub(crate) const GRACE: Duration = Duration::from_secs(3);
 const CACHE_CAPACITY: usize = 1024;
+/// A cached identity serves later requests and open streams for at most this long.
+const CACHE_LIFETIME: Duration = Duration::from_secs(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthenticationError {
     Invalid,
@@ -90,7 +92,7 @@ impl CacheContents {
             connection_id: self.connection.id,
         })
     }
-    /// Zero TTL and replies received after their cache allowance still serve the original call.
+    /// Replies received after their cache lifetime still serve the original call.
     fn remember(&mut self, key: [u8; 32], authentication: &CachedAuthentication) {
         if authentication.reusable_until <= Instant::now() {
             return;
@@ -136,14 +138,6 @@ impl AuthenticationCache {
         let mut contents = self.contents.write().expect("authentication cache");
         if contents.connection.connected {
             contents.mark_disconnected();
-            self.changed.send_replace(contents.connection.version);
-        }
-    }
-    pub fn invalidate_from(&self, id: u64) {
-        let mut contents = self.contents.write().expect("authentication cache");
-        if contents.connection.id == id && contents.connection.connected {
-            contents.connection.version += 1;
-            contents.entries.clear();
             self.changed.send_replace(contents.connection.version);
         }
     }
@@ -239,7 +233,7 @@ fn authentication_error(status: tonic::Status) -> AuthenticationError {
     }
 }
 
-/// Bounds reuse by the identity's expiry and Core's cache TTL, capped at one second.
+/// Bounds reuse by the identity's expiry and the one-second cache lifetime.
 fn cached_authentication(
     authentication: Authentication,
     connection_id: u64,
@@ -262,8 +256,7 @@ fn cached_authentication(
         return Err(AuthenticationError::Invalid);
     }
     let expires = Instant::now() + remaining;
-    let reusable_until =
-        expires.min(sent + Duration::from_millis(authentication.cache_ttl_ms.min(1000) as u64));
+    let reusable_until = expires.min(sent + CACHE_LIFETIME);
     Ok(CachedAuthentication {
         authentication,
         connection_id,

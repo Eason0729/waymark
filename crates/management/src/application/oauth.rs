@@ -27,14 +27,11 @@ impl Core {
         metadata: OAuthClientMetadata,
     ) -> AuthResult<OAuthConsentRequest> {
         metadata.validate(&request)?;
-        let service_address = request.validate()?;
+        let label = request.validate(&self.0.config.zone)?;
         self.authentication()?;
         let hub = self.0.hub.lock().await;
-        let registered = hub.registrations.values().any(|registration| {
-            registration.route.paths.iter().any(|path| {
-                service_address == format!("https://{}{}", registration.route.hostname, path)
-            })
-        });
+        let hostname = format!("{label}.{}", self.0.config.zone);
+        let registered = hub.registration_by_hostname(&hostname).is_some();
         if !registered {
             return Err(AuthError::new(400, "invalid_target"));
         }
@@ -57,7 +54,7 @@ impl Core {
                             .clone()
                             .unwrap_or_else(|| request.client_id.clone()),
                         redirect_uri: request.redirect_uri.clone(),
-                        service_address,
+                        label,
                         scope: "mcp".into(),
                         code_challenge: request.code_challenge.clone(),
                         state: request.state.clone(),
@@ -102,7 +99,7 @@ impl Core {
                     id: consent.id.clone(),
                     client_id: consent.client_id.clone(),
                     client_name: consent.client_name.clone(),
-                    service_address: consent.service_address.clone(),
+                    label: consent.label.clone(),
                     redirect_uri: consent.redirect_uri.clone(),
                     scope: consent.scope.clone(),
                     expires_at: timestamp(consent.expires_at),
@@ -253,7 +250,7 @@ impl Core {
                             client_id: a.client_id.clone(),
                             client_name: a.client_name.clone(),
                             user,
-                            service_address: a.service_address.clone(),
+                            label: a.label.clone(),
                             scope: a.scope.clone(),
                             created_at: timestamp(a.created_at),
                             expires_at: a.expires_at.map(timestamp),
@@ -267,7 +264,7 @@ impl Core {
     }
 
     pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> AuthResult<()> {
-        let (version, mut hub) = self
+        let ((), _hub) = self
             .transact_authentication(|snapshot, at| {
                 let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
                 let approval = snapshot
@@ -275,20 +272,13 @@ impl Core {
                     .get_mut(id)
                     .filter(|a| a.user_id == actor.user_id || actor.admin)
                     .ok_or_else(|| AuthError::new(404, "oauth_approval_unknown"))?;
-                if approval.revoked {
-                    return Ok(None);
-                }
                 approval.revoked = true;
                 snapshot
                     .oauth_authorization_codes
                     .retain(|_, code| code.approval_id != id);
-                snapshot.authentication_version += 1;
-                Ok(Some(snapshot.authentication_version as u64))
+                Ok(())
             })
             .await?;
-        if let Some(version) = version {
-            hub.publish_authentication_version(version);
-        }
         Ok(())
     }
 }
@@ -328,7 +318,7 @@ fn approval(
     let existing = snapshot.oauth_approvals.values_mut().find(|a| {
         a.client_id == consent.client_id
             && a.user_id == user_id
-            && a.service_address == consent.service_address
+            && a.label == consent.label
             && !a.revoked
     });
     if let Some(existing) = existing {
@@ -348,7 +338,7 @@ fn approval(
             client_id: consent.client_id.clone(),
             client_name: consent.client_name.clone(),
             user_id: user_id.into(),
-            service_address: consent.service_address.clone(),
+            label: consent.label.clone(),
             scope: consent.scope.clone(),
             created_at: at,
             expires_at: None,

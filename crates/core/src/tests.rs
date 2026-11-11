@@ -270,11 +270,7 @@ async fn management_and_docker_services_share_the_unix_listener_and_assigned_tun
         .unwrap();
     });
     let engine = Arc::new(docker_support::Engine::default());
-    engine.put(docker_support::container(
-        "abc123",
-        "app.example.test",
-        port,
-    ));
+    engine.put(docker_support::container("abc123", "app", port));
     let mut config = settings(dir.path());
     config.docker.socket_path = dir.path().join("docker.sock");
     let docker_listener = tokio::net::UnixListener::bind(&config.docker.socket_path).unwrap();
@@ -320,11 +316,7 @@ async fn management_and_docker_services_share_the_unix_listener_and_assigned_tun
     .await
     .unwrap();
     // The management hostname is reserved; a Docker label cannot replace its dashboard.
-    engine.put(docker_support::container(
-        "def456",
-        "dashboard.example.test",
-        port,
-    ));
+    engine.put(docker_support::container("def456", "dashboard", port));
     engine.raw_event("{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"def456\"},\"timeNano\":1793664000000000001}\n".into()).await;
     assert_eq!(ready(&client, "/web/me").await.status(), 401);
     stop.cancel();

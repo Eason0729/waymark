@@ -5,7 +5,6 @@ pub(super) mod local_access_token;
 pub(super) mod metadata;
 pub(super) mod provider_work;
 pub(super) mod registration;
-pub(super) mod registration_path;
 pub(super) mod tunnel;
 pub(super) mod user;
 

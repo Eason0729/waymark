@@ -19,7 +19,7 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
 };
 use tokio_util::sync::CancellationToken;
-use waymark_protocol::{ErrorCode, OperationError, interconnect::*, validation};
+use waymark_protocol::{ErrorCode, OperationError, validation};
 
 use crate::{
     Authorization, BackendRef,
@@ -27,10 +27,11 @@ use crate::{
     streaming::{AuthorizationError, AuthorizedIo, StreamAuthorization, StreamGate},
 };
 
-/// Local HTTP clients and cancellation shared by all routes of one domain registration.
-/// Replacing or removing the registration cancels exchanges using these resources.
+/// Local HTTP clients and cancellation shared by one route path of a label.
+/// Replacing or removing the route cancels exchanges using these resources.
 pub(crate) struct Forwarding {
-    pub registration: Route,
+    /// Public hostname, the upstream `Host` when a request carries none.
+    pub hostname: String,
     pub authorization: Authorization,
     backends: RwLock<Vec<Arc<Backend>>>,
     pub next: AtomicUsize,
@@ -39,13 +40,13 @@ pub(crate) struct Forwarding {
 
 impl Forwarding {
     pub fn new(
-        registration: Route,
+        hostname: String,
         authorization: Authorization,
         backends: Vec<(String, BackendRef)>,
         cancellation: Option<CancellationToken>,
     ) -> Self {
         let forwarding = Self {
-            registration,
+            hostname,
             authorization,
             backends: RwLock::new(Vec::new()),
             next: AtomicUsize::new(0),
@@ -305,13 +306,7 @@ fn rewrite_for_backend(request: &mut Request<Body>, forwarding: &Forwarding, upg
                 .authority()
                 .and_then(|a| a.as_str().parse().ok())
         })
-        .unwrap_or_else(|| {
-            forwarding
-                .registration
-                .hostname
-                .parse()
-                .expect("accepted hostname")
-        });
+        .unwrap_or_else(|| forwarding.hostname.parse().expect("accepted hostname"));
     if forwarding.authorization.uses_bearer() {
         request.headers_mut().remove(header::AUTHORIZATION);
     }

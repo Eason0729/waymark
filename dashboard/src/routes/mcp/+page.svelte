@@ -63,8 +63,8 @@
 					<dd class="mono">{consent.client_id}</dd>
 				</div>
 				<div>
-					<dt>Service address</dt>
-					<dd class="mono">{consent.service_address}</dd>
+					<dt>Label</dt>
+					<dd class="mono">{consent.label}</dd>
 				</div>
 				<div>
 					<dt>Return address</dt>
@@ -76,7 +76,7 @@
 				</div>
 			</dl>
 			<p class="muted">
-				This approval covers all MCP operations at this service address. The service decides which
+				This approval covers all MCP operations under this label. The service decides which
 				operations your account may use. You can revoke approval in MCP access.
 			</p>
 			<div class="actions">

@@ -10,13 +10,5 @@ pub struct Model {
     pub tunnel_id: String,
 }
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-pub enum Relation {
-    #[sea_orm(has_many = "super::registration_path::Entity")]
-    RegistrationPath,
-}
-impl Related<super::registration_path::Entity> for Entity {
-    fn to() -> RelationDef {
-        Relation::RegistrationPath.def()
-    }
-}
+pub enum Relation {}
 impl ActiveModelBehavior for ActiveModel {}

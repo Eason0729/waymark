@@ -12,7 +12,7 @@ use support::{Engine, Fixture, container};
 #[tokio::test]
 async fn adding_a_replica_preserves_an_existing_stream_and_removal_closes_it() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let mut fixture = Fixture::start(engine.clone()).await;
     fixture.snapshot().await;
     fixture.status("app.example.test", StatusCode::OK).await;
@@ -24,7 +24,7 @@ async fn adding_a_replica_preserves_an_existing_stream_and_removal_closes_it() {
         body.frame().await.unwrap().unwrap().into_data().unwrap(),
         "ready"
     );
-    engine.put(container("def", "app.example.test", fixture.port));
+    engine.put(container("def", "app", fixture.port));
     engine
         .event("def", "start", 1_800_000_000_000_000_000)
         .await;
@@ -47,7 +47,7 @@ async fn adding_a_replica_preserves_an_existing_stream_and_removal_closes_it() {
 #[tokio::test]
 async fn an_event_during_initial_inspect_discards_the_stale_snapshot() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let (entered, release) = engine.pause_inspect();
     let mut fixture = Fixture::start(engine.clone()).await;
     tokio::time::timeout(Duration::from_secs(3), entered)
@@ -69,7 +69,7 @@ async fn an_event_during_initial_inspect_discards_the_stale_snapshot() {
 #[tokio::test]
 async fn stopped_container_disappears_and_same_container_can_restart() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let mut fixture = Fixture::start(engine.clone()).await;
     fixture.snapshot().await;
     fixture.status("app.example.test", StatusCode::OK).await;
@@ -95,7 +95,7 @@ async fn stopped_container_disappears_and_same_container_can_restart() {
 #[tokio::test]
 async fn malformed_or_disconnected_events_end_observation_until_recovery() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let mut fixture = Fixture::start(engine.clone()).await;
     fixture.snapshot().await;
     fixture.status("app.example.test", StatusCode::OK).await;
@@ -118,7 +118,7 @@ async fn malformed_or_disconnected_events_end_observation_until_recovery() {
 #[tokio::test]
 async fn aborting_discovery_invalidates_routes_without_waiting_for_docker() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let mut fixture = Fixture::start(engine).await;
     fixture.snapshot().await;
     fixture.status("app.example.test", StatusCode::OK).await;
@@ -135,7 +135,7 @@ async fn aborting_discovery_invalidates_routes_without_waiting_for_docker() {
 #[tokio::test]
 async fn an_oversized_event_invalidates_observation() {
     let engine = Arc::new(Engine::default());
-    engine.put(container("abc", "app.example.test", 1));
+    engine.put(container("abc", "app", 1));
     let mut fixture = Fixture::start(engine.clone()).await;
     fixture.snapshot().await;
     fixture.status("app.example.test", StatusCode::OK).await;

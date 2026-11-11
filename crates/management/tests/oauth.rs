@@ -4,12 +4,13 @@ use axum::body::{Body, to_bytes};
 use http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use waymark_management::AssignedTunnel;
 use waymark_management::{
     Core, CoreConfig,
     authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey, Proof},
     oauth::*,
 };
-use waymark_protocol::{AddRouteRequest, CallContext, Interconnect, Tunnel};
+use waymark_protocol::{CallContext, Interconnect, Route};
 use zeroize::Zeroizing;
 
 fn config() -> CoreConfig {
@@ -53,23 +54,25 @@ impl Fixture {
         let access = core
             .bootstrap_local(
                 "Core",
-                Some(Tunnel {
+                Some(AssignedTunnel {
                     id: "tunnel".into(),
                     token: "connector".into(),
                 }),
             )
             .await
             .unwrap();
-        core.add_route(
-            CallContext::with_access_token(access.access_token)
-                .request(AddRouteRequest {
-                    hostname: "app.example.test".into(),
-                    paths: vec!["/mcp".into(), "/second".into()],
-                })
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+        let context = CallContext::with_access_token(access.access_token);
+        for label in ["app", "second"] {
+            core.add_route(
+                context
+                    .request(Route {
+                        label: label.into(),
+                    })
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        }
         Self {
             core,
             admin,
@@ -247,7 +250,7 @@ async fn concurrent_consent_reuses_only_exact_approval_and_denial_creates_none()
     );
     assert_eq!(f.core.oauth_approvals(&f.admin).await.unwrap().len(), 1);
     let mut different = request();
-    different.resource = "https://app.example.test/second".into();
+    different.resource = "https://second.example.test/mcp".into();
     let c = f
         .core
         .request_oauth_consent(different, metadata())
@@ -275,7 +278,7 @@ async fn concurrent_consent_reuses_only_exact_approval_and_denial_creates_none()
     );
     assert_eq!(f.core.oauth_approvals(&f.admin).await.unwrap().len(), 2);
     let mut bad = request();
-    bad.resource.push_str("/missing");
+    bad.resource = "https://missing.example.test/mcp".into();
     assert_eq!(
         f.core
             .request_oauth_consent(bad, metadata())

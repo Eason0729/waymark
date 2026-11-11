@@ -350,7 +350,7 @@ fn validate_services(
     for command in commands.values() {
         for service in &command.services {
             configured.insert(
-                (&service.hostname, &service.path),
+                (&service.label, &service.path),
                 (service.port, &service.authorization),
             );
         }
@@ -358,7 +358,7 @@ fn validate_services(
     let mut local = std::collections::BTreeSet::new();
     for service in services {
         service.validate()?;
-        let key = (&service.hostname, &service.path);
+        let key = (&service.label, &service.path);
         if !local.insert(key) {
             return Err(io::Error::other("duplicate service address in command"));
         }

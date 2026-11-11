@@ -33,7 +33,6 @@ impl MigrationTrait for Initial {
             client::Entity,
             local_access_token::Entity,
             registration::Entity,
-            registration_path::Entity,
             provider_work::Entity,
             account_authentication::Entity,
             browser_session::Entity,
@@ -52,12 +51,13 @@ impl MigrationTrait for Initial {
         let db = manager.get_connection();
         for sql in [
             "CREATE TABLE authentication_configuration(singleton INTEGER PRIMARY KEY CHECK(singleton=1), sealed_check BLOB NOT NULL)",
-            "INSERT INTO metadata(name,value) VALUES('authentication_version',1)",
+            // Transactions update this row first to take SQLite's write lock before reading.
+            "INSERT INTO metadata(name,value) VALUES('write_lock',0)",
             "CREATE UNIQUE INDEX browser_session_token ON browser_sessions(token_hash)",
             "CREATE UNIQUE INDEX browser_session_dashboard_token ON browser_sessions(dashboard_token_hash)",
             "CREATE UNIQUE INDEX accepted_totp_once ON accepted_totp_steps(user_id,configuration_id)",
             "CREATE UNIQUE INDEX domain_hostname ON domains(hostname)",
-            "CREATE UNIQUE INDEX oauth_active_approval ON oauth_approvals(user_id,client_id,service_address) WHERE revoked=0",
+            "CREATE UNIQUE INDEX oauth_active_approval ON oauth_approvals(user_id,client_id,label) WHERE revoked=0",
         ] {
             db.execute_unprepared(sql).await?;
         }

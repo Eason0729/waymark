@@ -4,83 +4,73 @@ use crate::{Core, DomainRegistration, persistence::Registration};
 use tokio::time::Instant;
 use waymark_protocol::{CallContext, ErrorCode, OperationError, interconnect::*, validation};
 impl Core {
+    /// Add a route for the client's label. Core serializes route writes:
+    /// - the same client adding its label again changes nothing;
+    /// - another client's label stays theirs (`ALREADY_EXISTS`), unless Core claims it;
+    /// - Core's own label is kept against every other client.
     pub(crate) async fn register_route(
         &self,
         context: CallContext,
-        input: AddRouteRequest,
-    ) -> Result<Route, OperationError> {
-        validation::hostname(&input.hostname)?;
-        validation::paths(&input.paths)?;
+        input: Route,
+    ) -> Result<(), OperationError> {
+        validation::label(&input.label)?;
+        let hostname = format!("{}.{}", input.label, self.0.config.zone);
+        if hostname == self.0.config.hostname {
+            return Err(error(ErrorCode::InvalidArgument, "label_reserved"));
+        }
         let tunnel = self.provision_tunnel(context.clone()).await?;
+        let core_client = self
+            .0
+            .store
+            .local_access_token()
+            .await?
+            .map(|t| t.client_id);
         let mut hub = self.0.hub.lock().await;
         let client = self.authenticate_client(&context).await?;
-        if input.hostname == self.0.config.hostname
-            || input.hostname == self.0.config.zone
-            || !input
-                .hostname
-                .ends_with(&format!(".{}", self.0.config.zone))
-        {
-            return Err(error(ErrorCode::InvalidArgument, "hostname_outside_zone"));
-        }
-        if let Some(registration) = hub
-            .registrations
-            .values()
-            .find(|d| d.route.hostname == input.hostname)
-        {
-            let route = &registration.route;
-            if route.client_id == client.client_id && route.paths == input.paths {
-                return Ok(route.clone());
+        let is_core = core_client.as_deref() == Some(client.client_id.as_str());
+        let registration = match hub.registration_by_hostname(&hostname) {
+            Some(existing) if existing.client_id == client.client_id => return Ok(()),
+            Some(existing) if !is_core => {
+                let owner_is_core = core_client.as_deref() == Some(existing.client_id.as_str());
+                let reason = if owner_is_core {
+                    "label_used_by_core"
+                } else {
+                    "label_used"
+                };
+                return Err(error(ErrorCode::AlreadyExists, reason));
             }
-            return Err(error(ErrorCode::AlreadyExists, "hostname_used"));
-        }
-        let registration = Registration {
-            route: Route {
-                id: new_id(),
-                hostname: input.hostname,
-                paths: input.paths,
+            Some(existing) => Registration {
                 client_id: client.client_id,
+                tunnel_id: tunnel.id,
+                ..existing.clone()
             },
-            tunnel_id: tunnel.id,
+            None => Registration {
+                id: new_id(),
+                hostname,
+                client_id: client.client_id,
+                tunnel_id: tunnel.id,
+            },
         };
-        self.save_route(&mut hub, registration).await
-    }
-    pub(crate) async fn replace_route_paths(
-        &self,
-        context: CallContext,
-        input: UpdateRouteRequest,
-    ) -> Result<Route, OperationError> {
-        validation::paths(&input.paths)?;
-        let mut hub = self.0.hub.lock().await;
-        let client = self.authenticate_client(&context).await?;
-        let mut registration = hub
-            .registrations
-            .get(&input.id)
-            .filter(|d| d.route.client_id == client.client_id)
-            .cloned()
-            .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-        if registration.route.paths == input.paths {
-            return Ok(registration.route);
-        }
-        registration.route.paths = input.paths;
         self.save_route(&mut hub, registration).await
     }
     async fn save_route(
         &self,
         hub: &mut InterconnectHub,
         registration: Registration,
-    ) -> Result<Route, OperationError> {
-        self.0.store.commit_route(&registration).await?;
-        let route = registration.route.clone();
+    ) -> Result<(), OperationError> {
+        let previous = hub.registrations.get(&registration.id);
+        let tunnel_changed = previous.is_some_and(|p| p.tunnel_id != registration.tunnel_id);
+        self.0
+            .store
+            .commit_route(&registration, tunnel_changed)
+            .await?;
         hub.offline_since
-            .entry(route.id.clone())
+            .entry(registration.id.clone())
             .or_insert_with(|| Instant::now() - std::time::Duration::from_secs(3));
-        hub.registrations.insert(route.id.clone(), registration);
-        hub.notify_client(
-            &route.client_id,
-            server_event::Event::Changed(route.clone()),
-        );
+        hub.registrations
+            .insert(registration.id.clone(), registration);
         self.0.provider_changed.notify_one();
-        Ok(route)
+        Ok(())
     }
     pub async fn registrations(
         &self,
@@ -135,12 +125,8 @@ impl Core {
             .store
             .delete_route(known_registration(hub, id)?)
             .await?;
-        let registration = hub.registrations.remove(id).expect("ordered deletion");
+        hub.registrations.remove(id);
         hub.offline_since.remove(id);
-        hub.notify_client(
-            &registration.route.client_id,
-            server_event::Event::Deleted(Deleted { id: id.into() }),
-        );
         self.0.provider_changed.notify_one();
         Ok(())
     }
@@ -157,7 +143,9 @@ fn known_registration<'a>(
 
 fn domain_registration(hub: &InterconnectHub, registration: &Registration) -> DomainRegistration {
     DomainRegistration {
-        route: registration.route.clone(),
+        id: registration.id.clone(),
+        hostname: registration.hostname.clone(),
+        client_id: registration.client_id.clone(),
         active: hub.is_active(registration),
     }
 }

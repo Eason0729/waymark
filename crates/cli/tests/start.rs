@@ -35,7 +35,7 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
     let access_token = core
         .bootstrap_local(
             "Edge",
-            Some(waymark_protocol::Tunnel {
+            Some(waymark_management::AssignedTunnel {
                 id: "test".into(),
                 token: "invalid".into(),
             }),

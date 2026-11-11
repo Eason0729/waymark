@@ -18,7 +18,7 @@ struct Instance {
     application: ApplicationInstance,
 }
 
-/// A route's service address: hostname and path.
+/// A route's service address: label and path.
 type RouteKey = (String, String);
 
 impl Instance {
@@ -40,15 +40,11 @@ impl Instance {
             .unwrap_or_else(|| backend::connector(addresses.clone()));
         let application = ApplicationInstance {
             instance_id,
-            services: labels
-                .hosts
-                .iter()
-                .map(|host| Service {
-                    hostname: host.clone(),
-                    routes: labels.routes.clone(),
-                    backend: backend.clone(),
-                })
-                .collect(),
+            services: vec![Service {
+                label: labels.label.clone(),
+                routes: labels.routes.clone(),
+                backend: backend.clone(),
+            }],
         };
         Self {
             started_at,
@@ -65,7 +61,7 @@ impl Instance {
         let services = &mut self.application.services;
         for service in services.iter_mut() {
             service.routes.retain(|route| {
-                !incompatible.contains(&(service.hostname.clone(), route.path.clone()))
+                !incompatible.contains(&(service.label.clone(), route.path.clone()))
             });
         }
         let emptied = services.iter().any(|s| s.routes.is_empty());
@@ -166,18 +162,16 @@ impl Instances {
         )))
     }
 
-    /// Reject every participant of a conflicting hostname, independent of
-    /// enumeration order. A different hostname on the same container survives.
+    /// Reject every participant of a conflicting service address, independent of
+    /// enumeration order.
     fn incompatible_routes(&self) -> BTreeSet<RouteKey> {
         let mut configurations = BTreeMap::<RouteKey, (&Labels, bool)>::new();
         let routes = self.0.values().flat_map(|instance| {
             let labels = &instance.labels;
-            labels.hosts.iter().flat_map(move |host| {
-                labels
-                    .routes
-                    .iter()
-                    .map(move |route| ((host.clone(), route.path.clone()), labels))
-            })
+            labels
+                .routes
+                .iter()
+                .map(move |route| ((labels.label.clone(), route.path.clone()), labels))
         });
         for (key, labels) in routes {
             configurations
@@ -220,10 +214,11 @@ mod tests {
     fn container(started_at: &str) -> Container {
         serde_json::from_value(json!({
             "Id":"abc", "State":{"Running":true,"StartedAt":started_at},
-            "Config":{"Labels":{"waymark.host":"app.example.test","waymark.port":"80","waymark.auth":"public"}},
+            "Config":{"Labels":{"waymark.host":"app","waymark.port":"80","waymark.auth":"public"}},
             "HostConfig":{"NetworkMode":"bridge"},
             "NetworkSettings":{"Networks":{"bridge":{"IPAddress":"127.0.0.1"}}}
-        })).unwrap()
+        }))
+        .unwrap()
     }
     #[test]
     fn execution_identity_survives_inspection_but_changes_after_restart() {

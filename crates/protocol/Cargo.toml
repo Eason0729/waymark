@@ -6,7 +6,6 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-utoipa.workspace = true
 serde.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true

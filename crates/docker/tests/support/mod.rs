@@ -27,8 +27,8 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use waymark_docker::{Diagnostic, DockerConfig, DockerSource};
+use waymark_management::AssignedTunnel;
 use waymark_management::{Core, CoreConfig};
-use waymark_protocol::Tunnel;
 use waymark_proxy::InterconnectClient;
 
 type Gate = (oneshot::Sender<()>, oneshot::Receiver<()>);
@@ -189,7 +189,7 @@ impl Fixture {
         let access_token = management
             .bootstrap_local(
                 "docker test",
-                Some(Tunnel {
+                Some(AssignedTunnel {
                     id: "test-tunnel".into(),
                     token: "fixture".into(),
                 }),

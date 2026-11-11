@@ -1,54 +1,65 @@
-//! Interconnect sessions: `connect` registers the client's session in the hub, receives its
-//! activity reports, and streams ordered notifications back. Also end-user token lookup and logout.
+//! Interconnect sessions: `Connect` registers the client's session in the hub and applies its
+//! `Labels` reports until the client ends the stream. Also end-user token lookup and logout.
 use super::{
-    CoreContext, InterconnectHub,
+    InterconnectHub,
     authentication::{digest, now},
     error,
-    hub::{InterconnectSession, NOTIFICATION_QUEUE},
+    hub::InterconnectSession,
     new_id,
 };
 use crate::{Core, authentication::AuthError};
 use futures_util::StreamExt;
-use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
-use tokio_util::sync::CancellationToken;
-use waymark_protocol::{CallContext, ErrorCode, MessageStream, OperationError, interconnect::*};
-
-type TerminalError = Arc<Mutex<Option<OperationError>>>;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
+use waymark_protocol::{
+    CallContext, ErrorCode, MessageStream, OperationError, interconnect::*, validation,
+};
 
 impl Core {
+    /// Serve one `Connect` call. Each `Labels` message is the client's complete set of active
+    /// labels; labels it does not own are ignored. Returns when the client ends the stream, or
+    /// with the reason Core ended the session.
     pub(crate) async fn connect_session(
         &self,
         context: CallContext,
-        mut input: MessageStream<ClientEvent>,
-    ) -> Result<MessageStream<ServerEvent>, OperationError> {
-        let open = receive_open(&context, &mut input).await?;
-        let (sender, receiver) = mpsc::channel(NOTIFICATION_QUEUE);
+        mut input: MessageStream<Labels>,
+    ) -> Result<(), OperationError> {
         let session = InterconnectSession {
             id: new_id(),
-            sender,
             cancel: context.cancellation.child_token(),
             terminal: Arc::new(Mutex::new(None)),
-            active_ids: open.active_ids.into_iter().collect(),
+            active_hostnames: HashSet::new(),
         };
         let cancel = session.cancel.clone();
         let terminal = session.terminal.clone();
         let session_id = session.id.clone();
         let client_id = self.open_session(&context, session).await?;
-        let receiver_task = ActivityReceiver {
-            core: Arc::downgrade(&self.0),
-            client_id,
-            session_id,
-            cancel: cancel.clone(),
-            shutdown: self.0.shutdown.clone(),
-            input,
+        let result = loop {
+            let message = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break Err(error(ErrorCode::Unavailable, "call_cancelled")),
+                _ = self.0.shutdown.cancelled() => {
+                    break Err(error(ErrorCode::Unavailable, "service_stopped"));
+                }
+                message = input.next() => message,
+            };
+            let labels = match message {
+                None => break Ok(()),
+                Some(Err(reason)) => break Err(reason),
+                Some(Ok(labels)) => labels,
+            };
+            if let Err(reason) = self.report_labels(&client_id, &session_id, labels).await {
+                break Err(reason);
+            }
         };
-        self.spawn_task(receiver_task.run());
-        Ok(notification_stream(receiver, cancel, terminal))
+        self.close_session(&client_id, &session_id).await;
+        let stopped = terminal.lock().expect("terminal lock").take();
+        stopped.map_or(result, Err)
     }
 
-    /// Replace any previous session of the client and send it the client's current routes.
+    /// Replace any previous session of the client.
     async fn open_session(
         &self,
         context: &CallContext,
@@ -56,30 +67,40 @@ impl Core {
     ) -> Result<String, OperationError> {
         let mut hub = self.0.hub.lock().await;
         let client = self.authenticate_client(context).await?;
-        if let Some(previous) = hub.sessions.remove(&client.client_id) {
-            for id in previous.active_ids.difference(&session.active_ids) {
-                hub.record_offline(id);
-            }
+        if let Some(previous) = hub.end_session(&client.client_id) {
             previous.stop(error(ErrorCode::Aborted, "connection_replaced"));
         }
         hub.sessions.insert(client.client_id.clone(), session);
-        let registrations: Vec<_> = hub
-            .registrations
-            .values()
-            .filter(|registration| registration.route.client_id == client.client_id)
-            .cloned()
-            .collect();
-        for registration in &registrations {
-            if hub.is_active(registration) {
-                hub.record_activation(&registration.route.id);
-            }
-        }
-        let routes = registrations.into_iter().map(|r| r.route).collect();
-        hub.notify_client(
-            &client.client_id,
-            server_event::Event::State(waymark_protocol::State { routes }),
-        );
         Ok(client.client_id)
+    }
+
+    async fn report_labels(
+        &self,
+        client_id: &str,
+        session_id: &str,
+        input: Labels,
+    ) -> Result<(), OperationError> {
+        let mut active = HashSet::new();
+        for label in &input.labels {
+            validation::label(label)?;
+            active.insert(format!("{label}.{}", self.0.config.zone));
+        }
+        let mut hub = self.0.hub.lock().await;
+        if !is_current(&hub, client_id, session_id) {
+            return Err(error(ErrorCode::Aborted, "connection_replaced"));
+        }
+        hub.report_active(client_id, active);
+        Ok(())
+    }
+
+    /// Remove the session if it is still current; its routes go offline.
+    async fn close_session(&self, client_id: &str, session_id: &str) {
+        let mut hub = self.0.hub.lock().await;
+        if is_current(&hub, client_id, session_id)
+            && let Some(session) = hub.end_session(client_id)
+        {
+            session.cancel.cancel();
+        }
     }
 
     pub(crate) async fn authenticate_token(
@@ -138,7 +159,6 @@ impl Core {
 
 fn sso_authentication(account: &crate::persistence::Account, expires_at: i64) -> Authentication {
     let user = waymark_protocol::User {
-        id: account.user_id.clone(),
         name: account.name.clone(),
         admin: account.admin,
     };
@@ -146,7 +166,6 @@ fn sso_authentication(account: &crate::persistence::Account, expires_at: i64) ->
     Authentication {
         identity: Some(authentication::Identity::User(user)),
         expires_at: Some(expires_at.into()),
-        cache_ttl_ms: 1000,
     }
 }
 
@@ -179,160 +198,13 @@ fn oauth_authentication(
     };
     authentication.identity = Some(authentication::Identity::Mcp(McpAuthentication {
         user: Some(user),
-        service_addresses: vec![approval.service_address.clone()],
+        label: vec![approval.label.clone()],
     }));
     Ok(authentication)
 }
 
-/// The first client event must be `Open`.
-async fn receive_open(
-    context: &CallContext,
-    input: &mut MessageStream<ClientEvent>,
-) -> Result<Open, OperationError> {
-    let open_required = || error(ErrorCode::InvalidArgument, "open_required");
-    let first = tokio::select! {
-        biased;
-        _ = context.cancellation.cancelled() => {
-            return Err(error(ErrorCode::Unavailable, "call_cancelled"));
-        }
-        first = input.next() => first.ok_or_else(open_required)??,
-    };
-    match first.event {
-        Some(client_event::Event::Open(open)) => Ok(open),
-        _ => Err(open_required()),
-    }
-}
-
-/// Stream queued notifications until the session is cancelled, then its terminal error, if any.
-fn notification_stream(
-    receiver: mpsc::Receiver<Result<ServerEvent, OperationError>>,
-    cancel: CancellationToken,
-    terminal: TerminalError,
-) -> MessageStream<ServerEvent> {
-    // Dropping the stream cancels the session.
-    let guard = cancel.clone().drop_guard();
-    let initial = (
-        ReceiverStream::new(receiver),
-        cancel,
-        terminal,
-        guard,
-        false,
-    );
-    Box::pin(futures_util::stream::unfold(
-        initial,
-        |(mut receiver, cancel, terminal, guard, ended)| async move {
-            if ended {
-                return None;
-            }
-            let next = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => terminal.lock().expect("terminal lock").take().map(Err),
-                next = receiver.next() => next,
-            };
-            let ended = next.as_ref().is_some_and(Result::is_err);
-            next.map(|next| (next, (receiver, cancel, terminal, guard, ended)))
-        },
-    ))
-}
-
-/// Supervised task that applies a session's `Activity` reports to the hub.
-struct ActivityReceiver {
-    /// Weak, so an idle session does not keep Core alive.
-    core: Weak<CoreContext>,
-    client_id: String,
-    session_id: String,
-    cancel: CancellationToken,
-    shutdown: CancellationToken,
-    input: MessageStream<ClientEvent>,
-}
-
-impl ActivityReceiver {
-    async fn run(mut self) {
-        let result = self.receive_all().await;
-        self.close(result).await;
-    }
-
-    async fn receive_all(&mut self) -> Result<(), OperationError> {
-        loop {
-            let message = tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => return Ok(()),
-                _ = self.shutdown.cancelled() => return Ok(()),
-                message = self.input.next() => message,
-            };
-            let Some(message) = message else {
-                return Ok(());
-            };
-            let message = message?;
-            let Some(context) = self.core.upgrade() else {
-                return Ok(());
-            };
-            let mut hub = context.hub.lock().await;
-            if !self.is_current(&hub) {
-                return Ok(());
-            }
-            let Some(client_event::Event::Activity(activity)) = message.event else {
-                return Err(error(ErrorCode::InvalidArgument, "activity_required"));
-            };
-            self.apply(&mut hub, activity)?;
-        }
-    }
-
-    fn is_current(&self, hub: &InterconnectHub) -> bool {
-        !self.cancel.is_cancelled()
-            && hub
-                .sessions
-                .get(&self.client_id)
-                .is_some_and(|session| session.id == self.session_id)
-    }
-
-    fn apply(&self, hub: &mut InterconnectHub, activity: Activity) -> Result<(), OperationError> {
-        let registration = hub
-            .registrations
-            .get(&activity.id)
-            .filter(|registration| registration.route.client_id == self.client_id)
-            .cloned()
-            .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-        let was_active = hub.is_active(&registration);
-        let session = hub
-            .sessions
-            .get_mut(&self.client_id)
-            .expect("current session");
-        if activity.active {
-            session.active_ids.insert(activity.id.clone());
-        } else {
-            session.active_ids.remove(&activity.id);
-        }
-        if !was_active && activity.active {
-            hub.record_activation(&activity.id);
-        }
-        if was_active && !activity.active {
-            hub.record_offline(&activity.id);
-        }
-        Ok(())
-    }
-
-    /// Remove the session if it is still current: stop it with the error, or cancel it.
-    async fn close(self, result: Result<(), OperationError>) {
-        let Some(context) = self.core.upgrade() else {
-            return;
-        };
-        let mut hub = context.hub.lock().await;
-        let Some(session) = hub
-            .sessions
-            .get(&self.client_id)
-            .filter(|session| session.id == self.session_id)
-        else {
-            return;
-        };
-        match result {
-            Err(reason) => session.stop(reason),
-            Ok(()) => session.cancel.cancel(),
-        }
-        let active_ids = session.active_ids.clone();
-        for id in active_ids {
-            hub.record_offline(&id);
-        }
-        hub.sessions.remove(&self.client_id);
-    }
+fn is_current(hub: &InterconnectHub, client_id: &str, session_id: &str) -> bool {
+    hub.sessions
+        .get(client_id)
+        .is_some_and(|session| session.id == session_id && !session.cancel.is_cancelled())
 }

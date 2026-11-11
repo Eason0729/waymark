@@ -5,7 +5,7 @@ use super::{error, new_id};
 use crate::Core;
 use crate::{InstallationAccessToken, persistence::Installation};
 use sha2::{Digest, Sha256};
-use waymark_protocol::{CallContext, ErrorCode, OperationError, interconnect::*};
+use waymark_protocol::{CallContext, ErrorCode, OperationError};
 
 impl Core {
     /// Used by Core initialization, not exposed as a remotely callable operation.
@@ -13,7 +13,7 @@ impl Core {
     pub async fn bootstrap_local(
         &self,
         name: &str,
-        tunnel: Option<Tunnel>,
+        tunnel: Option<crate::AssignedTunnel>,
     ) -> Result<InstallationAccessToken, OperationError> {
         let _hub = self.0.hub.lock().await;
         self.ensure_running()?;
@@ -49,7 +49,7 @@ impl Core {
         acting_user_id: &str,
         client_id: &str,
     ) -> Result<(), OperationError> {
-        let mut hub = self.0.hub.lock().await;
+        let hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
         let client = self
             .0
@@ -60,13 +60,11 @@ impl Core {
         if client.revoked {
             return Ok(());
         }
-        let version = hub.authentication_version + 1;
-        self.0.store.revoke_client(client_id, version).await?;
+        self.0.store.revoke_client(client_id).await?;
         self.close_connections(client_id);
         if let Some(session) = hub.sessions.get(client_id) {
             session.stop(error(ErrorCode::Unauthenticated, "access_token_revoked"));
         }
-        hub.publish_authentication_version(version);
         Ok(())
     }
 

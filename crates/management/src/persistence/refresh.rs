@@ -24,11 +24,9 @@ impl Store {
         issue: impl FnOnce(&str) -> AuthResult<RefreshRotation>,
     ) -> AuthResult<(String, Vec<u8>)> {
         let tx = self.db.begin().await.map_err(storage_error)?;
-        tx.execute_unprepared(
-            "UPDATE metadata SET value=value WHERE name='authentication_version'",
-        )
-        .await
-        .map_err(storage_error)?;
+        tx.execute_unprepared("UPDATE metadata SET value=value WHERE name='write_lock'")
+            .await
+            .map_err(storage_error)?;
         let invalid = || AuthError::new(401, "refresh_token_invalid");
         let current = client::Entity::find()
             .filter(client::Column::RefreshTokenHash.eq(token_hash.to_vec()))

@@ -49,14 +49,6 @@ impl AccountCommand {
             _ => None,
         }
     }
-
-    /// Commands that can end a browser session send `authentication_changed` to clients.
-    fn changes_authentication(&self) -> bool {
-        matches!(
-            self,
-            Self::ChangeStatus { .. } | Self::DeleteUser { .. } | Self::RevokeSession { .. }
-        )
-    }
 }
 
 impl Core {
@@ -84,7 +76,7 @@ impl Core {
             Some(password) => Some(hash_new_password(authentication, password).await?),
             None => None,
         };
-        let ((result, version), mut hub) = self
+        let (result, _hub) = self
             .transact_authentication(|snapshot, at| {
                 let commit = Commit {
                     authentication,
@@ -97,9 +89,6 @@ impl Core {
                 commit.run(snapshot)
             })
             .await?;
-        if let Some(version) = version {
-            hub.publish_authentication_version(version);
-        }
         Ok(result)
     }
 
@@ -107,13 +96,7 @@ impl Core {
         if self.0.shutdown.is_cancelled() {
             return Err(error(ErrorCode::Unavailable, "service_stopped"));
         }
-        let allowed = self
-            .0
-            .store
-            .user(user_id)
-            .await?
-            .is_some_and(|user| user.admin);
-        if allowed {
+        if self.0.store.is_administrator(user_id).await? {
             Ok(())
         } else {
             Err(error(ErrorCode::PermissionDenied, "administrator_required"))
@@ -177,8 +160,7 @@ struct Commit<'a> {
 }
 
 impl Commit<'_> {
-    /// Returns the result and, when clients must be told, the new authentication version.
-    fn run(self, snapshot: &mut AuthenticationSnapshot) -> AuthResult<(Value, Option<u64>)> {
+    fn run(self, snapshot: &mut AuthenticationSnapshot) -> AuthResult<Value> {
         let command = &self.request.command;
         let actor = authenticate_dashboard(snapshot, self.dashboard_token, self.at)?.clone();
         require_authority(&actor, command)?;
@@ -191,12 +173,7 @@ impl Commit<'_> {
             password_hash: self.password_hash.clone(),
             at: self.at,
         };
-        let result = commands::apply(snapshot, command, context)?;
-        let version = command.changes_authentication().then(|| {
-            snapshot.authentication_version += 1;
-            snapshot.authentication_version as u64
-        });
-        Ok((result, version))
+        commands::apply(snapshot, command, context)
     }
 
     /// The password proof was checked against the admitted account; it is void if the password

@@ -2,20 +2,11 @@
 //! Reported instance state and removal eligibility are derived by the application.
 
 use sea_orm::{DbErr, Set};
-use waymark_protocol::interconnect as api;
 
 use super::entities::*;
 
 fn invalid(field: &str) -> DbErr {
     DbErr::Type(format!("invalid persisted {field}"))
-}
-
-pub(super) fn revision(value: u64) -> Result<i64, DbErr> {
-    value.try_into().map_err(|_| invalid("revision"))
-}
-
-pub(super) fn unsigned(value: i64) -> Result<u64, DbErr> {
-    value.try_into().map_err(|_| invalid("revision"))
 }
 
 fn timestamp(
@@ -46,7 +37,7 @@ pub(super) fn client(model: client::Model) -> Result<super::Installation, DbErr>
 pub(super) fn client_active(
     client: &super::Installation,
     hash: Option<Vec<u8>>,
-    tunnel: Option<api::Tunnel>,
+    tunnel: Option<super::AssignedTunnel>,
 ) -> client::ActiveModel {
     client::ActiveModel {
         id: Set(client.client_id.clone()),
@@ -68,10 +59,10 @@ pub(super) fn client_active(
 }
 
 // Each installation receives credentials for its assigned tunnel.
-pub(super) fn tunnel_access(model: client::Model) -> Result<Option<api::Tunnel>, DbErr> {
+pub(super) fn tunnel_access(model: client::Model) -> Result<Option<super::AssignedTunnel>, DbErr> {
     let expiry = timestamp(model.tunnel_expires_seconds, model.tunnel_expires_nanos)?;
     match (model.tunnel_id, model.connector_token) {
-        (Some(tunnel_id), Some(connector_token)) => Ok(Some(api::Tunnel {
+        (Some(tunnel_id), Some(connector_token)) => Ok(Some(super::AssignedTunnel {
             id: tunnel_id,
             token: connector_token,
         })),
@@ -80,24 +71,17 @@ pub(super) fn tunnel_access(model: client::Model) -> Result<Option<api::Tunnel>,
     }
 }
 
-pub(super) fn tunnel_active(value: &api::Tunnel) -> tunnel::ActiveModel {
+pub(super) fn tunnel_active(value: &super::AssignedTunnel) -> tunnel::ActiveModel {
     tunnel::ActiveModel {
         id: Set(value.id.clone()),
     }
 }
 
-pub(super) fn registration(
-    model: registration::Model,
-    mut paths: Vec<registration_path::Model>,
-) -> Result<super::Registration, DbErr> {
-    paths.sort_by_key(|p| p.position);
-    Ok(super::Registration {
-        route: api::Route {
-            id: model.id,
-            hostname: model.hostname,
-            client_id: model.client_id,
-            paths: paths.into_iter().map(|p| p.path).collect(),
-        },
+pub(super) fn registration(model: registration::Model) -> super::Registration {
+    super::Registration {
+        id: model.id,
+        hostname: model.hostname,
+        client_id: model.client_id,
         tunnel_id: model.tunnel_id,
-    })
+    }
 }

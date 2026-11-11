@@ -100,7 +100,7 @@ impl Core {
         let current = hub
             .registrations
             .values()
-            .find(|registration| registration.route.hostname == work.hostname);
+            .find(|registration| registration.hostname == work.hostname);
         if work.delete && current.is_none() {
             provider.remove(&work.hostname, &work.tunnel_id).await?;
         }

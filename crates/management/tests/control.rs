@@ -1,88 +1,51 @@
 #![allow(clippy::too_many_lines, clippy::excessive_nesting)]
-use futures_util::StreamExt;
+#[allow(dead_code)]
+mod provider_support;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use waymark_management::{
-    Core, CoreConfig,
+    AssignedTunnel, Core,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
 use waymark_protocol::{CallContext, Interconnect, interconnect::*};
+
+/// A client's `Connect` stream: each send reports the client's active labels.
 struct Session {
-    sender: mpsc::Sender<ClientEvent>,
-    output: tonic::Streaming<ServerEvent>,
+    sender: mpsc::Sender<Labels>,
+    call: tokio::task::JoinHandle<Result<tonic::Response<()>, tonic::Status>>,
 }
 impl Session {
-    async fn open(
-        mut api: waymark_interconnect::InterconnectClient,
-        context: CallContext,
-        open: Open,
-    ) -> (Self, Vec<Route>) {
+    fn open(mut api: waymark_interconnect::InterconnectClient, context: &CallContext) -> Self {
         let (sender, receiver) = mpsc::channel(8);
-        sender
-            .send(ClientEvent {
-                event: Some(client_event::Event::Open(open)),
-            })
-            .await
-            .unwrap();
-        let mut output = api
-            .connect(context.request(ReceiverStream::new(receiver)).unwrap())
-            .await
-            .unwrap()
-            .into_inner();
-        let Some(server_event::Event::State(state)) = output.next().await.unwrap().unwrap().event
-        else {
-            panic!("State required");
-        };
-        (Self { sender, output }, state.routes)
+        let request = context.request(ReceiverStream::new(receiver)).unwrap();
+        let call = tokio::spawn(async move { api.connect(request).await });
+        Self { sender, call }
     }
-    async fn activity(&mut self, fixture: &Fixture, id: &str, active: bool) {
+    async fn report(&self, labels: &[&str]) {
         self.sender
-            .send(ClientEvent {
-                event: Some(client_event::Event::Activity(Activity {
-                    id: id.into(),
-                    active,
-                })),
+            .send(Labels {
+                labels: labels.iter().map(|l| (*l).to_owned()).collect(),
             })
             .await
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), async {
-            loop {
-                if fixture
-                    .core
-                    .registrations(&fixture.admin)
-                    .await
-                    .unwrap()
-                    .iter()
-                    .any(|registration| {
-                        registration.route.id == id && registration.active == active
-                    })
-                {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
     }
 }
+
 struct Fixture {
     core: Core,
+    /// Core's own client.
     context: CallContext,
     admin: String,
     token: String,
     dashboard: String,
+    _remote: provider_support::Remote,
 }
 impl Fixture {
     async fn new() -> Self {
-        let core = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
-        .await
-        .unwrap();
+        let remote = provider_support::Remote::start().await;
+        let core = provider_support::management(None).await;
         let password = core
             .initialize_authentication(
                 EncryptionKey::new([42; 32]),
@@ -99,11 +62,14 @@ impl Fixture {
         let access_token = core
             .bootstrap_local(
                 "core",
-                Some(Tunnel {
+                Some(AssignedTunnel {
                     id: "tunnel".into(),
                     token: "connector-only".into(),
                 }),
             )
+            .await
+            .unwrap();
+        core.start_provider(provider_support::config(), remote.client.clone())
             .await
             .unwrap();
         Self {
@@ -112,23 +78,64 @@ impl Fixture {
             admin,
             token,
             dashboard,
+            _remote: remote,
         }
     }
-    async fn add(&self, hostname: &str) -> Route {
+    /// Install and approve an Edge client; return its Interconnect context.
+    async fn edge(&self, name: &str) -> CallContext {
+        let issued = self.core.install().await.unwrap();
         self.core
-            .add_route(
-                self.context
-                    .request(AddRouteRequest {
-                        hostname: hostname.into(),
-                        paths: vec!["/".into()],
-                    })
-                    .unwrap(),
+            .decide_installation(
+                &self.dashboard,
+                issued["id"].as_str().unwrap(),
+                true,
+                Some(name),
             )
             .await
+            .unwrap();
+        let confirmation = self
+            .core
+            .confirm_installation(issued["installation_token"].as_str().unwrap())
+            .await
             .unwrap()
-            .into_inner()
+            .unwrap();
+        let refreshed = self
+            .core
+            .refresh_installation(confirmation["refresh_token"].as_str().unwrap(), name)
+            .await
+            .unwrap();
+        CallContext::with_access_token(refreshed["access_token"].as_str().unwrap())
+    }
+    async fn add(&self, context: &CallContext, label: &str) -> Result<(), tonic::Status> {
+        self.core
+            .add_route(context.request(route(label)).unwrap())
+            .await
+            .map(|_| ())
+    }
+    async fn registration(&self, hostname: &str) -> Option<waymark_management::DomainRegistration> {
+        self.core
+            .registrations(&self.admin)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.hostname == hostname)
+    }
+    async fn wait_active(&self, hostname: &str, active: bool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while self.registration(hostname).await.map(|r| r.active) != Some(active) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
 }
+fn route(label: &str) -> Route {
+    Route {
+        label: label.into(),
+    }
+}
+
 #[tokio::test]
 async fn websocket_client_preserves_the_interconnect_contract() {
     let f = Fixture::new().await;
@@ -165,6 +172,7 @@ async fn websocket_client_preserves_the_interconnect_contract() {
     f.core.shutdown().await.unwrap();
     task.await.unwrap();
 }
+
 #[tokio::test]
 async fn generated_client_calls_core_without_a_socket() {
     let f = Fixture::new().await;
@@ -172,113 +180,24 @@ async fn generated_client_calls_core_without_a_socket() {
     f.core.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn direct_calls_preserve_credentials_and_connection_cancellation() {
-    let f = Fixture::new().await;
-    assert_eq!(
-        f.core
-            .get_tunnel(f.context.request(()).unwrap())
-            .await
-            .unwrap()
-            .into_inner()
-            .token,
-        "connector-only"
-    );
-    let mut api = waymark_interconnect::in_process(f.core.clone());
-    for context in [
-        CallContext::anonymous(),
-        CallContext::with_access_token("invalid"),
-    ] {
-        assert_eq!(
-            api.get_tunnel(context.request(()).unwrap())
-                .await
-                .unwrap_err()
-                .code(),
-            tonic::Code::Unauthenticated
-        );
-    }
-    let (mut session, _) = Session::open(api.clone(), f.context.clone(), Open::default()).await;
-    let route = api
-        .add_route(
-            f.context
-                .request(route_input("other.example.test"))
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .into_inner();
-    session.activity(&f, &route.id, true).await;
-    f.context.cancellation.cancel();
-    wait_for_inactive(&f, &route.id).await;
-    drop(session);
-    f.core.shutdown().await.unwrap();
-}
-
 async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::InterconnectClient) {
-    assert_eq!(
-        api.get_tunnel(f.context.request(()).unwrap())
-            .await
-            .unwrap()
-            .into_inner()
-            .token,
-        "connector-only"
-    );
-    let (mut session, routes) =
-        Session::open(api.clone(), f.context.clone(), Open::default()).await;
-    assert!(routes.is_empty());
-    let input = AddRouteRequest {
-        hostname: "app.example.test".into(),
-        paths: vec!["/".into(), "/tools".into()],
-    };
-    let route = api
-        .add_route(f.context.request(input.clone()).unwrap())
+    let tunnel = api
+        .get_tunnel(f.context.request(()).unwrap())
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(
-        api.add_route(f.context.request(input).unwrap())
+    assert_eq!(tunnel.token, "connector-only");
+    // Adding the same label again changes nothing.
+    for _ in 0..2 {
+        api.add_route(f.context.request(route("app")).unwrap())
             .await
-            .unwrap()
-            .into_inner()
-            .id,
-        route.id
-    );
-    assert_eq!(
-        api.add_route(
-            f.context
-                .request(AddRouteRequest {
-                    hostname: route.hostname.clone(),
-                    paths: vec!["/".into()],
-                })
-                .unwrap()
-        )
-        .await
-        .unwrap_err()
-        .code(),
-        tonic::Code::AlreadyExists
-    );
-    let Some(server_event::Event::Changed(accepted)) =
-        session.output.next().await.unwrap().unwrap().event
-    else {
-        panic!("Route change required");
-    };
-    assert_eq!(accepted, route);
-    session.activity(f, &route.id, true).await;
-    assert!(
-        serde_json::to_value(&route)
-            .unwrap()
-            .get("active")
-            .is_none()
-    );
-    let dashboard = serde_json::to_value(f.core.registrations(&f.admin).await.unwrap()).unwrap();
-    assert_eq!(dashboard[0]["id"], route.id);
-    assert_eq!(dashboard[0]["active"], true);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), session.output.next())
-            .await
-            .is_err()
-    );
-    let auth = api
+            .unwrap();
+    }
+    assert_eq!(f.core.registrations(&f.admin).await.unwrap().len(), 1);
+    let session = Session::open(api.clone(), &f.context);
+    session.report(&["app"]).await;
+    f.wait_active("app.example.test", true).await;
+    let user = api
         .authenticate(
             f.context
                 .request(Token {
@@ -289,18 +208,14 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
         .await
         .unwrap()
         .into_inner();
-    assert!(matches!(
-        auth.identity,
-        Some(authentication::Identity::User(User { admin: true, .. }))
-    ));
-    assert_eq!(auth.cache_ttl_ms, 1000);
-    let second_input = route_input("other.example.test");
-    let second_route = api
-        .add_route(f.context.request(second_input.clone()).unwrap())
-        .await
-        .unwrap()
-        .into_inner();
-    session.activity(f, &second_route.id, true).await;
+    assert_eq!(
+        user.identity,
+        Some(authentication::Identity::User(User {
+            name: "admin".into(),
+            admin: true,
+        }))
+    );
+    assert!(user.expires_at.is_some());
     // The dashboard cookie never leaves the management hostname, so proxies never present it.
     assert_eq!(
         api.authenticate(
@@ -323,8 +238,7 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
             .unwrap(),
     )
     .await
-    .unwrap()
-    .into_inner();
+    .unwrap();
     assert_eq!(
         api.authenticate(
             f.context
@@ -338,78 +252,115 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
         .code(),
         tonic::Code::Unauthenticated
     );
-    drop(session);
-    wait_for_inactive(f, &second_route.id).await;
-    assert_eq!(
-        api.add_route(f.context.request(second_input).unwrap())
-            .await
-            .unwrap()
-            .into_inner(),
-        second_route
-    );
-    drop(api);
+    // Closing the stream ends the session; the registration stays.
+    drop(session.sender);
+    session.call.await.unwrap().unwrap();
+    f.wait_active("app.example.test", false).await;
 }
+
 #[tokio::test]
-async fn concurrent_matching_creation_returns_one_registration_and_does_not_revert_updates() {
+async fn direct_calls_require_client_credentials() {
     let f = Fixture::new().await;
-    let input = AddRouteRequest {
-        hostname: "app.example.test".into(),
-        paths: vec!["/".into()],
-    };
-    let results = futures_util::future::join_all(
-        (0..8).map(|_| f.core.add_route(f.context.request(input.clone()).unwrap())),
-    )
-    .await;
-    let routes: Vec<_> = results
-        .into_iter()
-        .map(|r| r.unwrap().into_inner())
-        .collect();
-    assert!(routes.iter().all(|r| r == &routes[0]));
-    assert_eq!(f.core.registrations(&f.admin).await.unwrap().len(), 1);
-    let update = UpdateRouteRequest {
-        id: routes[0].id.clone(),
-        paths: vec!["/tools".into()],
-    };
-    let changed = f
-        .core
-        .update_route(f.context.request(update.clone()).unwrap())
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(
-        f.core
-            .update_route(f.context.request(update).unwrap())
-            .await
-            .unwrap()
-            .into_inner(),
-        changed
-    );
-    assert_eq!(
-        f.core
-            .add_route(f.context.request(input).unwrap())
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::AlreadyExists
-    );
-    assert_eq!(
-        f.core.registrations(&f.admin).await.unwrap()[0].route,
-        changed
-    );
+    for context in [
+        CallContext::anonymous(),
+        CallContext::with_access_token("invalid"),
+    ] {
+        assert_eq!(
+            f.core
+                .get_tunnel(context.request(()).unwrap())
+                .await
+                .unwrap_err()
+                .code(),
+            tonic::Code::Unauthenticated
+        );
+        assert_eq!(
+            f.add(&context, "app").await.unwrap_err().code(),
+            tonic::Code::Unauthenticated
+        );
+    }
     f.core.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn deletion_rejects_online_and_recently_online_routes_without_waiting() {
+async fn labels_are_validated_and_the_management_label_is_reserved() {
     let f = Fixture::new().await;
-    let route = f.add("app.example.test").await;
-    let (mut session, _) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open::default(),
-    )
-    .await;
-    session.activity(&f, &route.id, true).await;
+    for (label, reason) in [
+        ("login", "label_reserved"),
+        ("app.example", ""),
+        ("", ""),
+        ("*", ""),
+    ] {
+        let status = f.add(&f.context, label).await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{label}");
+        if !reason.is_empty() {
+            assert!(status.message().contains(reason), "{}", status.message());
+        }
+    }
+    assert!(f.core.registrations(&f.admin).await.unwrap().is_empty());
+    f.core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn first_client_keeps_its_label_and_core_takes_any_label() {
+    let f = Fixture::new().await;
+    let first = f.edge("first").await;
+    let second = f.edge("second").await;
+    f.add(&first, "app").await.unwrap();
+    f.add(&first, "app").await.unwrap();
+    let used = f.add(&second, "app").await.unwrap_err();
+    assert_eq!(used.code(), tonic::Code::AlreadyExists);
+    assert!(used.message().contains("label_used"));
+    let owner = f.registration("app.example.test").await.unwrap();
+    // Core's route wins over an Edge, and an Edge cannot take it back.
+    f.add(&f.context, "app").await.unwrap();
+    let taken = f.registration("app.example.test").await.unwrap();
+    assert_eq!(taken.id, owner.id);
+    assert_ne!(taken.client_id, owner.client_id);
+    let kept = f.add(&first, "app").await.unwrap_err();
+    assert_eq!(kept.code(), tonic::Code::AlreadyExists);
+    assert!(kept.message().contains("label_used_by_core"));
+    assert_eq!(f.core.registrations(&f.admin).await.unwrap().len(), 1);
+    f.core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn activity_follows_the_latest_report_of_the_current_session() {
+    let f = Fixture::new().await;
+    f.add(&f.context, "app").await.unwrap();
+    f.add(&f.context, "other").await.unwrap();
+    let api = waymark_interconnect::in_process(f.core.clone());
+    let old = Session::open(api.clone(), &f.context);
+    old.report(&["app", "other"]).await;
+    f.wait_active("other.example.test", true).await;
+    old.report(&["app"]).await;
+    f.wait_active("other.example.test", false).await;
+    assert!(f.registration("app.example.test").await.unwrap().active);
+    // A new session replaces the old one; the old stream's end cannot change it.
+    let current = Session::open(api, &f.context);
+    assert_eq!(
+        old.call.await.unwrap().unwrap_err().code(),
+        tonic::Code::Aborted
+    );
+    current.report(&["other"]).await;
+    f.wait_active("other.example.test", true).await;
+    assert!(!f.registration("app.example.test").await.unwrap().active);
+    drop(old.sender);
+    tokio::task::yield_now().await;
+    assert!(f.registration("other.example.test").await.unwrap().active);
+    // Cancelling the connection ends the session.
+    f.context.cancellation.cancel();
+    f.wait_active("other.example.test", false).await;
+    f.core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn deletion_requires_three_seconds_offline() {
+    let f = Fixture::new().await;
+    f.add(&f.context, "app").await.unwrap();
+    let id = f.registration("app.example.test").await.unwrap().id;
+    let session = Session::open(waymark_interconnect::in_process(f.core.clone()), &f.context);
+    session.report(&["app"]).await;
+    f.wait_active("app.example.test", true).await;
     tokio::time::pause();
     // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
     let running = tokio::spawn(async {
@@ -417,249 +368,33 @@ async fn deletion_rejects_online_and_recently_online_routes_without_waiting() {
             tokio::task::yield_now().await;
         }
     });
-    assert_eq!(
-        f.core
-            .delete_registration(&f.admin, &route.id)
-            .await
-            .unwrap_err()
-            .reason,
-        "route_active"
-    );
-    session.activity(&f, &route.id, false).await;
-    let before = tokio::time::Instant::now();
-    assert_eq!(
-        f.core
-            .delete_registration(&f.admin, &route.id)
-            .await
-            .unwrap_err()
-            .reason,
-        "route_recently_online"
-    );
-    assert_eq!(tokio::time::Instant::now(), before);
+    let reason = |f: &Fixture| {
+        let core = f.core.clone();
+        let admin = f.admin.clone();
+        let id = id.clone();
+        async move {
+            core.delete_registration(&admin, &id)
+                .await
+                .unwrap_err()
+                .reason
+        }
+    };
+    assert_eq!(reason(&f).await, "route_active");
+    session.report(&[]).await;
+    f.wait_active("app.example.test", false).await;
+    assert_eq!(reason(&f).await, "route_recently_online");
     tokio::time::advance(Duration::from_millis(2999)).await;
-    assert_eq!(
-        f.core
-            .delete_registration(&f.admin, &route.id)
-            .await
-            .unwrap_err()
-            .reason,
-        "route_recently_online"
-    );
-    // A new online/offline transition starts a new full three-second window.
-    session.activity(&f, &route.id, true).await;
-    session.activity(&f, &route.id, false).await;
+    assert_eq!(reason(&f).await, "route_recently_online");
+    // A new online/offline transition starts a new full window.
+    session.report(&["app"]).await;
+    f.wait_active("app.example.test", true).await;
+    drop(session);
+    f.wait_active("app.example.test", false).await;
     tokio::time::advance(Duration::from_millis(2999)).await;
-    assert_eq!(
-        f.core
-            .delete_registration(&f.admin, &route.id)
-            .await
-            .unwrap_err()
-            .reason,
-        "route_recently_online"
-    );
+    assert_eq!(reason(&f).await, "route_recently_online");
     tokio::time::advance(Duration::from_millis(1)).await;
-    let before = tokio::time::Instant::now();
-    f.core
-        .delete_registration(&f.admin, &route.id)
-        .await
-        .unwrap();
-    assert_eq!(tokio::time::Instant::now(), before);
+    f.core.delete_registration(&f.admin, &id).await.unwrap();
     assert!(f.core.registrations(&f.admin).await.unwrap().is_empty());
-    let later = f.add("app.example.test").await;
-    assert_ne!(later.id, route.id);
     f.core.shutdown().await.unwrap();
     running.abort();
-}
-
-#[tokio::test]
-async fn deletion_after_disconnect_requires_three_seconds_offline() {
-    let f = Fixture::new().await;
-    let route = f.add("app.example.test").await;
-    let (session, _) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open {
-            active_ids: vec![route.id.clone()],
-        },
-    )
-    .await;
-    drop(session);
-    wait_for_inactive(&f, &route.id).await;
-    tokio::time::pause();
-    let running = tokio::spawn(async {
-        loop {
-            tokio::task::yield_now().await;
-        }
-    });
-    assert_eq!(
-        f.core
-            .delete_registration(&f.admin, &route.id)
-            .await
-            .unwrap_err()
-            .reason,
-        "route_recently_online"
-    );
-    tokio::time::advance(Duration::from_secs(3)).await;
-    f.core
-        .delete_registration(&f.admin, &route.id)
-        .await
-        .unwrap();
-    f.core.shutdown().await.unwrap();
-    running.abort();
-}
-
-#[tokio::test]
-async fn reconnect_replaces_activity_and_recovers_only_current_routes() {
-    let f = Fixture::new().await;
-    let route = f.add("app.example.test").await;
-    let (old, _) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open {
-            active_ids: vec![route.id.clone()],
-        },
-    )
-    .await;
-    assert!(f.core.registrations(&f.admin).await.unwrap()[0].active);
-    let (new, snapshot) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open::default(),
-    )
-    .await;
-    assert_eq!(snapshot[0].id, route.id);
-    assert!(!f.core.registrations(&f.admin).await.unwrap()[0].active);
-    drop(old);
-    tokio::task::yield_now().await;
-    let changed = f
-        .core
-        .update_route(
-            f.context
-                .request(UpdateRouteRequest {
-                    id: route.id.clone(),
-                    paths: vec!["/new".into()],
-                })
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(changed.hostname, route.hostname);
-    assert_eq!(changed.paths, ["/new"]);
-    drop(new);
-    f.core.shutdown().await.unwrap();
-}
-
-fn route_input(hostname: &str) -> AddRouteRequest {
-    AddRouteRequest {
-        hostname: hostname.into(),
-        paths: vec!["/".into()],
-    }
-}
-async fn wait_for_inactive(f: &Fixture, id: &str) {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        loop {
-            let domains = f.core.registrations(&f.admin).await.unwrap();
-            let record = domains
-                .iter()
-                .find(|d| d.route.id == id)
-                .expect("registration retained");
-            if !record.active {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-}
-#[tokio::test]
-async fn registration_and_updates_do_not_require_a_session() {
-    let f = Fixture::new().await;
-    let input = route_input("app.example.test");
-    let route = f
-        .core
-        .add_route(f.context.request(input.clone()).unwrap())
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!f.core.registrations(&f.admin).await.unwrap()[0].active);
-    assert_eq!(
-        f.core
-            .add_route(f.context.request(input).unwrap())
-            .await
-            .unwrap()
-            .into_inner(),
-        route
-    );
-    let changed = f
-        .core
-        .update_route(
-            f.context
-                .request(UpdateRouteRequest {
-                    id: route.id,
-                    paths: vec!["/tools".into()],
-                })
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(changed.paths, ["/tools"]);
-    f.core.shutdown().await.unwrap();
-}
-#[tokio::test]
-async fn disconnect_retains_registrations_and_reconnect_reuses_them() {
-    let f = Fixture::new().await;
-    let route = f.add("app.example.test").await;
-    let (session, _) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open {
-            active_ids: vec![route.id.clone()],
-        },
-    )
-    .await;
-    assert!(f.core.registrations(&f.admin).await.unwrap()[0].active);
-    drop(session);
-    wait_for_inactive(&f, &route.id).await;
-    let (_next, state) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open::default(),
-    )
-    .await;
-    assert_eq!(state.as_slice(), std::slice::from_ref(&route));
-    assert_eq!(f.add("app.example.test").await, route);
-    f.core.shutdown().await.unwrap();
-}
-#[tokio::test]
-async fn replacement_retains_routes_and_old_cleanup_cannot_change_new_activity() {
-    let f = Fixture::new().await;
-    let original = f.add("app.example.test").await;
-    let (old, _) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open::default(),
-    )
-    .await;
-    let (mut current, state) = Session::open(
-        waymark_interconnect::in_process(f.core.clone()),
-        f.context.clone(),
-        Open {
-            active_ids: vec![original.id.clone()],
-        },
-    )
-    .await;
-    assert_eq!(state.as_slice(), std::slice::from_ref(&original));
-    drop(old);
-    current.activity(&f, &original.id, false).await;
-    current.activity(&f, &original.id, true).await;
-    let domains = f.core.registrations(&f.admin).await.unwrap();
-    assert_eq!(domains.len(), 1);
-    assert_eq!(domains[0].route, original);
-    assert!(domains[0].active);
-    drop(current);
-    wait_for_inactive(&f, &original.id).await;
-    f.core.shutdown().await.unwrap();
 }

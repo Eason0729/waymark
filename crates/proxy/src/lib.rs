@@ -26,6 +26,25 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub struct ProxyConfig {
     pub core_hostname: String,
 }
+impl ProxyConfig {
+    /// The zone under Core's reserved label.
+    fn zone(&self) -> &str {
+        self.core_hostname
+            .split_once('.')
+            .map_or("", |(_, zone)| zone)
+    }
+    /// The public hostname of a label.
+    pub fn hostname(&self, label: &str) -> String {
+        format!("{label}.{}", self.zone())
+    }
+    /// The label of a public hostname under the zone.
+    fn label<'a>(&self, hostname: &'a str) -> Option<&'a str> {
+        hostname
+            .strip_suffix(self.zone())
+            .and_then(|label| label.strip_suffix('.'))
+            .filter(|label| validation::label(label).is_ok())
+    }
+}
 pub use waymark_http::{RateLimitConfig, RateLimiter};
 use waymark_protocol::{ErrorCode, InstallationAccessToken, OperationError, validation};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,7 +52,7 @@ pub struct ServiceRoute {
     pub path: String,
     pub authorization: Authorization,
 }
-/// Forwarding keyed by (hostname, route path), plus the local application instances and
+/// Forwarding keyed by (label, route path), plus the local application instances and
 /// Interconnect session status that the Interconnect client and request handler share.
 #[derive(Default)]
 struct RoutingTable {
@@ -94,7 +113,7 @@ impl RoutingTable {
         }
         let rejected = services
             .iter()
-            .find_map(|service| self.registration_errors.get(&service.hostname));
+            .find_map(|service| self.registration_errors.get(&service.label));
         if let Some(error) = rejected {
             return Poll::Ready(Err(error.clone()));
         }
@@ -107,7 +126,7 @@ impl RoutingTable {
     fn forwards(&self, service: &Service) -> bool {
         service.routes.iter().all(|route| {
             self.forwarding
-                .get(&(service.hostname.clone(), route.path.clone()))
+                .get(&(service.label.clone(), route.path.clone()))
                 .is_some_and(|forwarding| {
                     !forwarding.cancel.is_cancelled()
                         && forwarding.authorization == route.authorization
@@ -116,26 +135,26 @@ impl RoutingTable {
     }
 
     /// Active route with the longest path containing `path`.
-    fn longest_match(&self, hostname: &str, path: &str) -> Option<MatchedRoute> {
+    fn longest_match(&self, label: &str, path: &str) -> Option<MatchedRoute> {
         self.forwarding
             .iter()
-            .filter(|((h, p), f)| {
-                h == hostname && validation::path_matches(p, path) && !f.cancel.is_cancelled()
+            .filter(|((l, p), f)| {
+                l == label && validation::path_matches(p, path) && !f.cancel.is_cancelled()
             })
             .max_by_key(|((_, p), _)| p.len())
-            .map(|((h, p), f)| MatchedRoute {
-                hostname: h.clone(),
+            .map(|((l, p), f)| MatchedRoute {
+                label: l.clone(),
                 path: p.clone(),
                 forwarding: f.clone(),
             })
     }
 
     /// MCP route path whose RFC 9728 metadata URL is `path`.
-    fn metadata_resource(&self, hostname: &str, path: &str) -> Option<String> {
+    fn metadata_resource(&self, label: &str, path: &str) -> Option<String> {
         self.forwarding
             .iter()
-            .find(|((h, p), f)| {
-                h == hostname
+            .find(|((l, p), f)| {
+                l == label
                     && f.authorization.uses_bearer()
                     && authorization::metadata_path(p) == path
                     && !f.cancel.is_cancelled()
@@ -144,18 +163,15 @@ impl RoutingTable {
     }
 }
 
-/// Route that serves a request, with the service address its rule protects.
+/// Route that serves a request: a label and the route path under it.
 struct MatchedRoute {
-    hostname: String,
+    label: String,
     path: String,
     forwarding: Arc<Forwarding>,
 }
 impl MatchedRoute {
     fn rule(&self) -> &Authorization {
         &self.forwarding.authorization
-    }
-    fn service_address(&self) -> String {
-        format!("https://{}{}", self.hostname, self.path)
     }
 }
 
@@ -214,11 +230,15 @@ impl Proxy {
                 return respond_unauthenticated(&mut upload, response);
             }
         };
+        let Some(label) = self.inner.config.label(&hostname) else {
+            let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
+            return respond_unauthenticated(&mut upload, response);
+        };
         let (route, metadata_resource) = {
             let routing = self.inner.routing.read().expect("routing");
             (
-                routing.longest_match(&hostname, &path),
-                routing.metadata_resource(&hostname, &path),
+                routing.longest_match(label, &path),
+                routing.metadata_resource(label, &path),
             )
         };
         if let Some(resource) = metadata_resource {
@@ -310,10 +330,9 @@ impl Proxy {
                 authentication,
             } => (token, authentication),
         };
-        let address = route.service_address();
         if !route
             .rule()
-            .allows(Some(&authentication.authentication), &address)
+            .allows(Some(&authentication.authentication), &route.label)
         {
             return Err(self.denied(route, request_uri, AuthorizationError::Denied));
         }
@@ -321,7 +340,7 @@ impl Proxy {
             service: self.client.clone(),
             access_token: self.inner.installation_access_token.access_token.clone(),
             rule: route.rule().clone(),
-            address,
+            label: route.label.clone(),
             token,
         };
         Ok(Some(StreamAuthorization::start(
@@ -389,7 +408,7 @@ impl Proxy {
         authorization::denied(
             route.rule(),
             &self.inner.config.core_hostname,
-            &route.hostname,
+            &self.inner.config.hostname(&route.label),
             &route.path,
             request_uri,
             error,
@@ -439,12 +458,11 @@ fn proxy_stopped() -> OperationError {
     OperationError::new(ErrorCode::Unavailable, "proxy_stopped")
 }
 
-/// Rebuild forwarding from Core's accepted routes and the local backends.
+/// Rebuild forwarding from the labels Core accepted and the local backends.
 /// Unchanged forwarding keeps its exchanges; replaced or removed forwarding is cancelled.
 fn rebuild_forwarding(
     inner: &Inner,
-    routes: &BTreeMap<String, waymark_protocol::Route>,
-    configurations: &BTreeMap<String, Vec<ServiceRoute>>,
+    accepted: &std::collections::BTreeSet<String>,
 ) -> Result<(), OperationError> {
     let mut routing = inner.routing.write().expect("routing");
     let services = routing
@@ -454,22 +472,17 @@ fn rebuild_forwarding(
         .transpose()?
         .unwrap_or_default();
     let mut next = BTreeMap::new();
-    for route in routes.values() {
-        let Some(local) = services.get(&route.hostname) else {
+    for label in accepted {
+        let Some(local) = services.get(label) else {
             continue;
         };
-        for backends in local.iter().filter(|s| route.paths.contains(&s.route.path)) {
-            let Some(accepted) = configurations
-                .get(&route.hostname)
-                .and_then(|rs| rs.iter().find(|r| r.path == backends.route.path))
-            else {
-                continue;
-            };
-            let key = (route.hostname.clone(), backends.route.path.clone());
+        let hostname = inner.config.hostname(label);
+        for backends in local {
+            let key = (label.clone(), backends.route.path.clone());
             let forwarding = reuse_or_create_forwarding(
                 routing.forwarding.get(&key),
-                route,
-                &accepted.authorization,
+                &hostname,
+                &backends.route.authorization,
                 &backends.backends,
             );
             next.insert(key, forwarding);
@@ -485,25 +498,21 @@ fn rebuild_forwarding(
     Ok(())
 }
 
-/// Keep forwarding whose registration and authorization are unchanged; otherwise replace it.
+/// Keep forwarding whose authorization is unchanged; otherwise replace it.
 fn reuse_or_create_forwarding(
     current: Option<&Arc<Forwarding>>,
-    route: &waymark_protocol::Route,
+    hostname: &str,
     authorization: &Authorization,
     backends: &[(String, BackendRef)],
 ) -> Arc<Forwarding> {
-    let reusable = current.filter(|f| {
-        f.registration.id == route.id
-            && f.registration.paths == route.paths
-            && f.authorization == *authorization
-            && !f.cancel.is_cancelled()
-    });
+    let reusable =
+        current.filter(|f| f.authorization == *authorization && !f.cancel.is_cancelled());
     if let Some(existing) = reusable {
         existing.update_backends(backends.to_vec());
         return existing.clone();
     }
     Arc::new(Forwarding::new(
-        route.clone(),
+        hostname.to_owned(),
         authorization.clone(),
         backends.to_vec(),
         None,

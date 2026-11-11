@@ -3,7 +3,7 @@ use super::super::authentication::{digest, token};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult},
-    oauth::{OAuthTokenRequest, OAuthTokenResponse, service_address},
+    oauth::{OAuthTokenRequest, OAuthTokenResponse, label},
     persistence::{self, AuthenticationSnapshot},
 };
 use subtle::ConstantTimeEq;
@@ -19,20 +19,13 @@ impl Core {
         if request.grant_type != "authorization_code" {
             return Err(AuthError::new(400, "unsupported_grant_type"));
         }
-        let resource = service_address(&request.resource)?;
-        let ((result, version), mut hub) = self
+        let resource = label(&request.resource, &self.0.config.zone)?;
+        let (result, _hub) = self
             .transact_authentication(|snapshot, at| {
-                let before = snapshot.authentication_version;
                 // OAuth errors still commit replay revocation.
-                let result = redeem(snapshot, request, &resource, at, policy);
-                let version = (snapshot.authentication_version != before)
-                    .then_some(snapshot.authentication_version as u64);
-                Ok((result, version))
+                Ok(redeem(snapshot, request, &resource, at, policy))
             })
             .await?;
-        if let Some(version) = version {
-            hub.publish_authentication_version(version);
-        }
         result
     }
 }
@@ -58,7 +51,7 @@ fn redeem(
     if approval.revoked
         || approval.expires_at.is_some_and(|expiry| expiry <= at)
         || approval.client_id != request.client_id
-        || approval.service_address != resource
+        || approval.label != resource
         || code.redirect_uri != request.redirect_uri
         || !snapshot
             .accounts
@@ -69,17 +62,12 @@ fn redeem(
         return Err(invalid());
     }
     if code.consumed {
-        let mut revoked = false;
         for token in snapshot
             .oauth_access_tokens
             .values_mut()
-            .filter(|token| token.code_id == code_id && !token.revoked)
+            .filter(|token| token.code_id == code_id)
         {
             token.revoked = true;
-            revoked = true;
-        }
-        if revoked {
-            snapshot.authentication_version += 1;
         }
         return Err(invalid());
     }

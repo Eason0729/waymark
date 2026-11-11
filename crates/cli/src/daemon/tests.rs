@@ -29,7 +29,7 @@ impl Fixture {
         let access_token = core
             .bootstrap_local(
                 "Devkit",
-                Some(waymark_protocol::Tunnel {
+                Some(waymark_management::AssignedTunnel {
                     id: "assigned".into(),
                     token: "connector".into(),
                 }),
@@ -125,9 +125,9 @@ async fn attach(
         ))),
     }
 }
-fn service(hostname: &str, port: u16) -> ServiceConfig {
+fn service(label: &str, port: u16) -> ServiceConfig {
     ServiceConfig {
-        hostname: hostname.into(),
+        label: label.into(),
         port,
         path: "/".into(),
         authorization: "public".into(),
@@ -140,18 +140,15 @@ async fn concurrent_commands_share_one_daemon_and_only_the_last_stop_shuts_it_do
     let mut first = attach(
         &fixture.directory,
         &fixture.state,
-        vec![service("first.example.test", 1234)],
+        vec![service("first", 1234)],
     )
     .await
     .unwrap();
     drop(startup);
     first.ready().await.unwrap();
-    let others = futures_util::future::join_all((0..8).map(|index| {
-        fixture.attach(vec![service(
-            &format!("app{index}.example.test"),
-            2000 + index,
-        )])
-    }))
+    let others = futures_util::future::join_all(
+        (0..8).map(|index| fixture.attach(vec![service(&format!("app{index}"), 2000 + index)])),
+    )
     .await;
     for other in others {
         let mut other = other.unwrap();
@@ -176,7 +173,7 @@ async fn a_new_command_holding_the_lifecycle_lock_wins_against_idle_shutdown() {
     let mut first = attach(
         &fixture.directory,
         &fixture.state,
-        vec![service("app.example.test", 1234)],
+        vec![service("app", 1234)],
     )
     .await
     .unwrap();
@@ -187,7 +184,7 @@ async fn a_new_command_holding_the_lifecycle_lock_wins_against_idle_shutdown() {
     let mut next = attach(
         &fixture.directory,
         &fixture.state,
-        vec![service("app.example.test", 1234)],
+        vec![service("app", 1234)],
     )
     .await
     .unwrap();
@@ -203,22 +200,14 @@ async fn incompatible_command_settings_do_not_invalidate_an_existing_service() {
     let mut first = attach(
         &fixture.directory,
         &fixture.state,
-        vec![service("app.example.test", 1234)],
+        vec![service("app", 1234)],
     )
     .await
     .unwrap();
     drop(startup);
     first.ready().await.unwrap();
-    assert!(
-        fixture
-            .attach(vec![service("app.example.test", 9999)])
-            .await
-            .is_err()
-    );
-    let mut compatible = fixture
-        .attach(vec![service("app.example.test", 1234)])
-        .await
-        .unwrap();
+    assert!(fixture.attach(vec![service("app", 9999)]).await.is_err());
+    let mut compatible = fixture.attach(vec![service("app", 1234)]).await.unwrap();
     compatible.ready().await.unwrap();
     first.stop().await.unwrap();
     compatible.stop().await.unwrap();
@@ -231,28 +220,22 @@ async fn core_rejecting_one_registration_does_not_stop_other_commands() {
     let mut first = attach(
         &fixture.directory,
         &fixture.state,
-        vec![service("app.example.test", 1234)],
+        vec![service("app", 1234)],
     )
     .await
     .unwrap();
     drop(startup);
     first.ready().await.unwrap();
-    let mut rejected = fixture
-        .attach(vec![service("other.invalid", 1234)])
-        .await
-        .unwrap();
+    let mut rejected = fixture.attach(vec![service("login", 1234)]).await.unwrap();
     assert!(
         rejected
             .ready()
             .await
             .unwrap_err()
             .to_string()
-            .contains("hostname_outside_zone")
+            .contains("label_reserved")
     );
-    let mut next = fixture
-        .attach(vec![service("next.example.test", 4321)])
-        .await
-        .unwrap();
+    let mut next = fixture.attach(vec![service("next", 4321)]).await.unwrap();
     next.ready().await.unwrap();
     first.stop().await.unwrap();
     next.stop().await.unwrap();

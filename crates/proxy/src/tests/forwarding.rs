@@ -25,7 +25,6 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use waymark_management::{Core, CoreConfig};
-use waymark_protocol::Route;
 
 pub(super) struct Upstream {
     backend: BackendRef,
@@ -87,7 +86,6 @@ impl Upstream {
 
 struct Published {
     proxy: crate::Proxy,
-    record: Route,
     backend: BackendRef,
 }
 impl Published {
@@ -117,25 +115,15 @@ impl Published {
             inner,
             client: waymark_interconnect::in_process(core),
         };
-        let record = Route {
-            id: "route".into(),
-            hostname: "app.example.test".into(),
-            paths: vec!["/".into()],
-            ..Default::default()
-        };
-        let result = Self {
-            proxy,
-            record,
-            backend,
-        };
+        let result = Self { proxy, backend };
         result.install("/", crate::Authorization::Public);
         result
     }
     fn install(&self, path: &str, authorization: crate::Authorization) {
         self.proxy.inner.routing.write().unwrap().forwarding.insert(
-            (self.record.hostname.clone(), path.into()),
+            ("app".into(), path.into()),
             Arc::new(crate::forwarding::Forwarding::new(
-                self.record.clone(),
+                "app.example.test".into(),
                 authorization,
                 vec![("instance".into(), self.backend.clone())],
                 None,

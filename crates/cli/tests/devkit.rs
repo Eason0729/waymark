@@ -76,7 +76,7 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
     let access_token = core
         .bootstrap_local(
             "Devkit",
-            Some(waymark_protocol::Tunnel {
+            Some(waymark_management::AssignedTunnel {
                 id: "assigned".into(),
                 token: "invalid".into(),
             }),
@@ -120,8 +120,8 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
                     "proxy",
                     "--port",
                     &port.to_string(),
-                    "--hostname",
-                    &format!("app{port}.example.test"),
+                    "--label",
+                    &format!("app{port}"),
                     "--state",
                 ])
                 .arg(&state)
@@ -240,14 +240,7 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
     let spawn = || {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_devkit"));
         command
-            .args([
-                "proxy",
-                "--port",
-                "1300",
-                "--hostname",
-                "restart.example.test",
-                "--state",
-            ])
+            .args(["proxy", "--port", "1300", "--label", "restart", "--state"])
             .arg(&state)
             .env("XDG_RUNTIME_DIR", &runtime)
             .stdout(Stdio::piped())
