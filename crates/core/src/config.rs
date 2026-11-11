@@ -53,6 +53,18 @@ pub(crate) fn command() -> Command {
         .arg(number("provider-retry", "WAYMARK_PROVIDER_RETRY_SECONDS", 5))
         .arg(setting("log", "WAYMARK_LOG", "Tracing filter").default_value("warn,waymark_core=info"))
         .arg(setting("issuer", "WAYMARK_AUTH_ISSUER", "Authenticator issuer").default_value("Waymark"));
+    start = rate_limit_arguments(authentication_arguments(start));
+    Command::new("core")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(start)
+        .subcommand(
+            Command::new("keygen")
+                .about("Print a random encryption key for WAYMARK_ENCRYPTION_KEY"),
+        )
+}
+/// Authentication policy settings, defaulting to `AuthenticationPolicy::default()`.
+fn authentication_arguments(mut start: Command) -> Command {
     let defaults = AuthenticationPolicy::default();
     for (name, env, value) in [
         (
@@ -113,6 +125,10 @@ pub(crate) fn command() -> Command {
     ] {
         start = start.arg(number(name, env, value));
     }
+    start
+}
+/// Rate limit settings, defaulting to `RateLimitConfig::default()`.
+fn rate_limit_arguments(mut start: Command) -> Command {
     let limits = RateLimitConfig::default();
     for (group, budget) in budgets(&limits) {
         let env = format!("WAYMARK_{}", group.to_ascii_uppercase().replace('-', "_"));
@@ -133,14 +149,7 @@ pub(crate) fn command() -> Command {
                 budget.burst,
             ));
     }
-    Command::new("core")
-        .subcommand_required(true)
-        .arg_required_else_help(true)
-        .subcommand(start)
-        .subcommand(
-            Command::new("keygen")
-                .about("Print a random encryption key for WAYMARK_ENCRYPTION_KEY"),
-        )
+    start
 }
 fn budgets(config: &RateLimitConfig) -> [(&'static str, Budget); 8] {
     [
