@@ -72,9 +72,9 @@ pub(crate) fn set_cookie(
     value: &str,
     path: &str,
     max_age: u64,
-    zone: Option<&str>,
+    domain: Option<&str>,
 ) {
-    let domain = zone.map(|z| format!("; Domain={z}")).unwrap_or_default();
+    let domain = domain.map(|d| format!("; Domain={d}")).unwrap_or_default();
     let value = format!(
         "{name}={value}; Path={path}; Max-Age={max_age}; Secure; HttpOnly; SameSite=Lax{domain}"
     );
