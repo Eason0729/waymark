@@ -49,4 +49,4 @@ The native state directory defaults to `$XDG_STATE_HOME/waymark/core`, or `~/.lo
 
 SIGINT and SIGTERM stop and join the connector, HTTP listener, Docker discovery, proxy and provider work before releasing the state lock. Startup retries interrupted Cloudflare provisioning using the persisted installation and tunnel assignment.
 
-The dashboard includes user administration and personal account security. OAuth issuance and MCP access dashboard pages are separate work.
+The dashboard includes user administration, personal account security, the MCP consent page (`/mcp`) and MCP access approvals. Core issues MCP access tokens at `/oauth/token`.

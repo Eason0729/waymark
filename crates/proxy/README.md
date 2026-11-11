@@ -10,4 +10,4 @@ Service rules use Interconnect `Authenticate` identity facts. The proxy caches t
 
 Request uploads, SSE responses, and WebSocket transfers use the same authorization checks without collecting complete bodies. Reauthentication continues the existing exchange; it does not repeat its upstream operation.
 
-MCP authorization checks that the approval covers the route's label and follows the [MCP authorization profile](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Discovery is public at the corresponding [RFC 9728 metadata URL](https://www.rfc-editor.org/rfc/rfc9728.html#section-3). Public application routes forward their own metadata unchanged. Core's OAuth issuance endpoints are separate work.
+MCP authorization checks that the approval covers the route's label and follows the [MCP authorization profile](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization). Discovery is public at the corresponding [RFC 9728 metadata URL](https://www.rfc-editor.org/rfc/rfc9728.html#section-3). Public application routes forward their own metadata unchanged.
