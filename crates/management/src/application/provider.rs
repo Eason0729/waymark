@@ -162,6 +162,8 @@ fn is_proxy_service(service: &str) -> bool {
         && url.fragment().is_none()
 }
 
-fn provider_error(_: cloudflare_api::Error) -> OperationError {
+/// Clients see only `provider_unavailable`; the operator log keeps Cloudflare's explanation.
+fn provider_error(cause: cloudflare_api::Error) -> OperationError {
+    tracing::warn!(error = %cause, "Cloudflare API request failed");
     error(ErrorCode::Unavailable, "provider_unavailable")
 }

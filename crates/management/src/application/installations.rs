@@ -61,6 +61,7 @@ impl Core {
             return Ok(());
         }
         self.0.store.revoke_client(client_id).await?;
+        tracing::info!(client_id, "Installation revoked");
         self.close_connections(client_id);
         if let Some(session) = hub.sessions.get(client_id) {
             session.stop(error(ErrorCode::Unauthenticated, "access_token_revoked"));

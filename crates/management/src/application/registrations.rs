@@ -37,13 +37,27 @@ impl Core {
                 } else {
                     "label_used"
                 };
+                tracing::warn!(
+                    hostname,
+                    client_id = client.client_id,
+                    owner = existing.client_id,
+                    reason,
+                    "Route refused"
+                );
                 return Err(error(ErrorCode::AlreadyExists, reason));
             }
-            Some(existing) => Registration {
-                client_id: client.client_id,
-                tunnel_id: tunnel.id,
-                ..existing.clone()
-            },
+            Some(existing) => {
+                tracing::info!(
+                    hostname,
+                    previous_owner = existing.client_id,
+                    "Core took over a route"
+                );
+                Registration {
+                    client_id: client.client_id,
+                    tunnel_id: tunnel.id,
+                    ..existing.clone()
+                }
+            }
             None => Registration {
                 id: new_id(),
                 hostname,
@@ -51,7 +65,13 @@ impl Core {
                 tunnel_id: tunnel.id,
             },
         };
-        self.save_route(&mut hub, registration).await
+        let (hostname, client_id) = (
+            registration.hostname.clone(),
+            registration.client_id.clone(),
+        );
+        self.save_route(&mut hub, registration).await?;
+        tracing::info!(hostname, client_id, "Route registered");
+        Ok(())
     }
     async fn save_route(
         &self,
@@ -113,7 +133,10 @@ impl Core {
                 "route_recently_online",
             ));
         }
-        self.commit_registration_deletion(&mut hub, id).await
+        let hostname = known_registration(&hub, id)?.hostname.clone();
+        self.commit_registration_deletion(&mut hub, id).await?;
+        tracing::info!(hostname, "Route deleted by an administrator");
+        Ok(())
     }
 
     async fn commit_registration_deletion(

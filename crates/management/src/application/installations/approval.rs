@@ -147,6 +147,7 @@ impl Core {
                 Ok(())
             })
             .await?;
+        tracing::info!(installation_id, approve, name, "Installation decided");
         Ok(result)
     }
 
@@ -188,6 +189,9 @@ impl Core {
                 confirm_approved(snapshot, authentication, &id).map(Some)
             })
             .await?;
+        if confirmation.is_some() {
+            tracing::info!("Installation confirmed");
+        }
         Ok(confirmation)
     }
 

@@ -36,6 +36,7 @@ impl Core {
         let terminal = session.terminal.clone();
         let session_id = session.id.clone();
         let client_id = self.open_session(&context, session).await?;
+        tracing::info!(client_id, "Interconnect session opened");
         let result = loop {
             let message = tokio::select! {
                 biased;
@@ -56,7 +57,12 @@ impl Core {
         };
         self.close_session(&client_id, &session_id).await;
         let stopped = terminal.lock().expect("terminal lock").take();
-        stopped.map_or(result, Err)
+        let result = stopped.map_or(result, Err);
+        match &result {
+            Ok(()) => tracing::info!(client_id, "Interconnect session closed by client"),
+            Err(e) => tracing::info!(client_id, reason = %e.reason, "Interconnect session ended"),
+        }
+        result
     }
 
     /// Replace any previous session of the client.
