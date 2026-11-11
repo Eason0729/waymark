@@ -177,16 +177,23 @@ async fn dial_installation(
         .access_token()
         .await
         .map_err(|error| {
+            tracing::warn!(%error, "Could not obtain an Interconnect access token");
             if matches!(error, installation::Error::Rejected(401 | 403 | 410)) {
                 rejection.set();
             }
             std::io::Error::other(installation_error(error))
         })?;
     let result = crate::websocket::dial(url.as_str(), &access_token.access_token).await;
-    if let Err(tungstenite::Error::Http(response)) = &result
-        && matches!(response.status().as_u16(), 401 | 403)
-    {
-        rejection.set();
+    match &result {
+        Ok(_) => tracing::info!(%url, "Interconnect WebSocket connected"),
+        Err(tungstenite::Error::Http(response)) => {
+            let status = response.status();
+            tracing::warn!(%url, %status, "Core refused the Interconnect WebSocket");
+            if matches!(status.as_u16(), 401 | 403) {
+                rejection.set();
+            }
+        }
+        Err(error) => tracing::warn!(%url, %error, "Could not reach Core's Interconnect WebSocket"),
     }
     result.map(TokioIo::new)
 }

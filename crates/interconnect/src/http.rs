@@ -52,6 +52,7 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     {
         Ok(c) => c,
         Err(error) => {
+            tracing::info!(reason = %error.reason, "Interconnect connection rejected");
             return reject_unauthenticated(upload, authentication_failure_status(&error));
         }
     };
@@ -70,7 +71,11 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => (),
-            _ = session => (),
+            result = session => {
+                if let Err(error) = result {
+                    tracing::info!(%error, "Interconnect transport closed");
+                }
+            }
         }
     });
     response

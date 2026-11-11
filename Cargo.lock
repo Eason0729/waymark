@@ -4515,6 +4515,7 @@ dependencies = [
  "tokio-util",
  "tonic",
  "tower",
+ "tracing",
  "url",
  "uuid",
  "waymark-http",

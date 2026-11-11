@@ -22,8 +22,9 @@ pub enum Error {
     InvalidCore,
     #[error("Core returned an invalid installation response")]
     InvalidResponse,
-    #[error("could not contact Core; retry with the same state file")]
-    Transport,
+    /// The cause chain explains DNS, TLS or timeout failures; it never contains credentials.
+    #[error("could not contact Core ({0}); retry with the same state file")]
+    Transport(String),
     #[error("Core rejected the installation request (HTTP {0})")]
     Rejected(u16),
 }
@@ -126,9 +127,9 @@ impl Installation {
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .map_err(|_| Error::Transport)?
+        .map_err(transport)?
         .with_platform_verifier()
-        .map_err(|_| Error::Transport)?
+        .map_err(transport)?
         .with_no_client_auth();
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
@@ -136,7 +137,7 @@ impl Installation {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|_| Error::Transport)?;
+            .map_err(transport)?;
         Ok(Self {
             core,
             http,
@@ -168,7 +169,7 @@ impl Installation {
             .post(self.endpoint("/interconnect/install"))
             .send()
             .await
-            .map_err(|_| Error::Transport)?;
+            .map_err(transport)?;
         if response.status() != reqwest::StatusCode::CREATED {
             return Err(Error::Rejected(response.status().as_u16()));
         }
@@ -205,7 +206,7 @@ impl Installation {
             .json(&serde_json::json!({ "installation_token": pending.installation_token }))
             .send()
             .await
-            .map_err(|_| Error::Transport)?;
+            .map_err(transport)?;
         if response.status() == reqwest::StatusCode::ACCEPTED {
             return Ok(false);
         }
@@ -248,7 +249,7 @@ impl Installation {
             .json(&body)
             .send()
             .await
-            .map_err(|_| Error::Transport)?;
+            .map_err(transport)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Rejected(response.status().as_u16()));
         }
@@ -299,13 +300,25 @@ async fn decode<T: serde::de::DeserializeOwned>(
     mut response: reqwest::Response,
 ) -> Result<T, Error> {
     let mut bytes = Zeroizing::new(Vec::new());
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
         if bytes.len() + chunk.len() > 16 * 1024 {
             return Err(Error::InvalidResponse);
         }
         bytes.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+}
+
+/// A transport failure with its full cause chain.
+fn transport(error: impl std::error::Error) -> Error {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    Error::Transport(message)
 }
 
 #[allow(clippy::too_many_lines, clippy::excessive_nesting)]
