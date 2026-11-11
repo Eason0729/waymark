@@ -26,10 +26,10 @@ async function signIn(page: Page, name = 'member', password = fixture().user_pas
 
 test('SSO consent returns a code and lists a revocable approval', async ({ page, context }) => {
 	const id = await consent(context, 'approve');
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await expect(page).toHaveURL(/\/login\?return_url=/);
 	await login(page, 'member', fixture().user_password);
-	await expect(page).toHaveURL(`${origin}/consent?id=${id}`);
+	await expect(page).toHaveURL(`${origin}/mcp?id=${id}`);
 	await expect(page.getByText('Example approve', { exact: true })).toBeVisible();
 	await expect(page.getByText('https://running.waymark.test/api', { exact: true })).toBeVisible();
 	await expect(page.locator('strong').filter({ hasText: 'member' })).toBeVisible();
@@ -52,14 +52,14 @@ test('SSO consent returns a code and lists a revocable approval', async ({ page,
 	);
 	await approval.getByRole('button', { name: 'Revoke approval' }).click();
 	await expect(approval.getByText('Revoked', { exact: true })).toBeVisible();
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await expect(page.getByRole('alert')).toContainText('can no longer be completed');
 });
 
 test('denial preserves state and creates no approval', async ({ page, context }) => {
 	const id = await consent(context, 'deny');
 	await signIn(page);
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await page.getByRole('button', { name: 'Deny', exact: true }).click();
 	await expect(page).toHaveURL(/^https:\/\/client.example\/callback\?/);
 	const url = new URL(page.url());
@@ -78,7 +78,7 @@ test('denial preserves state and creates no approval', async ({ page, context })
 test('lost consent response retries the same code', async ({ page, context }) => {
 	const id = await consent(context, 'retry');
 	await signIn(page);
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	const redirects: string[] = [];
 	await page.route(`**/web/oauth/consents/${id}/decision`, async (route) => {
 		const response = await route.fetch({
@@ -97,7 +97,7 @@ test('lost consent response retries the same code', async ({ page, context }) =>
 	await expect(page).toHaveURL(/^https:\/\/client.example\/callback\?/);
 	expect(redirects).toHaveLength(2);
 	expect(redirects[0]).toBe(redirects[1]);
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await expect(page).toHaveURL(redirects[0]);
 });
 
@@ -106,16 +106,16 @@ test('consent requires browser binding and stays bound to the first account', as
 	context
 }) => {
 	await signIn(page);
-	await page.goto(`/consent?id=${fixture().oauth['missing-binding'].id}`);
+	await page.goto(`/mcp?id=${fixture().oauth['missing-binding'].id}`);
 	await expect(page.getByRole('alert')).toContainText('expired or is unavailable');
 	await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
 	const id = await consent(context, 'owner');
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
-	await page.goto(`/consent?id=${id}`);
+	await page.goto(`/mcp?id=${id}`);
 	await expect(page.getByRole('alert')).toContainText('different signed-in account');
 });
 
@@ -123,7 +123,7 @@ test('mobile consent fits and unknown OAuth endpoints stay HTTP 404', async ({ p
 	const id = await consent(context, 'mobile');
 	await page.setViewportSize({ width: 320, height: 780 });
 	await signIn(page);
-	const response = await page.goto(`/consent?id=${id}`);
+	const response = await page.goto(`/mcp?id=${id}`);
 	expect(response?.headers()['content-security-policy']).toContain("frame-ancestors 'none'");
 	await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(

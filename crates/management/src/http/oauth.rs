@@ -41,7 +41,7 @@ pub(super) async fn authorize(
     metadata.validate(&request)?;
     match core.request_oauth_consent(request.clone(), metadata).await {
         Ok(consent) => {
-            let mut response = Redirect::to(&format!("/consent?id={}", consent.id)).into_response();
+            let mut response = Redirect::to(&format!("/mcp?id={}", consent.id)).into_response();
             set_cookie(
                 &mut response,
                 &cookie_name(&consent.id),

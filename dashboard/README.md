@@ -18,6 +18,6 @@ Core serves `target/dashboard/dist` through `http::frontend_from_directory`, alo
 
 `/users` lets administrators enroll and delete users, manage access, reset passwords or MFA, and revoke sessions. `/account` provides personal password, authenticator, recovery-code, and session controls. Sensitive forms keep credentials only in memory.
 
-`/consent` shows the OAuth client identity and exact service address before approval. `/access` lists and revokes OAuth approvals; administrators can manage all users’ approvals.
+`/mcp` shows the OAuth client identity and exact service address before approval. `/access` lists and revokes OAuth approvals; administrators can manage all users’ approvals.
 
 SvelteKit requires TypeScript 6. The OpenAPI generator's peer range still lists TypeScript 5; `pnpm-workspace.yaml` permits 6 for that package, verified by generation and type checks.
