@@ -26,4 +26,3 @@ pub(super) mod oauth_consent;
 pub(super) mod refresh_response;
 
 pub(super) mod oauth_access_token;
-pub(super) mod oauth_client_assertion;

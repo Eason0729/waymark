@@ -8,7 +8,6 @@ pub struct Model {
     pub approval_id: String,
     pub redirect_uri: String,
     pub code_challenge: String,
-    pub token_endpoint_auth_method: String,
     pub expires_at: i64,
     pub consumed: bool,
 }

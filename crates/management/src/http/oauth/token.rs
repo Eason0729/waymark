@@ -1,9 +1,9 @@
-//! OAuth token requests use client authentication, not dashboard cookies or CSRF headers.
+//! OAuth token requests from public clients, bound by PKCE, not dashboard cookies or CSRF headers.
 use super::super::{limited, valid_host};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult},
-    oauth::{OAuthTokenRequest, OAuthTokenResponse, SIGNING_ALGORITHMS, fetch_client_metadata},
+    oauth::{OAuthTokenRequest, OAuthTokenResponse, fetch_client_metadata},
 };
 use axum::{
     Form, Json, Router,
@@ -79,9 +79,7 @@ async fn exchange_request(
     metadata
         .validate_client(&request.client_id, &request.redirect_uri)
         .map_err(client_error)?;
-    let keys = metadata.fetch_keys().await.map_err(client_error)?;
-    core.exchange_oauth_code(&request, &metadata, keys.as_ref())
-        .await
+    core.exchange_oauth_code(&request).await
 }
 fn client_error(error: AuthError) -> AuthError {
     if error.status >= 500 {
@@ -108,7 +106,7 @@ async fn discovery(State(core): State<Core>) -> Json<serde_json::Value> {
     Json(json!({
         "issuer": issuer, "authorization_endpoint":format!("{issuer}/oauth/authorize"), "token_endpoint":format!("{issuer}/oauth/token"),
         "response_types_supported":["code"], "grant_types_supported":["authorization_code"], "scopes_supported":["mcp"],
-        "token_endpoint_auth_methods_supported":["none","private_key_jwt"], "token_endpoint_auth_signing_alg_values_supported":SIGNING_ALGORITHMS,
+        "token_endpoint_auth_methods_supported":["none"],
         "code_challenge_methods_supported":["S256"], "client_id_metadata_document_supported":true,
         "authorization_response_iss_parameter_supported":true,
     }))

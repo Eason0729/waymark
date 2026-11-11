@@ -467,13 +467,6 @@ impl MigrationTrait for OAuthAccessTokens {
                     .to_owned(),
             )
             .await?;
-        manager
-            .create_table(
-                schema
-                    .create_table_from_entity(oauth_client_assertion::Entity)
-                    .to_owned(),
-            )
-            .await?;
         Ok(())
     }
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {

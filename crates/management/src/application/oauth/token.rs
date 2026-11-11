@@ -1,49 +1,30 @@
 //! Authorization-code exchange and opaque access tokens, committed with approval/account checks.
-use super::super::authentication::{digest, now, token};
+use super::super::authentication::{digest, token};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult},
-    oauth::{
-        ClientAssertion, OAuthClientMetadata, OAuthTokenRequest, OAuthTokenResponse,
-        service_address,
-    },
+    oauth::{OAuthTokenRequest, OAuthTokenResponse, service_address},
     persistence::{self, AuthenticationSnapshot},
 };
 use subtle::ConstantTimeEq;
 
 impl Core {
-    /// The HTTP adapter fetches the client document and its declared public keys. Core verifies
-    /// the assertion and all code bindings before committing token issuance.
+    /// The HTTP adapter validates the client document. Core verifies all code bindings before
+    /// committing token issuance.
     pub async fn exchange_oauth_code(
         &self,
         request: &OAuthTokenRequest,
-        metadata: &OAuthClientMetadata,
-        keys: Option<&serde_json::Value>,
     ) -> AuthResult<OAuthTokenResponse> {
         let policy = &self.authentication()?.policy;
         if request.grant_type != "authorization_code" {
             return Err(AuthError::new(400, "unsupported_grant_type"));
         }
         let resource = service_address(&request.resource)?;
-        let assertion = metadata.authenticate(
-            request,
-            keys,
-            &format!("https://{}", self.0.config.hostname),
-            now(self),
-        )?;
         let ((result, version), mut hub) = self
             .transact_authentication(|snapshot, at| {
                 let before = snapshot.authentication_version;
-                // OAuth errors still commit replay revocation and assertion consumption.
-                let result = redeem(
-                    snapshot,
-                    request,
-                    metadata,
-                    assertion.as_ref(),
-                    &resource,
-                    at,
-                    policy,
-                );
+                // OAuth errors still commit replay revocation.
+                let result = redeem(snapshot, request, &resource, at, policy);
                 let version = (snapshot.authentication_version != before)
                     .then_some(snapshot.authentication_version as u64);
                 Ok((result, version))
@@ -59,13 +40,10 @@ impl Core {
 fn redeem(
     snapshot: &mut AuthenticationSnapshot,
     request: &OAuthTokenRequest,
-    metadata: &OAuthClientMetadata,
-    assertion: Option<&ClientAssertion>,
     resource: &str,
     at: i64,
     policy: &crate::authentication::AuthenticationPolicy,
 ) -> AuthResult<OAuthTokenResponse> {
-    consume_assertion(snapshot, assertion, policy.maximum_records)?;
     let invalid = || AuthError::new(400, "invalid_grant");
     let code_id = data_encoding::HEXLOWER.encode(&digest(&request.code));
     let code = snapshot
@@ -82,7 +60,6 @@ fn redeem(
         || approval.client_id != request.client_id
         || approval.service_address != resource
         || code.redirect_uri != request.redirect_uri
-        || code.token_endpoint_auth_method != metadata.token_endpoint_auth_method
         || !snapshot
             .accounts
             .get(&approval.user_id)
@@ -152,29 +129,4 @@ fn valid_pkce(verifier: &str, challenge: &str) -> bool {
                 .as_bytes()
                 .ct_eq(challenge.as_bytes()),
         )
-}
-fn consume_assertion(
-    snapshot: &mut AuthenticationSnapshot,
-    assertion: Option<&ClientAssertion>,
-    maximum: usize,
-) -> AuthResult<()> {
-    let Some(assertion) = assertion else {
-        return Ok(());
-    };
-    let id =
-        data_encoding::HEXLOWER.encode(&digest(&format!("{}\0{}", assertion.iss, assertion.jti)));
-    if snapshot.oauth_client_assertions.contains_key(&id) {
-        return Err(AuthError::new(401, "invalid_client"));
-    }
-    if snapshot.oauth_client_assertions.len() >= maximum {
-        return Err(AuthError::new(429, "temporarily_unavailable"));
-    }
-    snapshot.oauth_client_assertions.insert(
-        id.clone(),
-        persistence::OAuthClientAssertion {
-            id,
-            expires_at: assertion.exp,
-        },
-    );
-    Ok(())
 }

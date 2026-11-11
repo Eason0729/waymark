@@ -1,8 +1,6 @@
-//! OAuth requests, client metadata and opaque access-token responses.
-mod client_authentication;
+//! OAuth requests, public-client metadata and opaque access-token responses.
 mod client_metadata;
 mod validation;
-pub(crate) use client_authentication::{ClientAssertion, SIGNING_ALGORITHMS};
 pub(crate) use validation::{callback, service_address};
 
 use crate::authentication::User;
@@ -31,8 +29,6 @@ pub struct OAuthClientMetadata {
     pub token_endpoint_auth_method: String,
     pub grant_types: Option<Vec<String>>,
     pub response_types: Option<Vec<String>>,
-    pub jwks: Option<serde_json::Value>,
-    pub jwks_uri: Option<String>,
     #[serde(flatten)]
     pub additional: std::collections::BTreeMap<String, serde_json::Value>,
 }
@@ -87,8 +83,6 @@ pub struct OAuthTokenRequest {
     pub redirect_uri: String,
     pub resource: String,
     pub code_verifier: String,
-    pub client_assertion_type: Option<String>,
-    pub client_assertion: Option<String>,
 }
 
 #[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]

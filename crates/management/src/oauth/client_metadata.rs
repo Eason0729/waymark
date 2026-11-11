@@ -1,8 +1,5 @@
 //! Client ID Metadata Documents: bounded HTTPS fetches with validated, pinned DNS addresses.
-use super::{
-    OAuthClientMetadata,
-    validation::{client_url, https_url},
-};
+use super::{OAuthClientMetadata, validation::client_url};
 use crate::authentication::{AuthError, AuthResult};
 use futures_util::StreamExt;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -18,19 +15,6 @@ static FETCHES: Semaphore = Semaphore::const_new(8);
 
 pub async fn fetch_client_metadata(client_id: &str) -> AuthResult<OAuthClientMetadata> {
     fetch_document(client_url(client_id)?).await
-}
-
-impl OAuthClientMetadata {
-    pub async fn fetch_keys(&self) -> AuthResult<Option<serde_json::Value>> {
-        if self.token_endpoint_auth_method != "private_key_jwt" {
-            return Ok(None);
-        }
-        match (&self.jwks, &self.jwks_uri) {
-            (Some(keys), None) => Ok(Some(keys.clone())),
-            (None, Some(uri)) => fetch_document(https_url(uri)?).await.map(Some),
-            _ => Err(AuthError::new(400, "invalid_client")),
-        }
-    }
 }
 
 async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> AuthResult<T> {

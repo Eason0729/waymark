@@ -100,23 +100,7 @@ impl OAuthClientMetadata {
         for uri in &self.redirect_uris {
             redirect_url(uri)?;
         }
-        let auth_method = match self.token_endpoint_auth_method.as_str() {
-            "none" => true,
-            "private_key_jwt" => {
-                let inline = self.jwks.as_ref().is_some_and(|keys| {
-                    keys.get("keys")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|keys| !keys.is_empty())
-                });
-                let remote = self
-                    .jwks_uri
-                    .as_deref()
-                    .is_some_and(|uri| https_url(uri).is_ok());
-                self.jwks.is_some() != self.jwks_uri.is_some() && (inline || remote)
-            }
-            _ => false,
-        };
-        if !auth_method
+        if self.token_endpoint_auth_method != "none"
             || self
                 .grant_types
                 .as_ref()
@@ -285,13 +269,12 @@ mod tests {
         assert_eq!(root.validate().unwrap(), "https://app.example/");
     }
     #[test]
-    fn public_and_asymmetric_clients_do_not_use_shared_secrets() {
+    fn only_public_clients_are_accepted() {
         let request = request();
         for extra in [
             serde_json::json!({"client_secret":null}),
             serde_json::json!({"token_endpoint_auth_method":"client_secret_basic"}),
             serde_json::json!({"token_endpoint_auth_method":"private_key_jwt"}),
-            serde_json::json!({"token_endpoint_auth_method":"private_key_jwt","jwks":{"keys":[{}]},"jwks_uri":"https://client.example/jwks"}),
             serde_json::json!({"response_types":["token"]}),
         ] {
             let mut value = serde_json::to_value(metadata()).unwrap();
@@ -306,9 +289,6 @@ mod tests {
                     .is_err()
             );
         }
-        let mut client = metadata();
-        client.token_endpoint_auth_method = "private_key_jwt".into();
-        client.jwks_uri = Some("https://client.example/jwks".into());
-        assert!(client.validate(&request).is_ok());
+        assert!(metadata().validate(&request).is_ok());
     }
 }

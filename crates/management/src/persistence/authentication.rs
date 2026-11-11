@@ -15,7 +15,6 @@ const TOMBSTONE_SECONDS: i64 = 86400;
 pub(crate) use oauth_access_token::Model as OAuthAccessToken;
 pub(crate) use oauth_approval::Model as OAuthApproval;
 pub(crate) use oauth_authorization_code::Model as OAuthAuthorizationCode;
-pub(crate) use oauth_client_assertion::Model as OAuthClientAssertion;
 pub(crate) use oauth_consent::Model as OAuthConsent;
 
 #[derive(Clone, PartialEq)]
@@ -131,7 +130,6 @@ pub(crate) struct AuthenticationSnapshot {
     pub oauth_approvals: BTreeMap<String, OAuthApproval>,
     pub oauth_authorization_codes: BTreeMap<String, OAuthAuthorizationCode>,
     pub oauth_access_tokens: BTreeMap<String, OAuthAccessToken>,
-    pub oauth_client_assertions: BTreeMap<String, OAuthClientAssertion>,
     /// Read-only: approved installations, by client ID.
     pub clients: BTreeMap<String, super::Installation>,
 }
@@ -223,8 +221,6 @@ impl AuthenticationSnapshot {
     fn prune_expired(&mut self, at: i64) {
         self.oauth_access_tokens
             .retain(|_, token| token.expires_at > at);
-        self.oauth_client_assertions
-            .retain(|_, assertion| assertion.expires_at > at);
         self.oauth_consents
             .retain(|_, consent| consent.expires_at > at);
         self.oauth_authorization_codes.retain(|id, code| {
@@ -296,7 +292,6 @@ async fn load_snapshot(tx: &DatabaseTransaction) -> AuthResult<AuthenticationSna
         oauth_approvals: load_rows(tx).await?,
         oauth_authorization_codes: load_rows(tx).await?,
         oauth_access_tokens: load_rows(tx).await?,
-        oauth_client_assertions: load_rows(tx).await?,
         clients: load_clients(tx).await?,
     })
 }
@@ -333,12 +328,6 @@ async fn save_snapshot(
     )
     .await?;
     sync_rows(tx, &before.oauth_access_tokens, &after.oauth_access_tokens).await?;
-    sync_rows(
-        tx,
-        &before.oauth_client_assertions,
-        &after.oauth_client_assertions,
-    )
-    .await?;
     save_installation_requests(
         tx,
         &before.installation_requests,
@@ -517,7 +506,6 @@ oauth_snapshot_row!(OAuthConsent, oauth_consent);
 oauth_snapshot_row!(OAuthApproval, oauth_approval);
 oauth_snapshot_row!(OAuthAuthorizationCode, oauth_authorization_code);
 oauth_snapshot_row!(OAuthAccessToken, oauth_access_token);
-oauth_snapshot_row!(OAuthClientAssertion, oauth_client_assertion);
 
 async fn load_rows<R: SnapshotRow>(tx: &DatabaseTransaction) -> AuthResult<BTreeMap<String, R>> {
     let models = R::Entity::find().all(tx).await.map_err(storage_error)?;

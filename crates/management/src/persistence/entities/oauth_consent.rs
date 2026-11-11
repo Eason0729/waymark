@@ -11,7 +11,6 @@ pub struct Model {
     pub service_address: String,
     pub scope: String,
     pub code_challenge: String,
-    pub token_endpoint_auth_method: String,
     pub state: Option<String>,
     pub user_id: Option<String>,
     pub binding_hash: Vec<u8>,
