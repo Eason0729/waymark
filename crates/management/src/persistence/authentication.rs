@@ -41,7 +41,10 @@ impl Account {
 pub(crate) struct BrowserSession {
     pub id: String,
     pub user_id: String,
+    /// `waymark_session`: zone-wide, checked by proxies through Interconnect.
     pub token_hash: Vec<u8>,
+    /// `waymark_dashboard`: management hostname only, the sole dashboard credential.
+    pub dashboard_token_hash: Vec<u8>,
     pub created_at: i64,
     pub expires_at: i64,
     pub revoked: bool,
@@ -181,11 +184,13 @@ impl AuthenticationSnapshot {
             .retain(|_, code| approvals.get(&code.approval_id).is_some_and(|a| !a.revoked));
     }
 
-    /// Returns whether a session was still unrevoked.
+    /// Either cookie of a session revokes the whole session. Returns whether it was unrevoked.
     pub fn revoke_browser_session_by_token(&mut self, token_hash: &[u8]) -> bool {
         let mut revoked = false;
         for session in self.browser_sessions.values_mut() {
-            if session.token_hash == token_hash && !session.revoked {
+            if (session.token_hash == token_hash || session.dashboard_token_hash == token_hash)
+                && !session.revoked
+            {
                 session.revoked = true;
                 revoked = true;
             }
@@ -579,7 +584,7 @@ macro_rules! snapshot_row {
 
 snapshot_row!(BrowserSession, browser_session, {
     id <=> id, user_id <=> user_id, token_hash <=> token_hash,
-    created_at <=> created_at, expires_at <=> expires_at, revoked <=> revoked,
+    dashboard_token_hash <=> dashboard_token_hash, created_at <=> created_at, expires_at <=> expires_at, revoked <=> revoked,
 });
 snapshot_row!(LoginChallengeRecord, login_challenge, {
     id <=> id, user_id <=> user_id, binding_hash <=> binding_hash,

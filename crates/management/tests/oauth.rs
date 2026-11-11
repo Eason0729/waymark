@@ -48,7 +48,7 @@ impl Fixture {
             .sign_in("admin", &password, None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
         let access = core
             .bootstrap_local(
@@ -112,7 +112,7 @@ impl Fixture {
             .sign_in("member", &self.password, None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
         (user["id"].as_str().unwrap().into(), session)
     }
@@ -315,7 +315,7 @@ async fn disabling_or_deleting_user_invalidates_approval_and_codes() {
         .sign_in("member", &f.password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     assert_eq!(
         f.core
@@ -413,7 +413,7 @@ async fn http_requires_sso_binding_csrf_and_rejects_untrusted_metadata_without_r
     let f = Fixture::new(None).await;
     let c = f.consent().await;
     let path = format!("/web/oauth/consents/{}", c.id);
-    let session = format!("waymark_session={}", f.admin.as_str());
+    let session = format!("waymark_dashboard={}", f.admin.as_str());
     assert_eq!(
         http(&f.core, &path, "GET", "", false).await.status(),
         StatusCode::UNAUTHORIZED

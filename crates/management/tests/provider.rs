@@ -33,7 +33,7 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();

@@ -24,19 +24,28 @@ pub(super) async fn me(State(s): State<Core>, headers: HeaderMap) -> AuthResult<
 )]
 pub(super) async fn logout(State(s): State<Core>, headers: HeaderMap) -> AuthResult<Response> {
     s.logout(
-        cookie(&headers, "waymark_session")?
+        cookie(&headers, super::DASHBOARD_COOKIE)?
             .as_deref()
             .unwrap_or(""),
     )
     .await?;
     let mut response = StatusCode::NO_CONTENT.into_response();
+    let config = &s.0.config;
     set_cookie(
         &mut response,
-        "waymark_session",
+        super::SESSION_COOKIE,
         "",
         "/",
         0,
-        Some(&s.0.config.zone),
+        Some(&config.zone),
+    );
+    set_cookie(
+        &mut response,
+        super::DASHBOARD_COOKIE,
+        "",
+        "/",
+        0,
+        Some(&config.hostname),
     );
     Ok(response)
 }

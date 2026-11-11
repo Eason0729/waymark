@@ -73,6 +73,7 @@ struct Fixture {
     context: CallContext,
     admin: String,
     token: String,
+    dashboard: String,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -91,14 +92,10 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .password;
-        let token = core
-            .sign_in("admin", &password, None)
-            .await
-            .unwrap()
-            .session_token
-            .unwrap()
-            .to_string();
-        let admin = core.current_user(&token).await.unwrap().id;
+        let login = core.sign_in("admin", &password, None).await.unwrap();
+        let token = login.session_token.unwrap().to_string();
+        let dashboard = login.dashboard_token.unwrap().to_string();
+        let admin = core.current_user(&dashboard).await.unwrap().id;
         let access_token = core
             .bootstrap_local(
                 "core",
@@ -114,6 +111,7 @@ impl Fixture {
             context: CallContext::with_access_token(access_token.access_token),
             admin,
             token,
+            dashboard,
         }
     }
     async fn add(&self, hostname: &str) -> Route {
@@ -303,6 +301,20 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
         .unwrap()
         .into_inner();
     session.activity(f, &second_route.id, true).await;
+    // The dashboard cookie never leaves the management hostname, so proxies never present it.
+    assert_eq!(
+        api.authenticate(
+            f.context
+                .request(Token {
+                    token: f.dashboard.clone()
+                })
+                .unwrap()
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        tonic::Code::Unauthenticated
+    );
     api.logout(
         f.context
             .request(Token {

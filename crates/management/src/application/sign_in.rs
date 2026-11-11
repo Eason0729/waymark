@@ -13,17 +13,20 @@ use crate::{
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-/// The enabled account that owns a valid browser session token.
+/// The enabled account that owns a valid `waymark_dashboard` token. The zone-wide
+/// `waymark_session` token reaches every proxy, so it never authenticates the dashboard.
 pub(crate) fn authenticate_session<'a>(
     snapshot: &'a AuthenticationSnapshot,
-    session_token: &str,
+    dashboard_token: &str,
     at: i64,
 ) -> AuthResult<&'a Account> {
-    let hash = digest(session_token);
+    let hash = digest(dashboard_token);
     let session = snapshot
         .browser_sessions
         .values()
-        .find(|session| session.is_valid(at) && bool::from(session.token_hash.ct_eq(&hash)))
+        .find(|session| {
+            session.is_valid(at) && bool::from(session.dashboard_token_hash.ct_eq(&hash))
+        })
         .ok_or_else(|| AuthError::new(401, "session_invalid"))?;
     snapshot
         .accounts
@@ -50,10 +53,12 @@ fn issue_browser_session(
         return Err(AuthError::new(429, "authentication_limit"));
     }
     let secret = Zeroizing::new(token());
+    let dashboard_secret = Zeroizing::new(token());
     let session = BrowserSession {
         id: new_id(),
         user_id: account.user_id.clone(),
         token_hash: digest(&secret),
+        dashboard_token_hash: digest(&dashboard_secret),
         created_at: at,
         expires_at: at + authentication.policy.session_lifetime.as_secs() as i64,
         revoked: false,
@@ -71,6 +76,7 @@ fn issue_browser_session(
     Ok(BrowserLogin {
         body,
         session_token: Some(secret),
+        dashboard_token: Some(dashboard_secret),
         challenge_token: None,
     })
 }
@@ -112,6 +118,7 @@ fn issue_login_challenge(
     Ok(BrowserLogin {
         body,
         session_token: None,
+        dashboard_token: None,
         challenge_token: Some(secret),
     })
 }

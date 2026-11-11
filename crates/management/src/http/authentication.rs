@@ -37,16 +37,24 @@ fn login_response(core: &Core, login: BrowserLogin) -> Response {
         StatusCode::OK
     };
     let mut response = (status, Json(login.body)).into_response();
-    if let Some(token) = login.session_token {
+    if let (Some(token), Some(dashboard)) = (login.session_token, login.dashboard_token) {
         let lifetime = policy.session_lifetime.as_secs();
-        let zone = Some(core.0.config.zone.as_str());
+        let config = &core.0.config;
         set_cookie(
             &mut response,
-            "waymark_session",
+            super::SESSION_COOKIE,
             &token,
             "/",
             lifetime,
-            zone,
+            Some(&config.zone),
+        );
+        set_cookie(
+            &mut response,
+            super::DASHBOARD_COOKIE,
+            &dashboard,
+            "/",
+            lifetime,
+            Some(&config.hostname),
         );
         set_cookie(
             &mut response,

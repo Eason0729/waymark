@@ -225,6 +225,7 @@ pub struct BootstrapAccount {
 pub struct BrowserLogin {
     pub body: serde_json::Value,
     pub session_token: Option<Zeroizing<String>>,
+    pub dashboard_token: Option<Zeroizing<String>>,
     pub challenge_token: Option<Zeroizing<String>>,
 }
 

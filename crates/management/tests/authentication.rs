@@ -52,7 +52,7 @@ impl Fixture {
             .sign_in("admin", &password, None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
         Self { s, password, token }
     }
@@ -258,7 +258,7 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
     let codes = f.execute(confirm(), "confirm", f.proof()).await;
     assert_eq!(f.execute(confirm(), "confirm", f.proof()).await, codes);
     let pending = f.s.sign_in("admin", &f.password, None).await.unwrap();
-    assert!(pending.session_token.is_none());
+    assert!(pending.dashboard_token.is_none());
     let wrong =
         f.s.complete_login_challenge(
             pending.body["challenge_id"].as_str().unwrap(),
@@ -358,7 +358,7 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
         f.s.sign_in("user", "A private password!", None)
             .await
             .unwrap();
-    let user_token = login.session_token.unwrap();
+    let user_token = login.dashboard_token.unwrap();
     let user_proof = || proof("A private password!");
     let enable = account_request(AccountCommand::EnrollTotp, "user-enroll", user_proof());
     let enrollment =
@@ -408,7 +408,7 @@ async fn concurrent_changes_preserve_the_last_enabled_administrator() {
         f.s.sign_in("second", "A private password!", None)
             .await
             .unwrap();
-    let token = login.session_token.unwrap();
+    let token = login.dashboard_token.unwrap();
     let first = f.s.current_user(&f.token).await.unwrap();
     let demote = |user_id: &str| AccountCommand::ChangeStatus {
         user_id: user_id.into(),
@@ -546,18 +546,38 @@ async fn http_cookies_csrf_validation_and_inventory_do_not_expose_secrets() {
         request(router.clone(), "POST", "/web/session", payload, None, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    let cookie = headers
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .map(|h| h.to_str().unwrap())
-        .find(|v| v.starts_with("waymark_session="))
-        .unwrap();
+    let set_cookie = |name: &str| {
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|h| h.to_str().unwrap())
+            .find(|v| v.starts_with(&format!("{name}=")))
+            .unwrap()
+    };
+    let cookie = set_cookie("waymark_dashboard");
+    let session = set_cookie("waymark_session");
     for flag in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
-        assert!(cookie.contains(flag));
+        assert!(cookie.contains(flag) && session.contains(flag));
     }
-    assert!(cookie.contains("Domain=example.test"));
+    assert!(session.contains("Domain=example.test"));
+    assert!(cookie.contains("Domain=login.example.test"));
     assert!(body.get("session_token").is_none());
     let cookie = cookie.split(';').next().unwrap();
+    // A proxy sees `waymark_session` on every service request; it must not open the dashboard.
+    let zone_cookie = session.split(';').next().unwrap();
+    assert_eq!(
+        request(
+            router.clone(),
+            "GET",
+            "/web/me",
+            Value::Null,
+            Some(zone_cookie),
+            false
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
     let (_, _, _me) = request(
         router.clone(),
         "GET",
@@ -619,11 +639,10 @@ async fn http_cookies_csrf_validation_and_inventory_do_not_expose_secrets() {
 #[tokio::test]
 async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     use sea_orm::{ConnectionTrait, Database};
-    let dir = tempfile::tempdir_in(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/auth-implementation/scratch"),
-    )
-    .unwrap();
+    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/auth-implementation/scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let dir = tempfile::tempdir_in(scratch).unwrap();
     let path = dir.path().join("state.db");
     let s = service(Some(&path)).await;
     let password = s
@@ -636,7 +655,7 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let f = Fixture { s, password, token };
     let codes = f.enable_totp().await;
@@ -730,7 +749,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
         f.s.sign_in("recipient", "A private password!", None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
     let recipient_proof = || proof("A private password!");
     let enroll = account_request(
@@ -783,7 +802,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
         f.s.sign_in("recipient", "New recipient password!", None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .is_some()
     );
 }
@@ -831,7 +850,7 @@ async fn expired_session_and_retry_windows_do_not_extend_on_use() {
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let f = Fixture { s, password, token };
     let user = f.create("once", false).await;
@@ -865,7 +884,7 @@ async fn expired_session_and_retry_windows_do_not_extend_on_use() {
 async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it() {
     let f = Fixture::new().await;
     let router = waymark_management::http::router(f.s.clone());
-    let cookie = format!("waymark_session={}", f.token.as_str());
+    let cookie = format!("waymark_dashboard={}", f.token.as_str());
     let (status, _, enrollment) = request(
         router.clone(),
         "POST",
@@ -938,7 +957,7 @@ async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it(
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["user"]["name"], "admin");
     assert!(body.get("session_token").is_none());
-    assert_eq!(headers.get_all(header::SET_COOKIE).iter().count(), 2);
+    assert_eq!(headers.get_all(header::SET_COOKIE).iter().count(), 3);
     assert_eq!(
         request(
             router.clone(),
@@ -966,7 +985,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         f.s.sign_in("departing-user", "A private password!", None)
             .await
             .unwrap();
-    let token = login.session_token.unwrap();
+    let token = login.dashboard_token.unwrap();
     let enrollment =
         f.s.execute_account_command(
             &token,
@@ -1002,7 +1021,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
     assert_eq!(denied.code, "administrator_required");
     let router = waymark_management::http::router(f.s.clone());
     let path = format!("/web/users/{user_id}");
-    let cookie = format!("waymark_session={}", f.token.as_str());
+    let cookie = format!("waymark_dashboard={}", f.token.as_str());
     assert_eq!(
         request(
             router.clone(),
@@ -1072,7 +1091,7 @@ async fn concurrent_deletions_keep_an_enabled_administrator() {
         f.s.sign_in("second-administrator", "A private password!", None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
     let a = account_request(
         AccountCommand::DeleteUser {
@@ -1138,7 +1157,7 @@ async fn administrator_can_delete_their_own_account_when_another_remains() {
         f.s.sign_in("remaining-administrator", "A private password!", None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap();
     assert_eq!(f.s.list_users(&token).await.unwrap().len(), 1);
     f.s.shutdown().await.unwrap();

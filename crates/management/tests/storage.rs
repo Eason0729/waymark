@@ -71,7 +71,7 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
     let access_token = core
@@ -288,7 +288,7 @@ async fn relational_upgrade_keeps_routes_and_accounts_and_removes_retired_record
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
     let routes = core.registrations(&admin).await.unwrap();
@@ -366,7 +366,7 @@ async fn upgrade_removes_obsolete_columns_without_deleting_registrations() {
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let admin = core.current_user(&login).await.unwrap().id;
     let domains = core.registrations(&admin).await.unwrap();

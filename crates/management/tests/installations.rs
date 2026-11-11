@@ -61,7 +61,7 @@ impl Fixture {
             .sign_in("admin", &password, None)
             .await
             .unwrap()
-            .session_token
+            .dashboard_token
             .unwrap()
             .to_string();
         let admin = core.current_user(&session).await.unwrap().id;
@@ -105,7 +105,7 @@ fn request(
             "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
         ));
     if let Some(session) = session {
-        builder = builder.header("cookie", format!("waymark_session={session}"));
+        builder = builder.header("cookie", format!("waymark_dashboard={session}"));
     }
     if csrf {
         builder = builder
@@ -215,7 +215,7 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
         .sign_in("ordinary", "An ordinary password", None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     assert_eq!(
         call(

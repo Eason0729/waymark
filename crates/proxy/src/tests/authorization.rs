@@ -835,13 +835,10 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             .unwrap()
             .unwrap()
             .password;
-        let login = core
-            .sign_in("admin", &password, None)
-            .await
-            .unwrap()
-            .session_token
-            .unwrap();
-        let admin = core.current_user(&login).await.unwrap().id;
+        let browser = core.sign_in("admin", &password, None).await.unwrap();
+        let login = browser.session_token.unwrap();
+        let dashboard = browser.dashboard_token.unwrap();
+        let admin = core.current_user(&dashboard).await.unwrap().id;
         let enroll = AccountRequest {
             request_id: "enroll".into(),
             proof: None,
@@ -851,7 +848,9 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
                 admin: true,
             },
         };
-        core.execute_account_command(&login, enroll).await.unwrap();
+        core.execute_account_command(&dashboard, enroll)
+            .await
+            .unwrap();
         let (sender, receiver) = mpsc::channel::<Result<bytes::Bytes, std::convert::Infallible>>(8);
         let receiver = Arc::new(tokio::sync::Mutex::new(Some(receiver)));
         let upstream = Upstream::start(
@@ -970,7 +969,9 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
                 disabled: None,
             },
         };
-        core.execute_account_command(&login, demote).await.unwrap();
+        core.execute_account_command(&dashboard, demote)
+            .await
+            .unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(3), response.body_mut().frame())
             .await
             .unwrap();

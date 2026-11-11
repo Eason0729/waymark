@@ -18,6 +18,7 @@ impl MigratorTrait for Migrator {
             Box::new(RouteActivity),
             Box::new(OAuthConsent),
             Box::new(OAuthAccessTokens),
+            Box::new(DashboardTokens),
         ]
     }
 }
@@ -467,6 +468,32 @@ impl MigrationTrait for OAuthAccessTokens {
                     .to_owned(),
             )
             .await?;
+        Ok(())
+    }
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("no destructive downgrade".into()))
+    }
+}
+
+struct DashboardTokens;
+impl MigrationName for DashboardTokens {
+    fn name(&self) -> &str {
+        "m20261110_000012_dashboard_tokens"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for DashboardTokens {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Older sessions get no dashboard token; their users sign in again for the dashboard.
+        if !manager
+            .has_column("browser_sessions", "dashboard_token_hash")
+            .await?
+        {
+            manager.get_connection().execute_unprepared("ALTER TABLE browser_sessions ADD COLUMN dashboard_token_hash BLOB NOT NULL DEFAULT x''").await?;
+        }
         Ok(())
     }
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {

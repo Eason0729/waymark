@@ -52,7 +52,7 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
         .sign_in("admin", &account.password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream = listener.local_addr().unwrap();

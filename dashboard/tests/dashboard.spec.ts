@@ -25,7 +25,16 @@ test('approval returns through login, names the installation, and survives reloa
 		httpOnly: true,
 		sameSite: 'Lax'
 	});
-	expect(await page.evaluate(() => document.cookie)).not.toContain('waymark_session');
+	const dashboard = (await context.cookies()).find((value) => value.name === 'waymark_dashboard');
+	expect(dashboard).toMatchObject({
+		domain: '.login.waymark.test',
+		secure: true,
+		httpOnly: true,
+		sameSite: 'Lax'
+	});
+	expect(await page.evaluate(() => document.cookie)).not.toMatch(
+		/waymark_session|waymark_dashboard/
+	);
 	await page.reload();
 	await expect(page.getByRole('heading', { name: 'Installation approved' })).toBeVisible();
 	await page.getByRole('link', { name: 'View installations' }).click();

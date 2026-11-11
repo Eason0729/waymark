@@ -32,7 +32,7 @@ async fn both_programs_install_through_core_and_resume_without_a_second_approval
         .sign_in("admin", &account.password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

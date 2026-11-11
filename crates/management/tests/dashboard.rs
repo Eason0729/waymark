@@ -86,7 +86,7 @@ async fn serve_dashboard() {
         .sign_in("admin", &password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let user_password = uuid::Uuid::new_v4().to_string();
     for (name, admin) in [("member", false), ("mfa-admin", true)] {
@@ -108,7 +108,7 @@ async fn serve_dashboard() {
         .sign_in("mfa-admin", &user_password, None)
         .await
         .unwrap()
-        .session_token
+        .dashboard_token
         .unwrap();
     let enrollment = execute(
         &core,

@@ -7,6 +7,7 @@ pub struct Model {
     pub id: String,
     pub user_id: String,
     pub token_hash: Vec<u8>,
+    pub dashboard_token_hash: Vec<u8>,
     pub created_at: i64,
     pub expires_at: i64,
     pub revoked: bool,
