@@ -1,5 +1,5 @@
 //! Account and authentication HTTP handlers: parse the request, call `Core`, shape the response.
-use super::{PageQuery, account_command_body, body, cookie, page, session, set_cookie};
+use super::{PageQuery, account_command_body, body, cookie, dashboard_token, page, set_cookie};
 use crate::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
@@ -138,7 +138,7 @@ pub(super) async fn security(
     State(s): State<Core>,
     headers: HeaderMap,
 ) -> AuthResult<Json<AccountSecurity>> {
-    Ok(Json(s.account_security(&session(&headers)?).await?))
+    Ok(Json(s.account_security(&dashboard_token(&headers)?).await?))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -187,7 +187,7 @@ pub(super) struct EnrollUserBody {
 type JsonBody = Result<Json<Value>, JsonRejection>;
 
 async fn execute(core: &Core, headers: &HeaderMap, request: AccountRequest) -> AuthResult<Value> {
-    core.execute_account_command(&session(headers)?, request)
+    core.execute_account_command(&dashboard_token(headers)?, request)
         .await
 }
 
@@ -426,7 +426,7 @@ pub(super) async fn users(
 ) -> AuthResult<Json<super::Page<User>>> {
     let Query(query) = query.map_err(|_| AuthError::new(400, "invalid_query"))?;
     let users = s
-        .list_users(&session(&headers)?)
+        .list_users(&dashboard_token(&headers)?)
         .await?
         .into_iter()
         .filter(|u| query.disabled.is_none_or(|d| u.disabled == d))
@@ -443,7 +443,7 @@ pub(super) async fn get_user(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<Json<User>> {
-    let users = s.list_users(&session(&headers)?).await?;
+    let users = s.list_users(&dashboard_token(&headers)?).await?;
     Ok(Json(
         users
             .into_iter()

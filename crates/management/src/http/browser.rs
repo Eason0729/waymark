@@ -1,5 +1,5 @@
 //! Central session inventory, revocation and logout adapters.
-use super::{PageQuery, cookie, page, session, set_cookie};
+use super::{PageQuery, cookie, dashboard_token, page, set_cookie};
 use crate::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
@@ -14,7 +14,7 @@ use axum::{
     responses((status = 200, body = User), (status = "default", body = super::ErrorResponse)),
 )]
 pub(super) async fn me(State(s): State<Core>, headers: HeaderMap) -> AuthResult<Json<User>> {
-    Ok(Json(s.current_user(&session(&headers)?).await?))
+    Ok(Json(s.current_user(&dashboard_token(&headers)?).await?))
 }
 #[utoipa::path(
     delete,
@@ -62,7 +62,7 @@ pub(super) async fn sessions(
 ) -> AuthResult<Json<super::Page<Session>>> {
     let Query(query) = query.map_err(|_| AuthError::new(400, "invalid_query"))?;
     let sessions = s
-        .list_browser_sessions(&session(&headers)?, query.user_id.as_deref())
+        .list_browser_sessions(&dashboard_token(&headers)?, query.user_id.as_deref())
         .await?
         .into_iter()
         .filter(|s| query.revoked.is_none_or(|r| s.revoked == r))

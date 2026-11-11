@@ -63,7 +63,7 @@ pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> AuthResult<Option<Strin
 pub(crate) const SESSION_COOKIE: &str = "waymark_session";
 pub(crate) const DASHBOARD_COOKIE: &str = "waymark_dashboard";
 /// The dashboard credential. Handlers never accept `waymark_session`, which every proxy sees.
-pub(crate) fn session(headers: &HeaderMap) -> AuthResult<String> {
+pub(crate) fn dashboard_token(headers: &HeaderMap) -> AuthResult<String> {
     cookie(headers, DASHBOARD_COOKIE)?.ok_or_else(|| AuthError::new(401, "session_invalid"))
 }
 pub(crate) fn set_cookie(
@@ -158,7 +158,7 @@ pub(super) async fn limited(
         Err(e) => return e.response().into_response(),
     };
     let authenticated = if dashboard_session {
-        match session(request.headers()) {
+        match dashboard_token(request.headers()) {
             Ok(token) => service.current_user(&token).await.is_ok(),
             Err(_) => false,
         }

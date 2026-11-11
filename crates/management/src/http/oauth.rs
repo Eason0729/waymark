@@ -2,7 +2,7 @@
 mod token;
 pub(super) use token::router;
 
-use super::{PageQuery, body, cookie, page, session, set_cookie};
+use super::{PageQuery, body, cookie, dashboard_token, page, set_cookie};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult},
@@ -78,7 +78,7 @@ pub(super) async fn detail(
     headers: HeaderMap,
 ) -> AuthResult<Json<OAuthConsentDetails>> {
     Ok(Json(
-        core.oauth_consent(&session(&headers)?, &binding(&headers, &id)?, &id)
+        core.oauth_consent(&dashboard_token(&headers)?, &binding(&headers, &id)?, &id)
             .await?,
     ))
 }
@@ -99,7 +99,7 @@ pub(super) async fn decision(
     let input = body(input)?;
     Ok(Json(
         core.decide_oauth_consent(
-            &session(&headers)?,
+            &dashboard_token(&headers)?,
             &binding(&headers, &id)?,
             &id,
             input.approve,
@@ -120,7 +120,7 @@ pub(super) async fn list(
         return Err(AuthError::new(400, "invalid_query"));
     }
     let items = core
-        .oauth_approvals(&session(&headers)?)
+        .oauth_approvals(&dashboard_token(&headers)?)
         .await?
         .into_iter()
         .filter(|a| query.revoked.is_none_or(|r| r == a.revoked))
@@ -135,6 +135,7 @@ pub(super) async fn revoke(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<StatusCode> {
-    core.revoke_oauth_approval(&session(&headers)?, &id).await?;
+    core.revoke_oauth_approval(&dashboard_token(&headers)?, &id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

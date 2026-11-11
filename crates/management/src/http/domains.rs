@@ -1,5 +1,5 @@
 //! Dashboard access to registrations; activity and deletion remain Core operations.
-use super::{PageQuery, page, session};
+use super::{PageQuery, dashboard_token, page};
 use crate::{
     Core, DomainRegistration,
     authentication::{AuthError, AuthResult},
@@ -38,7 +38,7 @@ pub(super) async fn list(
     headers: HeaderMap,
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> AuthResult<Json<super::Page<DomainRegistration>>> {
-    let user = core.current_user(&session(&headers)?).await?;
+    let user = core.current_user(&dashboard_token(&headers)?).await?;
     let Query(query) = query.map_err(|_| AuthError::new(400, "invalid_query"))?;
     if query.disabled.is_some() || query.user_id.is_some() || query.revoked.is_some() {
         return Err(AuthError::new(400, "invalid_query"));
@@ -53,7 +53,7 @@ pub(super) async fn detail(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<Json<DomainRegistration>> {
-    let user = core.current_user(&session(&headers)?).await?;
+    let user = core.current_user(&dashboard_token(&headers)?).await?;
     Ok(Json(core.registration(&user.id, &id).await.map_err(error)?))
 }
 
@@ -64,7 +64,7 @@ pub(super) async fn delete(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<StatusCode> {
-    let user = core.current_user(&session(&headers)?).await?;
+    let user = core.current_user(&dashboard_token(&headers)?).await?;
     match core.delete_registration(&user.id, &id).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.code == ErrorCode::NotFound => Ok(StatusCode::NO_CONTENT),

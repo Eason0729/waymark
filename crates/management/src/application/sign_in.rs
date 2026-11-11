@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 /// The enabled account that owns a valid `waymark_dashboard` token. The zone-wide
 /// `waymark_session` token reaches every proxy, so it never authenticates the dashboard.
-pub(crate) fn authenticate_session<'a>(
+pub(crate) fn authenticate_dashboard<'a>(
     snapshot: &'a AuthenticationSnapshot,
     dashboard_token: &str,
     at: i64,
@@ -216,20 +216,20 @@ impl Core {
         outcome
     }
 
-    pub async fn current_user(&self, session_token: &str) -> AuthResult<User> {
-        self.read_as_session_user(session_token, |_, account| Ok(User::from(account)))
+    pub async fn current_user(&self, dashboard_token: &str) -> AuthResult<User> {
+        self.read_as_dashboard_user(dashboard_token, |_, account| Ok(User::from(account)))
             .await
     }
 
-    pub async fn account_security(&self, session_token: &str) -> AuthResult<AccountSecurity> {
-        self.read_as_session_user(session_token, |snapshot, account| {
+    pub async fn account_security(&self, dashboard_token: &str) -> AuthResult<AccountSecurity> {
+        self.read_as_dashboard_user(dashboard_token, |snapshot, account| {
             Ok(account_security(snapshot, account))
         })
         .await
     }
 
-    pub async fn list_users(&self, session_token: &str) -> AuthResult<Vec<User>> {
-        self.read_as_session_user(session_token, |snapshot, account| {
+    pub async fn list_users(&self, dashboard_token: &str) -> AuthResult<Vec<User>> {
+        self.read_as_dashboard_user(dashboard_token, |snapshot, account| {
             require_administrator(account)?;
             Ok(snapshot.accounts.values().map(User::from).collect())
         })
@@ -239,10 +239,10 @@ impl Core {
     /// Users list their own sessions; administrators may list any user's sessions.
     pub async fn list_browser_sessions(
         &self,
-        session_token: &str,
+        dashboard_token: &str,
         user_id: Option<&str>,
     ) -> AuthResult<Vec<Session>> {
-        self.read_as_session_user(session_token, |snapshot, account| {
+        self.read_as_dashboard_user(dashboard_token, |snapshot, account| {
             let target = user_id.unwrap_or(&account.user_id);
             if target != account.user_id {
                 require_administrator(account)?;
@@ -264,9 +264,9 @@ impl Core {
     }
 
     /// Revoke a browser session or OAuth access token and publish the authentication change.
-    pub async fn logout(&self, session_token: &str) -> AuthResult<()> {
+    pub async fn logout(&self, token: &str) -> AuthResult<()> {
         self.authentication()?;
-        let hash = digest(session_token);
+        let hash = digest(token);
         let (version, mut hub) = self
             .transact_authentication(|snapshot, _| {
                 let mut revoked = snapshot.revoke_browser_session_by_token(&hash);
@@ -285,15 +285,15 @@ impl Core {
         Ok(())
     }
 
-    async fn read_as_session_user<R>(
+    async fn read_as_dashboard_user<R>(
         &self,
-        session_token: &str,
+        dashboard_token: &str,
         read: impl FnOnce(&AuthenticationSnapshot, &Account) -> AuthResult<R>,
     ) -> AuthResult<R> {
         self.authentication()?;
         let (result, _) = self
             .transact_authentication(|snapshot, at| {
-                let account = authenticate_session(snapshot, session_token, at)?;
+                let account = authenticate_dashboard(snapshot, dashboard_token, at)?;
                 read(snapshot, account)
             })
             .await?;

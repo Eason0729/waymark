@@ -4,7 +4,7 @@ mod token;
 use super::{
     authentication::{digest, timestamp, token},
     new_id,
-    sign_in::authenticate_session,
+    sign_in::authenticate_dashboard,
 };
 use crate::{
     Core,
@@ -83,13 +83,13 @@ impl Core {
 
     pub async fn oauth_consent(
         &self,
-        session: &str,
+        dashboard_token: &str,
         binding: &str,
         id: &str,
     ) -> AuthResult<OAuthConsentDetails> {
         let (details, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = authenticate_session(snapshot, session, at)?.clone();
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
                 let mut consent = known_consent(snapshot, &actor.user_id, binding, id, at)?;
                 consent.user_id = Some(actor.user_id);
                 let redirect_url = consent
@@ -118,14 +118,14 @@ impl Core {
 
     pub async fn decide_oauth_consent(
         &self,
-        session: &str,
+        dashboard_token: &str,
         binding: &str,
         id: &str,
         approve: bool,
     ) -> AuthResult<OAuthDecision> {
         let (decision, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = authenticate_session(snapshot, session, at)?.clone();
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
                 let mut consent = known_consent(snapshot, &actor.user_id, binding, id, at)?;
                 if consent.approved.is_some_and(|previous| previous != approve) {
                     return Err(AuthError::new(409, "oauth_consent_decided"));
@@ -238,10 +238,10 @@ impl Core {
         serde_json::from_slice(&bytes).map_err(|_| AuthError::unavailable())
     }
 
-    pub async fn oauth_approvals(&self, session: &str) -> AuthResult<Vec<OAuthApproval>> {
+    pub async fn oauth_approvals(&self, dashboard_token: &str) -> AuthResult<Vec<OAuthApproval>> {
         let (approvals, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = authenticate_session(snapshot, session, at)?;
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?;
                 snapshot
                     .oauth_approvals
                     .values()
@@ -266,10 +266,10 @@ impl Core {
         Ok(approvals)
     }
 
-    pub async fn revoke_oauth_approval(&self, session: &str, id: &str) -> AuthResult<()> {
+    pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> AuthResult<()> {
         let (version, mut hub) = self
             .transact_authentication(|snapshot, at| {
-                let actor = authenticate_session(snapshot, session, at)?.clone();
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
                 let approval = snapshot
                     .oauth_approvals
                     .get_mut(id)

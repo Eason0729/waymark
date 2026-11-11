@@ -5,7 +5,7 @@ use super::super::{
         validate_request_id,
     },
     new_id,
-    sign_in::authenticate_session,
+    sign_in::authenticate_dashboard,
 };
 use crate::{
     Core,
@@ -18,10 +18,10 @@ use zeroize::Zeroizing;
 
 fn administrator<'a>(
     snapshot: &'a AuthenticationSnapshot,
-    session: &str,
+    dashboard_token: &str,
     at: i64,
 ) -> AuthResult<&'a Account> {
-    let actor = authenticate_session(snapshot, session, at)?;
+    let actor = authenticate_dashboard(snapshot, dashboard_token, at)?;
     if !actor.admin {
         return Err(AuthError::new(403, "administrator_required"));
     }
@@ -122,7 +122,7 @@ impl Core {
     /// `request_id`; a different decision for a decided installation fails.
     pub async fn decide_installation(
         &self,
-        session: &str,
+        dashboard_token: &str,
         installation_id: &str,
         approve: bool,
         name: Option<&str>,
@@ -136,7 +136,7 @@ impl Core {
         let fingerprint = authentication.key.keyed_digest(&encoded);
         let (result, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = administrator(snapshot, session, at)?.clone();
+                let actor = administrator(snapshot, dashboard_token, at)?.clone();
                 let stored = replay(
                     snapshot,
                     authentication,
@@ -217,11 +217,14 @@ impl Core {
         Ok(confirmation)
     }
 
-    pub async fn list_installations(&self, session: &str) -> AuthResult<Vec<InstallationDetails>> {
+    pub async fn list_installations(
+        &self,
+        dashboard_token: &str,
+    ) -> AuthResult<Vec<InstallationDetails>> {
         self.authentication()?;
         let (installations, _) = self
             .transact_authentication(|snapshot, at| {
-                administrator(snapshot, session, at)?;
+                administrator(snapshot, dashboard_token, at)?;
                 let requests = snapshot
                     .installation_requests
                     .values()
@@ -241,13 +244,13 @@ impl Core {
 
     pub async fn installation(
         &self,
-        session: &str,
+        dashboard_token: &str,
         installation_id: &str,
     ) -> AuthResult<InstallationDetails> {
         self.authentication()?;
         let (installation, _) = self
             .transact_authentication(|snapshot, at| {
-                administrator(snapshot, session, at)?;
+                administrator(snapshot, dashboard_token, at)?;
                 if let Some(request) = snapshot.installation_requests.get(installation_id) {
                     return Ok(details(request, snapshot.clients.get(&request.id)));
                 }

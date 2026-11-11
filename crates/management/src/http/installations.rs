@@ -1,4 +1,4 @@
-use super::{PageQuery, body, limited, page, session, valid_host};
+use super::{PageQuery, body, dashboard_token, limited, page, valid_host};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult, InstallationDetails},
@@ -106,7 +106,7 @@ pub(super) async fn decision(
 ) -> AuthResult<StatusCode> {
     let input = body(input)?;
     core.decide_installation(
-        &session(&headers)?,
+        &dashboard_token(&headers)?,
         &id,
         input.approve,
         input.name.as_deref(),
@@ -130,7 +130,10 @@ pub(super) async fn list(
     if query.disabled.is_some() || query.user_id.is_some() || query.revoked.is_some() {
         return Err(AuthError::new(400, "invalid_query"));
     }
-    page(core.list_installations(&session(&headers)?).await?, &query)
+    page(
+        core.list_installations(&dashboard_token(&headers)?).await?,
+        &query,
+    )
 }
 #[utoipa::path(
     get,
@@ -143,7 +146,9 @@ pub(super) async fn detail(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<Json<InstallationDetails>> {
-    Ok(Json(core.installation(&session(&headers)?, &id).await?))
+    Ok(Json(
+        core.installation(&dashboard_token(&headers)?, &id).await?,
+    ))
 }
 
 async fn refresh(

@@ -8,7 +8,7 @@ use super::{
         verify_second_factor,
     },
     error,
-    sign_in::authenticate_session,
+    sign_in::authenticate_dashboard,
 };
 use crate::{
     Core,
@@ -69,19 +69,19 @@ enum Admission {
 }
 
 impl Core {
-    /// Execute a dashboard account command for the user of `session_token`:
+    /// Execute a dashboard account command for the user of `dashboard_token`:
     /// 1. replay an identical completed request, or check the actor's authority;
     /// 2. verify the password proof and hash any new password, outside the transaction;
     /// 3. commit the command and remember its result for retries.
     pub async fn execute_account_command(
         &self,
-        session_token: &str,
+        dashboard_token: &str,
         request: AccountRequest,
     ) -> AuthResult<Value> {
         let authentication = self.authentication()?;
         validate_request_id(&request.request_id)?;
         let fingerprint = request_fingerprint(authentication, &request)?;
-        let actor = match self.admit(session_token, &request, &fingerprint).await? {
+        let actor = match self.admit(dashboard_token, &request, &fingerprint).await? {
             Admission::Replayed(result) => return Ok(result),
             Admission::Admitted(actor) => actor,
         };
@@ -96,7 +96,7 @@ impl Core {
             .transact_authentication(|snapshot, at| {
                 let commit = Commit {
                     authentication,
-                    session_token,
+                    dashboard_token,
                     request: &request,
                     fingerprint: &fingerprint,
                     admitted: &actor,
@@ -114,14 +114,14 @@ impl Core {
 
     async fn admit(
         &self,
-        session_token: &str,
+        dashboard_token: &str,
         request: &AccountRequest,
         fingerprint: &[u8],
     ) -> AuthResult<Admission> {
         let authentication = self.authentication()?;
         let (admission, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = authenticate_session(snapshot, session_token, at)?.clone();
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
                 require_authority(&actor, &request.command)?;
                 let stored = replay(
                     snapshot,
@@ -213,7 +213,7 @@ async fn hash_new_password(authentication: &Authentication, password: &str) -> A
 /// The second transaction of `execute_account_command`.
 struct Commit<'a> {
     authentication: &'a Authentication,
-    session_token: &'a str,
+    dashboard_token: &'a str,
     request: &'a AccountRequest,
     fingerprint: &'a [u8],
     /// The actor as admitted by the first transaction, whose proof was verified.
@@ -226,7 +226,7 @@ impl Commit<'_> {
     /// Returns the result and, when clients must be told, the new authentication version.
     fn run(self, snapshot: &mut AuthenticationSnapshot) -> AuthResult<(Value, Option<u64>)> {
         let command = &self.request.command;
-        let actor = authenticate_session(snapshot, self.session_token, self.at)?.clone();
+        let actor = authenticate_dashboard(snapshot, self.dashboard_token, self.at)?.clone();
         require_authority(&actor, command)?;
         if let Some(stored) = self.replay(snapshot, &actor)? {
             return Ok((stored, None));
