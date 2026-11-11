@@ -728,6 +728,7 @@ name = "cloudflare-api"
 version = "0.1.0"
 dependencies = [
  "cloudflare-rest",
+ "progenitor-client",
  "reqwest",
  "rustls",
  "serde_json",

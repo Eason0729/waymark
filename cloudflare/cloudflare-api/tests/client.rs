@@ -142,14 +142,11 @@ async fn lists_all_dns_pages_and_filters_exact_hostname() {
 async fn provider_error_is_reported_without_retrying() {
     let (client, requests) = server(vec![(403, json!({"success":false,"errors":[{"code":10000,"message":"authentication error"}],"messages":[]}))]).await;
     let error = client.create_tunnel(ACCOUNT, "test").await.unwrap_err();
-    match error {
-        Error::Request { source, .. } => {
-            let details = format!("{source:?}");
-            assert!(details.contains("403 Forbidden"), "{details}");
-            assert!(details.contains("authentication error"), "{details}");
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    assert_eq!(
+        error.to_string(),
+        "Cloudflare rejected create tunnel (HTTP 403): 10000 authentication error"
+    );
+    assert!(matches!(error, Error::Rejected { status: 403, .. }));
     assert_eq!(requests.await.unwrap().len(), 1);
 }
 

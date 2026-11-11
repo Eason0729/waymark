@@ -25,12 +25,40 @@ pub enum Error {
     /// Cloudflare returned a success response that lacks required information.
     #[error("invalid Cloudflare response for {0}")]
     InvalidResponse(&'static str),
+    /// Cloudflare answered with an error status, for example an invalid or underprivileged token.
+    #[error(
+        "Cloudflare rejected {operation} (HTTP {status}): {}",
+        ProviderErrors(errors)
+    )]
+    Rejected {
+        operation: &'static str,
+        status: u16,
+        errors: Vec<ProviderError>,
+    },
     /// Cloudflare returned a response with success set to false.
-    #[error("Cloudflare reported failure for {operation}: {errors:?}")]
+    #[error(
+        "Cloudflare reported failure for {operation}: {}",
+        ProviderErrors(errors)
+    )]
     Unsuccessful {
         operation: &'static str,
         errors: Vec<ProviderError>,
     },
+}
+
+/// Cloudflare's errors as `code message` pairs, the form its documentation lists.
+struct ProviderErrors<'a>(&'a [ProviderError]);
+impl std::fmt::Display for ProviderErrors<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.is_empty() {
+            return f.write_str("no error details");
+        }
+        for (index, error) in self.0.iter().enumerate() {
+            let separator = if index == 0 { "" } else { "; " };
+            write!(f, "{separator}{} {}", error.code, error.message)?;
+        }
+        Ok(())
+    }
 }
 
 /// Error code and message returned by Cloudflare.
@@ -58,13 +86,49 @@ macro_rules! provider_messages {
 }
 provider_messages!(t::DnsRecordsMessages, t::TunnelMessages, t::TunnelMessages2);
 
-fn request<E: std::error::Error + Send + Sync + 'static>(
+/// Error bodies of rejected requests.
+trait FailureBody {
+    fn errors(&self) -> Vec<ProviderError>;
+}
+macro_rules! failure_bodies {
+    ($($ty:ty),+ $(,)?) => {$ (
+        impl FailureBody for $ty {
+            fn errors(&self) -> Vec<ProviderError> {
+                self.errors.iter().map(|item| ProviderError {
+                    code: item.code,
+                    message: item.message.clone(),
+                }).collect()
+            }
+        }
+    )+};
+}
+failure_bodies!(
+    t::DnsRecordsApiResponseCommonFailure,
+    t::TunnelApiResponseCommonFailure,
+    t::TunnelApiResponseCommonFailure2,
+);
+/// Cloudflare documents no error list for a rejected DNS record deletion.
+impl FailureBody for t::DeleteDnsRecordResponse {
+    fn errors(&self) -> Vec<ProviderError> {
+        Vec::new()
+    }
+}
+
+/// Keep only Cloudflare's status and error list from a rejection; response headers are noise.
+fn request<T: FailureBody + std::fmt::Debug + Send + Sync + 'static>(
     operation: &'static str,
-    error: E,
+    error: progenitor_client::Error<T>,
 ) -> Error {
-    Error::Request {
-        operation,
-        source: Box::new(error),
+    match error {
+        progenitor_client::Error::ErrorResponse(response) => Error::Rejected {
+            operation,
+            status: response.status().as_u16(),
+            errors: response.into_inner().errors(),
+        },
+        error => Error::Request {
+            operation,
+            source: Box::new(error),
+        },
     }
 }
 fn success(
