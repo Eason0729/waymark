@@ -31,40 +31,34 @@ pub(super) async fn start(
         socket_path: socket.to_owned(),
         ..Default::default()
     })?;
-    let diagnostics = docker.diagnostics();
     let discovery = docker.run(source, cancellation.clone());
     let proxy = client.run_with_tunnel(cancellation.clone());
-    supervise(discovery, proxy, diagnostics, cancellation).await
+    supervise(discovery, proxy, cancellation).await
 }
 
 async fn supervise(
     discovery: impl std::future::Future<Output = Result<(), waymark_docker::Error>>,
     proxy: impl std::future::Future<Output = Result<(), waymark_protocol::OperationError>>,
-    mut diagnostics: tokio::sync::watch::Receiver<Vec<waymark_docker::Diagnostic>>,
     cancellation: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     tokio::pin!(discovery, proxy);
     // Both futures finish before returning, including failures during startup.
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut discovery => {
-                cancellation.cancel();
-                let proxy = proxy.await;
-                result?; proxy?; return Ok(());
-            }
-            result = &mut proxy => {
-                cancellation.cancel();
-                let discovery = discovery.await;
-                result?; discovery?; return Ok(());
-            }
-            changed = diagnostics.changed() => {
-                if changed.is_ok() {
-                    for diagnostic in diagnostics.borrow_and_update().iter() { eprintln!("Docker: {}", diagnostic.message); }
-                }
-            }
+    tokio::select! {
+        biased;
+        result = &mut discovery => {
+            cancellation.cancel();
+            let proxy = proxy.await;
+            result?;
+            proxy?;
+        }
+        result = &mut proxy => {
+            cancellation.cancel();
+            let discovery = discovery.await;
+            result?;
+            discovery?;
         }
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines, clippy::excessive_nesting)]
@@ -89,12 +83,7 @@ mod tests {
             Ok(())
         };
         let proxy = async { Err(OperationError::new(ErrorCode::Unavailable, "tunnel_failed")) };
-        let (_diagnostics, receiver) = tokio::sync::watch::channel(Vec::new());
-        assert!(
-            supervise(discovery, proxy, receiver, stop.clone())
-                .await
-                .is_err()
-        );
+        assert!(supervise(discovery, proxy, stop.clone()).await.is_err());
         assert!(stop.is_cancelled());
         assert!(cleanup.load(Ordering::SeqCst));
     }
@@ -110,12 +99,7 @@ mod tests {
             Ok(())
         };
         let discovery = async { Err(waymark_docker::Error::Response("observation_failed")) };
-        let (_diagnostics, receiver) = tokio::sync::watch::channel(Vec::new());
-        assert!(
-            supervise(discovery, proxy, receiver, stop.clone())
-                .await
-                .is_err()
-        );
+        assert!(supervise(discovery, proxy, stop.clone()).await.is_err());
         assert!(stop.is_cancelled());
         assert!(cleanup.load(Ordering::SeqCst));
     }

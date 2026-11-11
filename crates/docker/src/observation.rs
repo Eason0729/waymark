@@ -104,7 +104,7 @@ impl DockerSource {
             match result {
                 Err(error @ Error::Source(_)) => return Err(error),
                 Err(error) => {
-                    self.diagnostics.send_replace(vec![Diagnostic {
+                    self.report(vec![Diagnostic {
                         container_id: None,
                         message: error.to_string(),
                     }]);
@@ -192,7 +192,7 @@ impl DockerSource {
             let diagnostics = instances.refresh(containers)?;
             source.replace_instances(instances.applications())?;
             published = true;
-            self.diagnostics.send_replace(diagnostics);
+            self.report(diagnostics);
             let event = tokio::select! {
                 biased;
                 result = &mut reader => return reader_result(result),

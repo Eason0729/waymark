@@ -232,8 +232,9 @@ impl InterconnectClient {
         cancellation: CancellationToken,
     ) -> Result<(), OperationError> {
         self.run_with_connector(cancellation, |config, cancel| {
-            let mut connector = cloudflared::Connector::start(config, cancel)?;
-            Ok(Box::pin(async move { connector.wait().await }))
+            let connector = cloudflared::Connector::start(config, cancel)?;
+            let stop = cancel.clone();
+            Ok(Box::pin(async move { connector.run(&stop).await }))
         })
         .await
     }

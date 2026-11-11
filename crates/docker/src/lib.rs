@@ -42,7 +42,8 @@ pub struct Diagnostic {
 pub enum Error {
     #[error("invalid Docker configuration: {0}")]
     Configuration(&'static str),
-    #[error("Docker request failed: {0}")]
+    /// The cause chain names the socket problem, such as a missing file or refused permission.
+    #[error("Docker request failed: {}", cause_chain(.0))]
     Request(#[from] reqwest::Error),
     #[error("invalid Docker response: {0}")]
     Response(&'static str),
@@ -50,6 +51,17 @@ pub enum Error {
     Event(#[from] serde_json::Error),
     #[error("application source rejected Docker inventory: {0}")]
     Source(#[from] waymark_protocol::OperationError),
+}
+
+fn cause_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// Supervised Docker discovery. Construction does not start background work.
@@ -88,8 +100,31 @@ impl DockerSource {
         })
     }
 
-    /// Latest complete set of diagnostics; slow readers do not block discovery.
+    /// Latest complete set of diagnostics, replaced on every refresh or failure.
     pub fn diagnostics(&self) -> watch::Receiver<Vec<Diagnostic>> {
         self.diagnostics.subscribe()
+    }
+
+    /// Publish the current set, logging only the diagnostics that are new, so a persistent
+    /// failure appears once in the log.
+    fn report(&self, next: Vec<Diagnostic>) {
+        let previous = self.diagnostics.send_replace(next.clone());
+        for diagnostic in next.iter().filter(|d| !previous.contains(d)) {
+            match &diagnostic.container_id {
+                Some(container) => tracing::warn!(
+                    container = %container,
+                    message = %diagnostic.message,
+                    "Docker container skipped"
+                ),
+                None => tracing::warn!(
+                    socket = %self.config.socket_path.display(),
+                    message = %diagnostic.message,
+                    "Docker observation failed"
+                ),
+            }
+        }
+        if !previous.is_empty() && next.is_empty() {
+            tracing::info!("Docker observation healthy");
+        }
     }
 }

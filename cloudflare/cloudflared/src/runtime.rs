@@ -221,6 +221,37 @@ impl Connector {
         self.cancel.cancel();
         self.wait().await
     }
+
+    /// Log connection changes until the connector completes, or shut it down when `stop` fires.
+    pub async fn run(mut self, stop: &CancellationToken) -> Result<(), ConnectorError> {
+        let mut events = self.subscribe();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => return self.shutdown().await,
+                result = self.wait() => {
+                    if let Err(error) = &result {
+                        tracing::error!(%error, "Cloudflare tunnel connector failed");
+                    }
+                    return result;
+                }
+                changed = events.changed() => {
+                    if changed.is_err() {
+                        continue;
+                    }
+                    match *events.borrow_and_update() {
+                        ConnectorEvent::Connected { connections } => {
+                            tracing::info!(connections, "Cloudflare tunnel connected");
+                        }
+                        ConnectorEvent::Disconnected => {
+                            tracing::warn!("Cloudflare tunnel disconnected; reconnecting");
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Drop for Connector {

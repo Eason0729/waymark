@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+tracing.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true

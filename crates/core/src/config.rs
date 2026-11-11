@@ -51,7 +51,7 @@ pub(crate) fn command() -> Command {
         .arg(number("docker-timeout", "WAYMARK_DOCKER_TIMEOUT_SECONDS", 30))
         .arg(number("docker-retry", "WAYMARK_DOCKER_RETRY_SECONDS", 1))
         .arg(number("provider-retry", "WAYMARK_PROVIDER_RETRY_SECONDS", 5))
-        .arg(setting("log", "WAYMARK_LOG", "Tracing filter").default_value("warn,waymark_core=info"))
+        .arg(setting("log", "WAYMARK_LOG", "Tracing filter").default_value("warn,waymark_core=info,waymark_management=info,waymark_proxy=info,waymark_interconnect=info,waymark_docker=info,cloudflared=info"))
         .arg(setting("issuer", "WAYMARK_AUTH_ISSUER", "Authenticator issuer").default_value("Waymark"));
     start = rate_limit_arguments(authentication_arguments(start));
     Command::new("core")

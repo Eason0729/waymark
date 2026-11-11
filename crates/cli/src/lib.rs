@@ -12,8 +12,22 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use waymark_interconnect::installation::Installation;
 
+/// Default `WAYMARK_LOG` filter: connection, route and tunnel events of the Waymark crates.
+const DEFAULT_LOG: &str =
+    "warn,waymark_proxy=info,waymark_interconnect=info,waymark_docker=info,cloudflared=info";
+
 pub async fn run(program: &'static str) -> ExitCode {
     let arguments = command(program).get_matches();
+    let filter = std::env::var("WAYMARK_LOG").unwrap_or_else(|_| DEFAULT_LOG.into());
+    let Ok(filter) = tracing_subscriber::EnvFilter::try_new(filter) else {
+        eprintln!("WAYMARK_LOG is invalid");
+        return ExitCode::FAILURE;
+    };
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
     let (operation, args) = arguments.subcommand().expect("required");
     let path = match state_path(
         program,

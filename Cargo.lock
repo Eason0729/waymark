@@ -765,6 +765,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -4405,6 +4406,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-util",
+ "tracing-subscriber",
  "uuid",
  "waymark-docker",
  "waymark-http",
@@ -4469,6 +4471,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tower",
+ "tracing",
  "uuid",
  "waymark-interconnect",
  "waymark-management",

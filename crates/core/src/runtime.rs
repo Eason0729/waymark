@@ -1,7 +1,7 @@
 //! Own persistent state, one Unix listener, Docker observation and the assigned connector.
 use crate::{config::Config, dashboard};
 use axum::{Router, middleware};
-use cloudflared::{ConnectorConfig, ConnectorEvent};
+use cloudflared::ConnectorConfig;
 use futures_util::future::BoxFuture;
 use std::{
     fs::{File, OpenOptions},
@@ -182,7 +182,6 @@ where
     let router = tunnel_router(config.core.hostname.clone(), management, proxy.router());
     let docker =
         waymark_docker::DockerSource::new(config.docker.clone()).map_err(io::Error::other)?;
-    let diagnostics = docker.diagnostics();
     let mut tasks = tokio::task::JoinSet::new();
     let server_stop = stop.clone();
     tasks.spawn(async move {
@@ -209,7 +208,7 @@ where
         url = %format!("https://{}", config.core.hostname),
         "Core is starting through Cloudflare Tunnel"
     );
-    let outcome = supervise(core, &stop, diagnostics, &mut tasks).await;
+    let outcome = supervise(core, &stop, &mut tasks).await;
     stop.cancel();
     // Close authenticated Interconnect transports before waiting for HTTP requests to finish.
     let shutdown = core.shutdown().await.map_err(io::Error::other);
@@ -276,31 +275,17 @@ fn request_host(request: &axum::extract::Request) -> Option<String> {
 
 type ComponentTasks = tokio::task::JoinSet<io::Result<()>>;
 
-/// Wait for `stop`, Core failure, or the first component to exit, logging Docker diagnostics.
+/// Wait for `stop`, Core failure, or the first component to exit.
 async fn supervise(
     core: &Core,
     stop: &CancellationToken,
-    mut diagnostics: tokio::sync::watch::Receiver<Vec<waymark_docker::Diagnostic>>,
     tasks: &mut ComponentTasks,
 ) -> io::Result<()> {
-    let mut diagnostics_open = true;
-    loop {
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Ok(()),
-            error = core.wait_stopped() => return error.map_err(io::Error::other),
-            changed = diagnostics.changed(), if diagnostics_open => match changed {
-                Ok(()) => log_diagnostics(&diagnostics.borrow_and_update()),
-                Err(_) => diagnostics_open = false,
-            },
-            result = tasks.join_next() => return component_exit(result),
-        }
-    }
-}
-
-fn log_diagnostics(diagnostics: &[waymark_docker::Diagnostic]) {
-    for diagnostic in diagnostics {
-        tracing::warn!(message = %diagnostic.message, "Docker observation");
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Ok(()),
+        error = core.wait_stopped() => error.map_err(io::Error::other),
+        result = tasks.join_next() => component_exit(result),
     }
 }
 
@@ -371,22 +356,12 @@ pub(crate) fn connector(
     stop: CancellationToken,
 ) -> BoxFuture<'static, io::Result<()>> {
     Box::pin(async move {
-        let mut connector =
-            cloudflared::Connector::start(config, &stop).map_err(io::Error::other)?;
-        let mut events = connector.subscribe();
-        loop {
-            tokio::select! {
-                biased;
-                _=stop.cancelled()=>return connector.shutdown().await.map_err(io::Error::other),
-                result=connector.wait()=>return result.map_err(io::Error::other).and_then(|()|Err(io::Error::other("Cloudflare connector stopped"))),
-                changed=events.changed()=>if changed.is_ok() {
-                    match *events.borrow_and_update() {
-                        ConnectorEvent::Connected{connections}=>tracing::info!(connections,"Cloudflare tunnel connected"),
-                        ConnectorEvent::Disconnected=>tracing::warn!("Cloudflare tunnel disconnected; connector is reconnecting"),
-                        _=>(),
-                    }
-                }
-            }
+        let connector = cloudflared::Connector::start(config, &stop).map_err(io::Error::other)?;
+        connector.run(&stop).await.map_err(io::Error::other)?;
+        if stop.is_cancelled() {
+            Ok(())
+        } else {
+            Err(io::Error::other("Cloudflare connector stopped"))
         }
     })
 }
