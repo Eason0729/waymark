@@ -55,17 +55,9 @@ impl BackendConnector for DockerBackend {
             let mut failure =
                 io::Error::new(io::ErrorKind::AddrNotAvailable, "no Docker backend address");
             for address in &self.addresses {
-                match tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(address))
-                    .await
-                {
-                    Ok(Ok(stream)) => return Ok(Box::new(stream) as Box<dyn BackendIo>),
-                    Ok(Err(error)) => failure = error,
-                    Err(_) => {
-                        failure = io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "Docker backend connection timed out",
-                        )
-                    }
+                match connect(address).await {
+                    Ok(stream) => return Ok(Box::new(stream) as Box<dyn BackendIo>),
+                    Err(error) => failure = error,
                 }
             }
             // Address fallback only opens a connection; application requests are
@@ -75,6 +67,19 @@ impl BackendConnector for DockerBackend {
     }
 }
 
+/// Connect to one backend address, giving up after two seconds.
+async fn connect(address: &SocketAddr) -> io::Result<TcpStream> {
+    tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(address))
+        .await
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Docker backend connection timed out",
+            ))
+        })
+}
+
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

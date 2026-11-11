@@ -1,12 +1,13 @@
 //! Installation HTTP exchanges and crash recovery shared by Edge and Devkit.
-//! The state file contains credentials. Its separate lock stays held across atomic replacements.
+//! The state file holds an [`InstallationRecord`] with credentials.
+//! Its separate lock stays held across atomic replacements.
 mod storage;
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
-use waymark_protocol::InstallationCredential;
+use waymark_protocol::InstallationAccessToken;
 use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,8 +27,9 @@ pub enum Error {
     #[error("Core rejected the installation request (HTTP {0})")]
     Rejected(u16),
 }
+/// An installation token awaiting approval, with its approval URL.
 #[derive(Serialize, Deserialize)]
-struct Pending {
+struct PendingApproval {
     installation_token: String,
     url: String,
     expires_at: String,
@@ -37,10 +39,11 @@ struct Access {
     access_token: String,
     expires_at: String,
 }
+/// The installation file: Core's origin and the client's credentials, persisted between runs.
 #[derive(Default, Serialize, Deserialize)]
-struct State {
+struct InstallationRecord {
     core: String,
-    pending: Option<Pending>,
+    pending: Option<PendingApproval>,
     client_id: Option<String>,
     refresh_token: Option<String>,
     request_id: Option<String>,
@@ -68,19 +71,19 @@ pub struct Installation {
     core: Url,
     http: reqwest::Client,
     store: storage::Store,
-    state: State,
+    record: InstallationRecord,
 }
 impl Installation {
     /// Read the installation address and ID without taking credential ownership.
-    /// Atomic state replacement permits concurrent readers while the daemon rotates tokens.
+    /// Atomic record replacement permits concurrent readers while the daemon rotates tokens.
     pub fn identity(path: impl AsRef<Path>) -> Result<(Url, String), Error> {
-        let state = storage::load(path.as_ref())?.ok_or(Error::InvalidState)?;
-        let core = validate_core(&state.core)?;
-        let client_id = state
+        let record = storage::load(path.as_ref())?.ok_or(Error::InvalidState)?;
+        let core = validate_core(&record.core)?;
+        let client_id = record
             .client_id
             .filter(|id| !id.is_empty())
             .ok_or(Error::InvalidState)?;
-        if state.refresh_token.is_none() {
+        if record.refresh_token.is_none() {
             return Err(Error::InvalidState);
         }
         Ok((core, client_id))
@@ -88,30 +91,34 @@ impl Installation {
     pub fn open(core: &str, path: impl AsRef<Path>) -> Result<Self, Error> {
         let core = validate_core(core)?;
         let store = storage::Store::open(path.as_ref())?;
-        let state = store.load()?.unwrap_or_default();
-        Self::from_state(core, store, state)
+        let record = store.load()?.unwrap_or_default();
+        Self::from_record(core, store, record)
     }
 
     /// Load Core's address and credentials from an existing installation.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, Error> {
         let store = storage::Store::open(path.as_ref())?;
-        let state = store.load()?.ok_or(Error::InvalidState)?;
-        let core = validate_core(&state.core)?;
-        Self::from_state(core, store, state)
+        let record = store.load()?.ok_or(Error::InvalidState)?;
+        let core = validate_core(&record.core)?;
+        Self::from_record(core, store, record)
     }
 
     pub fn core_url(&self) -> &Url {
         &self.core
     }
 
-    fn from_state(core: Url, store: storage::Store, mut state: State) -> Result<Self, Error> {
-        if !state.core.is_empty() && state.core != core.as_str() {
+    fn from_record(
+        core: Url,
+        store: storage::Store,
+        mut record: InstallationRecord,
+    ) -> Result<Self, Error> {
+        if !record.core.is_empty() && record.core != core.as_str() {
             return Err(Error::InvalidState);
         }
-        state.core = core.to_string();
-        if state.refresh_token.is_some() != state.client_id.is_some()
-            || state.request_id.is_some() && state.refresh_token.is_none()
-            || state.pending.is_some() && state.refresh_token.is_some()
+        record.core = core.to_string();
+        if record.refresh_token.is_some() != record.client_id.is_some()
+            || record.request_id.is_some() && record.refresh_token.is_none()
+            || record.pending.is_some() && record.refresh_token.is_some()
         {
             return Err(Error::InvalidState);
         }
@@ -134,23 +141,23 @@ impl Installation {
             core,
             http,
             store,
-            state,
+            record,
         })
     }
     fn endpoint(&self, path: &str) -> Url {
         self.core.join(path).expect("fixed endpoint")
     }
     fn save(&self) -> Result<(), Error> {
-        self.store.save(&self.state)
+        self.store.save(&self.record)
     }
 
     /// Save the confirmation secret before returning the URL for display.
     pub async fn approval_url(&mut self) -> Result<Option<String>, Error> {
-        if self.state.refresh_token.is_some() {
+        if self.record.refresh_token.is_some() {
             self.save()?;
             return Ok(None);
         }
-        if let Some(pending) = &self.state.pending
+        if let Some(pending) = &self.record.pending
             && expires(&pending.expires_at)? > OffsetDateTime::now_utc()
         {
             self.save()?;
@@ -173,29 +180,29 @@ impl Installation {
         {
             return Err(Error::InvalidResponse);
         }
-        self.state.pending = Some(Pending {
+        self.record.pending = Some(PendingApproval {
             installation_token: created.installation_token,
             url: created.url,
             expires_at: created.expires_at,
         });
         self.save()?;
         Ok(self
-            .state
+            .record
             .pending
             .as_ref()
             .map(|pending| pending.url.clone()))
     }
     /// A pending response leaves the saved installation token available for the next poll.
     pub async fn confirm(&mut self) -> Result<bool, Error> {
-        if self.state.refresh_token.is_some() {
+        if self.record.refresh_token.is_some() {
             self.save()?;
             return Ok(true);
         }
-        let pending = self.state.pending.as_ref().ok_or(Error::InvalidState)?;
+        let pending = self.record.pending.as_ref().ok_or(Error::InvalidState)?;
         let response = self
             .http
             .post(self.endpoint("/interconnect/confirm"))
-            .json(&serde_json::json!({"installation_token":pending.installation_token}))
+            .json(&serde_json::json!({ "installation_token": pending.installation_token }))
             .send()
             .await
             .map_err(|_| Error::Transport)?;
@@ -209,31 +216,39 @@ impl Installation {
         if value.client_id.is_empty() || value.refresh_token.is_empty() {
             return Err(Error::InvalidResponse);
         }
-        self.state.client_id = Some(value.client_id);
-        self.state.refresh_token = Some(value.refresh_token);
-        self.state.pending = None;
+        self.record.client_id = Some(value.client_id);
+        self.record.refresh_token = Some(value.refresh_token);
+        self.record.pending = None;
         self.save()?;
         Ok(true)
     }
     /// Persist the old token and request ID before rotating. Restart retries that exact operation.
-    pub async fn credential(&mut self) -> Result<InstallationCredential, Error> {
-        if self.state.request_id.is_none() {
-            if let Some(access) = &self.state.access
+    pub async fn access_token(&mut self) -> Result<InstallationAccessToken, Error> {
+        if self.record.request_id.is_none() {
+            if let Some(access) = &self.record.access
                 && expires(&access.expires_at)?
                     > OffsetDateTime::now_utc() + time::Duration::minutes(5)
             {
                 self.save()?;
-                return self.current_credential();
+                return self.current_access_token();
             }
-            if self.state.refresh_token.is_none() {
+            if self.record.refresh_token.is_none() {
                 return Err(Error::InvalidState);
             }
-            self.state.request_id = Some(uuid::Uuid::new_v4().to_string());
+            self.record.request_id = Some(uuid::Uuid::new_v4().to_string());
         }
         self.save()?;
-        let response = self.http.post(self.endpoint("/interconnect/refresh"))
-            .json(&serde_json::json!({"refresh_token":self.state.refresh_token,"request_id":self.state.request_id}))
-            .send().await.map_err(|_| Error::Transport)?;
+        let body = serde_json::json!({
+            "refresh_token": self.record.refresh_token,
+            "request_id": self.record.request_id
+        });
+        let response = self
+            .http
+            .post(self.endpoint("/interconnect/refresh"))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Rejected(response.status().as_u16()));
         }
@@ -244,19 +259,19 @@ impl Installation {
         {
             return Err(Error::InvalidResponse);
         }
-        self.state.refresh_token = Some(value.refresh_token);
-        self.state.access = Some(Access {
+        self.record.refresh_token = Some(value.refresh_token);
+        self.record.access = Some(Access {
             access_token: value.access_token,
             expires_at: value.expires_at,
         });
-        self.state.request_id = None;
+        self.record.request_id = None;
         self.save()?;
-        self.current_credential()
+        self.current_access_token()
     }
-    fn current_credential(&self) -> Result<InstallationCredential, Error> {
-        let access = self.state.access.as_ref().ok_or(Error::InvalidState)?;
-        Ok(InstallationCredential {
-            client_id: self.state.client_id.clone().ok_or(Error::InvalidState)?,
+    fn current_access_token(&self) -> Result<InstallationAccessToken, Error> {
+        let access = self.record.access.as_ref().ok_or(Error::InvalidState)?;
+        Ok(InstallationAccessToken {
+            client_id: self.record.client_id.clone().ok_or(Error::InvalidState)?,
             access_token: access.access_token.clone(),
             expires_at: Some(expires(&access.expires_at)?.into()),
         })
@@ -293,6 +308,7 @@ async fn decode<T: serde::de::DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

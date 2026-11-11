@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -86,7 +87,6 @@ async fn environment_only_start_uses_unix_and_sigterm_releases_state() {
         .env("no_proxy", "")
         .env_remove("WAYMARK_HOSTNAME")
         .env_remove("WAYMARK_SOCKET")
-        .env_remove("WAYMARK_DASHBOARD_DIR")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)

@@ -2,11 +2,12 @@
 mod application;
 pub mod authentication;
 pub mod http;
+pub mod oauth;
 mod persistence;
 mod service;
 
 use std::sync::Arc;
-use waymark_protocol::InstallationCredential;
+use waymark_protocol::InstallationAccessToken;
 
 /// Cloudflare zone and the hostname serving Core.
 #[derive(Clone)]
@@ -35,7 +36,7 @@ pub struct CloudflareConfig {
 /// Management application service implementing the generated Interconnect server trait.
 /// Clones share persistence, session coordination and supervised application tasks.
 #[derive(Clone)]
-pub struct Core(Arc<application::Inner>);
+pub struct Core(Arc<application::CoreContext>);
 
 impl Core {
     pub fn rate_limiter(&self) -> waymark_http::RateLimiter {

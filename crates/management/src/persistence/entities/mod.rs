@@ -1,11 +1,11 @@
 //! Private relational models. Application modules never receive ActiveModels or connections.
 
 pub(super) mod client;
-pub(super) mod local_credential;
+pub(super) mod local_access_token;
 pub(super) mod metadata;
 pub(super) mod provider_work;
 pub(super) mod registration;
-pub(super) mod route;
+pub(super) mod registration_path;
 pub(super) mod tunnel;
 pub(super) mod user;
 
@@ -20,4 +20,10 @@ pub(super) mod recovery_code;
 pub(super) mod installation_request;
 
 pub(super) mod access_token;
+pub(super) mod oauth_approval;
+pub(super) mod oauth_authorization_code;
+pub(super) mod oauth_consent;
 pub(super) mod refresh_response;
+
+pub(super) mod oauth_access_token;
+pub(super) mod oauth_client_assertion;

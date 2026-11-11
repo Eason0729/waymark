@@ -1,6 +1,6 @@
 use sea_orm::entity::prelude::*;
 
-/// Stored local installation credential reused by Core bootstrap across restart.
+/// Stored local installation access token reused by Core bootstrap across restart.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "local_credentials")]
 pub struct Model {
@@ -8,7 +8,8 @@ pub struct Model {
     pub singleton: i32,
     #[sea_orm(unique)]
     pub client_id: String,
-    pub credential: String,
+    #[sea_orm(column_name = "credential")]
+    pub access_token: String,
 }
 
 /// SeaORM relationship definitions used for foreign keys and related-record queries.

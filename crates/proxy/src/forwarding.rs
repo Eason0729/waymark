@@ -10,7 +10,10 @@ use std::{
 use axum::body::Body;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, Request, Response, StatusCode, header};
-use hyper::body::{Body as HttpBody, Frame, SizeHint};
+use hyper::{
+    body::{Body as HttpBody, Frame, Incoming, SizeHint},
+    upgrade::OnUpgrade,
+};
 use hyper_util::{
     client::legacy::Client as HttpClient,
     rt::{TokioExecutor, TokioIo},
@@ -205,6 +208,8 @@ fn strip_waymark_credentials(headers: &mut HeaderMap) {
     }
 }
 
+/// Forward one exchange to a backend of this registration.
+/// Private exchanges wait for authorization before and after the upstream call.
 pub(crate) async fn forward(
     forwarding: Arc<Forwarding>,
     mut request: Request<Body>,
@@ -219,28 +224,77 @@ pub(crate) async fn forward(
         );
     };
     let gate = authorization.as_ref().map(|a| a.gate.clone());
-    if let Some(gate) = &gate
-        && let Err(error) = gate.wait().await
-    {
-        return authorization_error(error);
+    if let Err(response) = wait_for_authorization(gate.as_ref()).await {
+        return response;
     }
-    let upgrade = request
-        .headers()
-        .get(header::UPGRADE)
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
-        && request
-            .headers()
-            .get(header::CONNECTION)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| {
-                v.split(',')
-                    .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
-            });
-    let downstream = if upgrade {
-        Some(hyper::upgrade::on(&mut request))
-    } else {
-        None
+    let upgrade = is_websocket_upgrade(request.headers());
+    let downstream = upgrade.then(|| hyper::upgrade::on(&mut request));
+    rewrite_for_backend(&mut request, &forwarding, upgrade);
+    let request = request.map(|body| {
+        Body::new(GuardedBody::new(
+            upload.body(body),
+            backend.cancel.clone(),
+            gate.clone(),
+            None,
+        ))
+    });
+    let mut upstream = match send_to_backend(&backend, request, gate.as_ref(), &upload).await {
+        Ok(upstream) => upstream,
+        Err(response) => return response,
     };
+    if let Err(response) = wait_for_authorization(gate.as_ref()).await {
+        return response;
+    }
+    if let Some(error) = upload.rejection() {
+        return error.response();
+    }
+    if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let Some(downstream) = downstream else {
+            return response(StatusCode::BAD_GATEWAY, "Unexpected application upgrade");
+        };
+        let transfer = WebSocketTransfer {
+            downstream,
+            cancel: backend.cancel.clone(),
+            upload,
+            authorization,
+        };
+        return transfer.spawn(tasks, upstream);
+    }
+    hop_headers(upstream.headers_mut(), false);
+    upstream.map(|body| {
+        Body::new(GuardedBody::new(
+            body,
+            backend.cancel.clone(),
+            gate,
+            authorization,
+        ))
+    })
+}
+
+async fn wait_for_authorization(gate: Option<&Arc<StreamGate>>) -> Result<(), Response<Body>> {
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    gate.wait().await.map_err(authorization_error)
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    let websocket = headers
+        .get(header::UPGRADE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let connection_upgrade = headers
+        .get(header::CONNECTION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
+        });
+    websocket && connection_upgrade
+}
+
+/// Keep the public Host, drop proxy credentials and hop-by-hop headers,
+/// and send an origin-form HTTP/1.1 request to the selected backend.
+fn rewrite_for_backend(request: &mut Request<Body>, forwarding: &Forwarding, upgrade: bool) {
     let upstream_host = request
         .headers()
         .get(header::HOST)
@@ -274,66 +328,85 @@ pub(crate) async fn forward(
     );
     *request.uri_mut() = target.parse().expect("existing path and query");
     *request.version_mut() = http::Version::HTTP_11;
-    let request = request.map(|body| {
-        Body::new(GuardedBody::new(
-            upload.body(body),
-            backend.cancel.clone(),
-            gate.clone(),
-            None,
-        ))
-    });
-    let mut upstream = tokio::select! {biased;
-        _=backend.cancel.cancelled()=>return response(StatusCode::SERVICE_UNAVAILABLE,"Forwarding closed"),
-        error=async {gate.as_ref().expect("guarded authorization").ended().await}, if gate.is_some()=>return authorization_error(error),
-        result=backend.client.request(request)=>match result {
-            Ok(response)=>response,
-            Err(_)=>{
-                if let Some(error)=upload.rejection() {return error.response();}
-                if let Some(error)=gate.as_ref().and_then(|g|g.failure()) {return authorization_error(error);}
-                return response(StatusCode::BAD_GATEWAY,"Application connection failed");
-            }
-        },
+}
+
+async fn send_to_backend(
+    backend: &Backend,
+    request: Request<Body>,
+    gate: Option<&Arc<StreamGate>>,
+    upload: &waymark_http::Upload,
+) -> Result<Response<Incoming>, Response<Body>> {
+    let result = tokio::select! {
+        biased;
+        _ = backend.cancel.cancelled() => {
+            return Err(response(StatusCode::SERVICE_UNAVAILABLE, "Forwarding closed"));
+        }
+        error = async { gate.expect("guarded authorization").ended().await }, if gate.is_some() => {
+            return Err(authorization_error(error));
+        }
+        result = backend.client.request(request) => result,
     };
-    if let Some(gate) = &gate
-        && let Err(error) = gate.wait().await
-    {
-        return authorization_error(error);
-    }
+    result.map_err(|_| backend_failure(gate, upload))
+}
+
+/// Report why the upstream call failed, preferring limits and authorization over the backend.
+fn backend_failure(
+    gate: Option<&Arc<StreamGate>>,
+    upload: &waymark_http::Upload,
+) -> Response<Body> {
     if let Some(error) = upload.rejection() {
         return error.response();
     }
-    if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
-        if !upgrade {
-            return response(StatusCode::BAD_GATEWAY, "Unexpected application upgrade");
-        }
+    if let Some(error) = gate.and_then(|g| g.failure()) {
+        return authorization_error(error);
+    }
+    response(StatusCode::BAD_GATEWAY, "Application connection failed")
+}
+
+/// Downstream half and lifetime of one WebSocket exchange after the backend accepted the upgrade.
+struct WebSocketTransfer {
+    downstream: OnUpgrade,
+    cancel: CancellationToken,
+    upload: waymark_http::Upload,
+    authorization: Option<StreamAuthorization>,
+}
+
+impl WebSocketTransfer {
+    /// Copy both directions in a tracked task and return the 101 response to the client.
+    fn spawn(
+        self,
+        tasks: &tokio_util::task::TaskTracker,
+        mut upstream: Response<Incoming>,
+    ) -> Response<Body> {
         let upgraded = hyper::upgrade::on(&mut upstream);
-        let downstream = downstream.expect("requested upgrade");
-        let cancel = backend.cancel.clone();
         tasks.spawn(async move {
-            let _authorization = authorization;
-            let transfer = async {
-                let (downstream, upstream) =
-                    tokio::try_join!(downstream, upgraded).map_err(std::io::Error::other)?;
-                let downstream = waymark_http::LimitedIo::new(TokioIo::new(downstream), upload);
-                let mut downstream = AuthorizedIo::new(downstream, gate.clone());
-                let mut upstream = AuthorizedIo::new(TokioIo::new(upstream), gate.clone());
-                tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await?;
-                Ok::<(), std::io::Error>(())
-            };
-            tokio::select! {biased;_=cancel.cancelled()=>(),_=transfer=>()}
+            let cancel = self.cancel.clone();
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => (),
+                _ = self.copy(upgraded) => (),
+            }
         });
         hop_headers(upstream.headers_mut(), true);
-        return upstream.map(|_| Body::empty());
+        upstream.map(|_| Body::empty())
     }
-    hop_headers(upstream.headers_mut(), false);
-    upstream.map(|body| {
-        Body::new(GuardedBody::new(
-            body,
-            backend.cancel.clone(),
-            gate,
+
+    async fn copy(self, upgraded: OnUpgrade) -> std::io::Result<()> {
+        let Self {
+            downstream,
+            upload,
             authorization,
-        ))
-    })
+            ..
+        } = self;
+        let gate = authorization.as_ref().map(|a| a.gate.clone());
+        let (downstream, upstream) =
+            tokio::try_join!(downstream, upgraded).map_err(std::io::Error::other)?;
+        let downstream = waymark_http::LimitedIo::new(TokioIo::new(downstream), upload);
+        let mut downstream = AuthorizedIo::new(downstream, gate.clone());
+        let mut upstream = AuthorizedIo::new(TokioIo::new(upstream), gate);
+        tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await?;
+        Ok(())
+    }
 }
 
 /// Ends an HTTP request or response body when its forwarding is cancelled.
@@ -378,7 +451,7 @@ where
             return Poll::Ready(None);
         }
         let frame = if let Some(gate) = &this.gate {
-            match std::task::ready!(gate.poll(cx, &mut this.waiting, |cx| {
+            match std::task::ready!(gate.poll_when_open(cx, &mut this.waiting, |cx| {
                 this.inner.as_mut().poll_frame(cx)
             })) {
                 Ok(frame) => frame,

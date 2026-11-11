@@ -1,16 +1,16 @@
 use std::fmt;
 
-/// Installation identification and its opaque Interconnect API client credential.
-/// Debug omits the credential.
-pub struct InstallationCredential {
+/// Installation ID, opaque Interconnect access token and its expiry.
+/// Debug omits the access token.
+pub struct InstallationAccessToken {
     pub client_id: String,
     pub access_token: String,
     pub expires_at: Option<std::time::SystemTime>,
 }
 
-impl fmt::Debug for InstallationCredential {
+impl fmt::Debug for InstallationAccessToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InstallationCredential")
+        f.debug_struct("InstallationAccessToken")
             .field("client_id", &self.client_id)
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()

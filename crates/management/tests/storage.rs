@@ -1,5 +1,9 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 use waymark_protocol::{AddRouteRequest, CallContext, Interconnect, Tunnel};
 fn config() -> CoreConfig {
     CoreConfig {
@@ -18,7 +22,7 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
     let directory = directory();
     let path = directory.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "Core",
             Some(Tunnel {
@@ -29,7 +33,7 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
         .await
         .unwrap();
     core.add_route(
-        CallContext::with_credential(credential.access_token)
+        CallContext::with_access_token(access_token.access_token)
             .request(AddRouteRequest {
                 hostname: "app.example.test".into(),
                 paths: vec!["/".into()],
@@ -55,7 +59,10 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
     let path = dir.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
     let password = core
-        .initialize_authentication(AuthenticationConfig::new([33; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([33; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap()
@@ -67,7 +74,7 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
         .session_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "core",
             Some(Tunnel {
@@ -77,7 +84,7 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
         )
         .await
         .unwrap();
-    let context = CallContext::with_credential(credential.access_token);
+    let context = CallContext::with_access_token(access_token.access_token);
     let input = AddRouteRequest {
         hostname: "app.example.test".into(),
         paths: vec!["/".into()],
@@ -103,7 +110,10 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
     let restarted = Core::open(config(), &path).await.unwrap();
     assert!(
         restarted
-            .initialize_authentication(AuthenticationConfig::new([33; 32]))
+            .initialize_authentication(
+                EncryptionKey::new([33; 32]),
+                AuthenticationPolicy::default()
+            )
             .await
             .unwrap()
             .is_none()
@@ -116,8 +126,28 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
             .into_inner(),
         route
     );
-    restarted.delete_domain(&admin, &route.id).await.unwrap();
-    assert!(restarted.domains(&admin).await.unwrap().is_empty());
+    // A retained route gets a full offline window after restart.
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(
+        restarted
+            .delete_registration(&admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_recently_online"
+    );
+    tokio::time::advance(std::time::Duration::from_secs(3)).await;
+    restarted
+        .delete_registration(&admin, &route.id)
+        .await
+        .unwrap();
+    assert!(restarted.registrations(&admin).await.unwrap().is_empty());
     let next = restarted
         .add_route(context.request(input).unwrap())
         .await
@@ -138,6 +168,7 @@ async fn compatible_creation_survives_restart_and_deletion_allows_a_new_registra
     );
     db.close().await.unwrap();
     restarted.shutdown().await.unwrap();
+    running.abort();
 }
 
 #[tokio::test]
@@ -148,7 +179,7 @@ async fn another_client_cannot_reuse_or_replace_a_hostname() {
     let dir = directory();
     let path = dir.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "owner",
             Some(Tunnel {
@@ -158,7 +189,7 @@ async fn another_client_cannot_reuse_or_replace_a_hostname() {
         )
         .await
         .unwrap();
-    let owner = CallContext::with_credential(credential.access_token);
+    let owner = CallContext::with_access_token(access_token.access_token);
     let input = AddRouteRequest {
         hostname: "app.example.test".into(),
         paths: vec!["/".into()],
@@ -175,7 +206,7 @@ async fn another_client_cannot_reuse_or_replace_a_hostname() {
         "INSERT INTO clients(id,display_name,approved_seconds,approved_nanos,revoked,credential_hash,tunnel_id,connector_token,tunnel_expires_seconds,tunnel_expires_nanos) SELECT 'other','other',approved_seconds,approved_nanos,0,?,tunnel_id,connector_token,tunnel_expires_seconds,tunnel_expires_nanos FROM clients LIMIT 1",
         [Sha256::digest(b"other-secret").to_vec().into()])).await.unwrap();
     db.close().await.unwrap();
-    let other = CallContext::with_credential("other-secret");
+    let other = CallContext::with_access_token("other-secret");
     assert_eq!(
         core.add_route(other.request(input.clone()).unwrap())
             .await
@@ -212,7 +243,10 @@ async fn relational_upgrade_keeps_routes_and_accounts_and_removes_retired_record
     let path = dir.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
     let password = core
-        .initialize_authentication(AuthenticationConfig::new([44; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([44; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap()
@@ -242,10 +276,13 @@ async fn relational_upgrade_keeps_routes_and_accounts_and_removes_retired_record
     db.close().await.unwrap();
     let core = Core::open(config(), &path).await.unwrap();
     assert!(
-        core.initialize_authentication(AuthenticationConfig::new([44; 32]))
-            .await
-            .unwrap()
-            .is_none()
+        core.initialize_authentication(
+            EncryptionKey::new([44; 32]),
+            AuthenticationPolicy::default()
+        )
+        .await
+        .unwrap()
+        .is_none()
     );
     let session = core
         .sign_in("admin", &password, None)
@@ -254,7 +291,7 @@ async fn relational_upgrade_keeps_routes_and_accounts_and_removes_retired_record
         .session_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
-    let routes = core.domains(&admin).await.unwrap();
+    let routes = core.registrations(&admin).await.unwrap();
     assert_eq!(routes.len(), 1);
     assert_eq!(routes[0].route.id, "retained");
     assert_eq!(routes[0].route.paths, ["/tools"]);
@@ -268,12 +305,15 @@ async fn upgrade_removes_obsolete_columns_without_deleting_registrations() {
     let path = dir.path().join("core.db");
     let core = Core::open(config(), &path).await.unwrap();
     let password = core
-        .initialize_authentication(AuthenticationConfig::new([45; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([45; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap()
         .password;
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "core",
             Some(Tunnel {
@@ -285,7 +325,7 @@ async fn upgrade_removes_obsolete_columns_without_deleting_registrations() {
         .unwrap();
     let route = core
         .add_route(
-            CallContext::with_credential(credential.access_token)
+            CallContext::with_access_token(access_token.access_token)
                 .request(AddRouteRequest {
                     hostname: "app.example.test".into(),
                     paths: vec!["/tools".into()],
@@ -316,9 +356,12 @@ async fn upgrade_removes_obsolete_columns_without_deleting_registrations() {
     }
     db.close().await.unwrap();
     let core = Core::open(config(), &path).await.unwrap();
-    core.initialize_authentication(AuthenticationConfig::new([45; 32]))
-        .await
-        .unwrap();
+    core.initialize_authentication(
+        EncryptionKey::new([45; 32]),
+        AuthenticationPolicy::default(),
+    )
+    .await
+    .unwrap();
     let login = core
         .sign_in("admin", &password, None)
         .await
@@ -326,7 +369,7 @@ async fn upgrade_removes_obsolete_columns_without_deleting_registrations() {
         .session_token
         .unwrap();
     let admin = core.current_user(&login).await.unwrap().id;
-    let domains = core.domains(&admin).await.unwrap();
+    let domains = core.registrations(&admin).await.unwrap();
     assert_eq!(domains.len(), 2);
     assert!(domains.iter().any(|d| d.route == route));
     assert!(domains.iter().any(|d| d.route.id == "retained"));

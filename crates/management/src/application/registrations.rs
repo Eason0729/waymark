@@ -1,6 +1,7 @@
-use super::state::State;
-use super::state::*;
-use crate::{Core, persistence::Registration};
+//! Route registration from Interconnect clients and domain administration from the dashboard.
+use super::{InterconnectHub, error, new_id};
+use crate::{Core, DomainRegistration, persistence::Registration};
+use tokio::time::Instant;
 use waymark_protocol::{CallContext, ErrorCode, OperationError, interconnect::*, validation};
 impl Core {
     pub(crate) async fn register_route(
@@ -11,7 +12,7 @@ impl Core {
         validation::hostname(&input.hostname)?;
         validation::paths(&input.paths)?;
         let tunnel = self.provision_tunnel(context.clone()).await?;
-        let mut state = self.0.state.lock().await;
+        let mut hub = self.0.hub.lock().await;
         let client = self.authenticate_client(&context).await?;
         if input.hostname == self.0.config.hostname
             || input.hostname == self.0.config.zone
@@ -21,7 +22,7 @@ impl Core {
         {
             return Err(error(ErrorCode::InvalidArgument, "hostname_outside_zone"));
         }
-        if let Some(registration) = state
+        if let Some(registration) = hub
             .registrations
             .values()
             .find(|d| d.route.hostname == input.hostname)
@@ -34,14 +35,14 @@ impl Core {
         }
         let registration = Registration {
             route: Route {
-                id: id(),
+                id: new_id(),
                 hostname: input.hostname,
                 paths: input.paths,
                 client_id: client.client_id,
             },
             tunnel_id: tunnel.id,
         };
-        self.save_route(&mut state, registration).await
+        self.save_route(&mut hub, registration).await
     }
     pub(crate) async fn replace_route_paths(
         &self,
@@ -49,9 +50,9 @@ impl Core {
         input: UpdateRouteRequest,
     ) -> Result<Route, OperationError> {
         validation::paths(&input.paths)?;
-        let mut state = self.0.state.lock().await;
+        let mut hub = self.0.hub.lock().await;
         let client = self.authenticate_client(&context).await?;
-        let mut registration = state
+        let mut registration = hub
             .registrations
             .get(&input.id)
             .filter(|d| d.route.client_id == client.client_id)
@@ -61,99 +62,102 @@ impl Core {
             return Ok(registration.route);
         }
         registration.route.paths = input.paths;
-        self.save_route(&mut state, registration).await
+        self.save_route(&mut hub, registration).await
     }
-    pub(super) async fn save_route(
+    async fn save_route(
         &self,
-        state: &mut State,
+        hub: &mut InterconnectHub,
         registration: Registration,
     ) -> Result<Route, OperationError> {
         self.0.store.commit_route(&registration).await?;
         let route = registration.route.clone();
-        state.registrations.insert(route.id.clone(), registration);
-        if let Some(session) = state.sessions.get(&route.client_id) {
-            session.send(server_event::Event::Changed(route.clone()));
-        }
+        hub.offline_since
+            .entry(route.id.clone())
+            .or_insert_with(|| Instant::now() - std::time::Duration::from_secs(3));
+        hub.registrations.insert(route.id.clone(), registration);
+        hub.notify_client(
+            &route.client_id,
+            server_event::Event::Changed(route.clone()),
+        );
         self.0.provider_changed.notify_one();
         Ok(route)
     }
-    pub async fn domains(
+    pub async fn registrations(
         &self,
         acting_user_id: &str,
-    ) -> Result<Vec<crate::DomainRegistration>, OperationError> {
-        let state = self.0.state.lock().await;
+    ) -> Result<Vec<DomainRegistration>, OperationError> {
+        let hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
-        Ok(state
+        Ok(hub
             .registrations
             .values()
-            .map(|d| crate::DomainRegistration {
-                route: d.route.clone(),
-                active: active(&state, d),
-            })
+            .map(|registration| domain_registration(&hub, registration))
             .collect())
     }
-    pub async fn domain(
+
+    pub async fn registration(
         &self,
         acting_user_id: &str,
         id: &str,
-    ) -> Result<crate::DomainRegistration, OperationError> {
-        let state = self.0.state.lock().await;
+    ) -> Result<DomainRegistration, OperationError> {
+        let hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
-        let registration = state
-            .registrations
-            .get(id)
-            .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-        Ok(crate::DomainRegistration {
-            route: registration.route.clone(),
-            active: active(&state, registration),
-        })
+        let registration = known_registration(&hub, id)?;
+        Ok(domain_registration(&hub, registration))
     }
-    pub async fn delete_domain(
+
+    /// Delete only after three continuous seconds offline, without waiting in the request.
+    pub async fn delete_registration(
         &self,
         acting_user_id: &str,
         id: &str,
     ) -> Result<(), OperationError> {
-        let activation = {
-            let state = self.0.state.lock().await;
-            self.require_admin(acting_user_id).await?;
-            let d = state
-                .registrations
-                .get(id)
-                .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-            if active(&state, d) {
-                return Err(error(ErrorCode::FailedPrecondition, "route_active"));
-            }
-            state.activations.get(id).copied().unwrap_or_default()
-        };
-        tokio::select! {biased; _=self.0.shutdown.cancelled()=>return Err(error(ErrorCode::Unavailable,"service_stopped")), _=tokio::time::sleep(std::time::Duration::from_secs(2))=>()}
-        let mut state = self.0.state.lock().await;
+        let mut hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
-        let d = state
-            .registrations
-            .get(id)
-            .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-        if active(&state, d) || state.activations.get(id).copied().unwrap_or_default() != activation
-        {
-            return Err(error(ErrorCode::FailedPrecondition, "route_activated"));
+        if hub.is_active(known_registration(&hub, id)?) {
+            return Err(error(ErrorCode::FailedPrecondition, "route_active"));
         }
-        self.delete_record(&mut state, id).await
+        if hub.recently_online(id) {
+            return Err(error(
+                ErrorCode::FailedPrecondition,
+                "route_recently_online",
+            ));
+        }
+        self.commit_registration_deletion(&mut hub, id).await
     }
-    pub(super) async fn delete_record(
+
+    async fn commit_registration_deletion(
         &self,
-        state: &mut State,
+        hub: &mut InterconnectHub,
         id: &str,
     ) -> Result<(), OperationError> {
-        let registration = state
-            .registrations
-            .get(id)
-            .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))?;
-        self.0.store.delete_route(registration).await?;
-        let registration = state.registrations.remove(id).expect("ordered deletion");
-        state.activations.remove(id);
-        if let Some(s) = state.sessions.get(&registration.route.client_id) {
-            s.send(server_event::Event::Deleted(Deleted { id: id.into() }));
-        }
+        self.0
+            .store
+            .delete_route(known_registration(hub, id)?)
+            .await?;
+        let registration = hub.registrations.remove(id).expect("ordered deletion");
+        hub.offline_since.remove(id);
+        hub.notify_client(
+            &registration.route.client_id,
+            server_event::Event::Deleted(Deleted { id: id.into() }),
+        );
         self.0.provider_changed.notify_one();
         Ok(())
+    }
+}
+
+fn known_registration<'a>(
+    hub: &'a InterconnectHub,
+    id: &str,
+) -> Result<&'a Registration, OperationError> {
+    hub.registrations
+        .get(id)
+        .ok_or_else(|| error(ErrorCode::NotFound, "route_unknown"))
+}
+
+fn domain_registration(hub: &InterconnectHub, registration: &Registration) -> DomainRegistration {
+    DomainRegistration {
+        route: registration.route.clone(),
+        active: hub.is_active(registration),
     }
 }

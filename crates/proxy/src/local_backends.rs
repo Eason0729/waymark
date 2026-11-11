@@ -34,48 +34,18 @@ pub(crate) struct ServiceBackends {
     pub route: ServiceRoute,
     pub backends: Vec<(String, BackendRef)>,
 }
-pub(crate) fn services(
+/// Group every instance's backends by hostname and route path.
+/// Instances that share a route must request the same authorization for it.
+pub(crate) fn service_backends(
     instances: &BTreeMap<String, ApplicationInstance>,
 ) -> Result<BTreeMap<String, Vec<ServiceBackends>>, OperationError> {
     let mut result: BTreeMap<String, Vec<ServiceBackends>> = BTreeMap::new();
     for instance in instances.values() {
         for service in &instance.services {
-            validation::hostname(&service.hostname)?;
-            validation::paths(
-                &service
-                    .routes
-                    .iter()
-                    .map(|r| r.path.clone())
-                    .collect::<Vec<_>>(),
-            )?;
+            validate_service(service)?;
             let routes = result.entry(service.hostname.clone()).or_default();
             for route in &service.routes {
-                if let Some(existing) = routes.iter_mut().find(|r| r.route.path == route.path) {
-                    if existing.route != *route {
-                        return Err(OperationError::new(
-                            ErrorCode::InvalidArgument,
-                            "incompatible_service_configuration",
-                        ));
-                    }
-                    if existing
-                        .backends
-                        .iter()
-                        .any(|(id, _)| id == &instance.instance_id)
-                    {
-                        return Err(OperationError::new(
-                            ErrorCode::InvalidArgument,
-                            "duplicate_service",
-                        ));
-                    }
-                    existing
-                        .backends
-                        .push((instance.instance_id.clone(), service.backend.clone()));
-                } else {
-                    routes.push(ServiceBackends {
-                        route: route.clone(),
-                        backends: vec![(instance.instance_id.clone(), service.backend.clone())],
-                    });
-                }
+                add_backend(routes, route, &instance.instance_id, &service.backend)?;
             }
         }
     }
@@ -84,6 +54,44 @@ pub(crate) fn services(
     }
     Ok(result)
 }
+
+fn validate_service(service: &Service) -> Result<(), OperationError> {
+    validation::hostname(&service.hostname)?;
+    let paths: Vec<_> = service.routes.iter().map(|r| r.path.clone()).collect();
+    validation::paths(&paths)
+}
+
+fn add_backend(
+    routes: &mut Vec<ServiceBackends>,
+    route: &ServiceRoute,
+    instance_id: &str,
+    backend: &BackendRef,
+) -> Result<(), OperationError> {
+    let Some(existing) = routes.iter_mut().find(|r| r.route.path == route.path) else {
+        routes.push(ServiceBackends {
+            route: route.clone(),
+            backends: vec![(instance_id.to_owned(), backend.clone())],
+        });
+        return Ok(());
+    };
+    if existing.route != *route {
+        return Err(OperationError::new(
+            ErrorCode::InvalidArgument,
+            "incompatible_service_configuration",
+        ));
+    }
+    if existing.backends.iter().any(|(id, _)| id == instance_id) {
+        return Err(OperationError::new(
+            ErrorCode::InvalidArgument,
+            "duplicate_service",
+        ));
+    }
+    existing
+        .backends
+        .push((instance_id.to_owned(), backend.clone()));
+    Ok(())
+}
+
 impl ApplicationSource {
     pub fn replace_instances(
         &mut self,
@@ -109,16 +117,7 @@ impl ApplicationSource {
         &mut self,
         instance: ApplicationInstance,
     ) -> Result<(), OperationError> {
-        let mut current = self
-            .0
-            .state
-            .read()
-            .expect("routing")
-            .instances
-            .clone()
-            .ok_or_else(|| {
-                OperationError::new(ErrorCode::FailedPrecondition, "complete_inventory_required")
-            })?;
+        let mut current = self.current_instances()?;
         if instance.instance_id.is_empty() {
             self.invalidate();
             return Err(OperationError::new(
@@ -130,36 +129,39 @@ impl ApplicationSource {
         self.replace(current)
     }
     pub fn instance_stopped(&mut self, id: &str) -> Result<(), OperationError> {
-        let mut current = self
-            .0
-            .state
+        let mut current = self.current_instances()?;
+        current.remove(id);
+        self.replace(current)
+    }
+    /// Instances last supplied by a complete inventory.
+    fn current_instances(&self) -> Result<BTreeMap<String, ApplicationInstance>, OperationError> {
+        self.0
+            .routing
             .read()
             .expect("routing")
             .instances
             .clone()
             .ok_or_else(|| {
                 OperationError::new(ErrorCode::FailedPrecondition, "complete_inventory_required")
-            })?;
-        current.remove(id);
-        self.replace(current)
+            })
     }
     fn replace(
         &mut self,
         replacement: BTreeMap<String, ApplicationInstance>,
     ) -> Result<(), OperationError> {
-        let next = match services(&replacement) {
+        let next = match service_backends(&replacement) {
             Ok(s) => s,
             Err(e) => {
                 self.invalidate();
                 return Err(e);
             }
         };
-        let mut state = self.0.state.write().expect("routing");
-        if state.stopped {
-            return Err(OperationError::new(ErrorCode::Unavailable, "proxy_stopped"));
+        let mut routing = self.0.routing.write().expect("routing");
+        if routing.stopped {
+            return Err(crate::proxy_stopped());
         }
         // Removed executions stop immediately. A configuration change waits for UpdateRoute acceptance.
-        for ((hostname, path), forwarding) in &state.forwarding {
+        for ((hostname, path), forwarding) in &routing.forwarding {
             let backends = next
                 .get(hostname)
                 .and_then(|rs| rs.iter().find(|r| r.route.path == *path))
@@ -167,22 +169,16 @@ impl ApplicationSource {
                 .unwrap_or_default();
             forwarding.update_backends(backends);
         }
-        state.instances = Some(replacement);
-        state.registration_errors.clear();
-        self.0.changed.send_modify(|v| *v += 1);
+        routing.instances = Some(replacement);
+        routing.registration_errors.clear();
+        self.0.instances_changed.send_modify(|v| *v += 1);
         Ok(())
     }
     pub fn invalidate(&mut self) {
-        let mut state = self.0.state.write().expect("routing");
-        state.instances = None;
-        if let Some(cancel) = &state.session_cancel {
-            cancel.cancel();
-        }
-        for f in state.forwarding.values() {
-            f.cancel.cancel();
-        }
-        state.forwarding.clear();
-        self.0.changed.send_modify(|v| *v += 1);
+        let mut routing = self.0.routing.write().expect("routing");
+        routing.instances = None;
+        routing.cancel_session_and_forwarding();
+        self.0.instances_changed.send_modify(|v| *v += 1);
     }
 }
 impl Drop for ApplicationSource {

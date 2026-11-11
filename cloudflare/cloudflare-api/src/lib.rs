@@ -535,6 +535,7 @@ fn next_page(count: usize, per_page: Option<f64>, operation: &'static str) -> Re
     Ok(count as f64 == per_page)
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

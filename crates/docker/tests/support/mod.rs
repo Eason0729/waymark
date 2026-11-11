@@ -186,7 +186,7 @@ impl Fixture {
         })
         .await
         .unwrap();
-        let credential = management
+        let access_token = management
             .bootstrap_local(
                 "docker test",
                 Some(Tunnel {
@@ -198,7 +198,7 @@ impl Fixture {
             .unwrap();
         let (client, proxy, source) = InterconnectClient::new(
             waymark_interconnect::in_process(management.clone()),
-            credential,
+            access_token,
             management.rate_limiter(),
             waymark_proxy::ProxyConfig {
                 core_hostname: "login.example.test".into(),

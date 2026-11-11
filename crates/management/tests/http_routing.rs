@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use axum::{
     Router,
     body::{Body, to_bytes},

@@ -78,6 +78,74 @@ input:focus-visible {
 	width: 100%;
 	justify-content: space-between;
 }
+.danger {
+	background: var(--danger);
+	color: #fff;
+}
+.settings-stack {
+	display: grid;
+	gap: 24px;
+}
+.settings-card {
+	padding: 28px;
+}
+.settings-card fieldset {
+	padding: 0;
+	margin: 0;
+	border: 0;
+	min-width: 0;
+}
+.settings-card input:not([type='checkbox']) {
+	max-width: 480px;
+}
+.checkbox {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.checkbox input {
+	width: 18px;
+	min-height: 18px;
+	margin: 0;
+}
+.success-message {
+	color: var(--green);
+	font-size: 13px;
+	line-height: 1.6;
+}
+.section-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+}
+.session-list {
+	list-style: none;
+	padding: 0;
+}
+.session-list li {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	flex-wrap: wrap;
+	gap: 12px;
+	padding: 18px 0;
+	border-bottom: 1px solid var(--line);
+}
+.session-list .identifier {
+	overflow-wrap: anywhere;
+}
+.recovery-codes {
+	list-style: none;
+	padding: 0;
+	display: grid;
+	gap: 12px;
+	font-size: 13px;
+}
+.recovery-codes code,
+.setup-key {
+	overflow-wrap: anywhere;
+}
 .topbar {
 	height: 84px;
 	border-bottom: 1px solid var(--line);
@@ -575,6 +643,11 @@ dd {
 		font-size: 12px;
 		grid-column: 1 / -1;
 		grid-row: 2;
+		min-height: 40px;
+		flex-wrap: wrap;
+		gap: 0 16px;
+	}
+	.topbar nav a {
 		height: 40px;
 	}
 	.account {
@@ -722,4 +795,29 @@ dd {
 		font-size: 10px;
 		padding: 5px 8px;
 	}
+	.table-scroll .users-table th:first-child {
+		width: 35%;
+	}
+	.table-scroll .users-table th:nth-child(2) {
+		width: 35%;
+	}
+	.table-scroll .users-table th:nth-child(3) {
+		width: 30%;
+	}
+	.table-scroll .users-table th:nth-child(3),
+	.table-scroll .users-table td:nth-child(3) {
+		display: table-cell;
+	}
+	.table-scroll .users-table th:last-child,
+	.table-scroll .users-table td:last-child {
+		display: none;
+	}
+}
+
+.oauth-approval {
+	padding: 1.5rem;
+	border-top: 1px solid var(--line);
+}
+.oauth-approval .panel-heading {
+	padding: 0;
 }

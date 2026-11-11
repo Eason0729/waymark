@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use axum::{
     body::{Body, to_bytes},
     extract::Request,
@@ -14,7 +15,10 @@ use std::{
     },
 };
 use waymark_interconnect::installation::{Error, Installation};
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 
 #[tokio::test]
 async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
@@ -30,7 +34,10 @@ async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
     .await
     .unwrap();
     let account = core
-        .initialize_authentication(AuthenticationConfig::new([29; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([29; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -116,21 +123,21 @@ async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
     drop(installation);
     let mut installation = Installation::open(&origin, &path).unwrap();
     assert!(installation.confirm().await.unwrap());
-    assert!(installation.credential().await.is_err());
+    assert!(installation.access_token().await.is_err());
     let pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(pending["request_id"].is_string());
     let old_refresh = pending["refresh_token"].as_str().unwrap();
     drop(installation);
     let mut installation = Installation::open(&origin, &path).unwrap();
-    let credential = installation.credential().await.unwrap();
-    assert_eq!(credential.client_id, id);
-    assert!(!format!("{credential:?}").contains(&credential.access_token));
+    let access_token = installation.access_token().await.unwrap();
+    assert_eq!(access_token.client_id, id);
+    assert!(!format!("{access_token:?}").contains(&access_token.access_token));
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(saved["request_id"].is_null());
     assert_ne!(saved["refresh_token"], old_refresh);
     assert_eq!(
-        installation.credential().await.unwrap().access_token,
-        credential.access_token
+        installation.access_token().await.unwrap().access_token,
+        access_token.access_token
     );
     drop(installation);
     assert!(matches!(

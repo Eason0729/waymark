@@ -1,4 +1,4 @@
-//! Authentication initialization and atomic authorization counters.
+//! Authentication initialization: the bootstrap administrator and the encryption-key check.
 use super::{
     Store,
     entities::{account_authentication, user},

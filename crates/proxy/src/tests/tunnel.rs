@@ -33,7 +33,7 @@ impl Fixture {
         })
         .await
         .unwrap();
-        let credential = core.bootstrap_local("client", tunnel).await.unwrap();
+        let access_token = core.bootstrap_local("client", tunnel).await.unwrap();
         let upstream = Upstream::start(Router::new().fallback(any(
             |request: http::Request<Body>| async move {
                 if request.uri().path() == "/events" {
@@ -55,7 +55,7 @@ impl Fixture {
         .await;
         let (client, proxy, mut source) = InterconnectClient::new(
             waymark_interconnect::in_process(core.clone()),
-            credential,
+            access_token,
             limiter,
             ProxyConfig {
                 core_hostname: "login.example.test".into(),
@@ -87,7 +87,14 @@ impl Fixture {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if self.proxy.inner.authentication.connection().connected
-                    && !self.proxy.inner.state.read().unwrap().forwarding.is_empty()
+                    && !self
+                        .proxy
+                        .inner
+                        .routing
+                        .read()
+                        .unwrap()
+                        .forwarding
+                        .is_empty()
                 {
                     break;
                 }
@@ -98,7 +105,7 @@ impl Fixture {
         .unwrap();
     }
     async fn shutdown(self) {
-        assert!(self.proxy.inner.state.read().unwrap().stopped);
+        assert!(self.proxy.inner.routing.read().unwrap().stopped);
         self.core.shutdown().await.unwrap();
         self.upstream.shutdown().await;
     }
@@ -122,7 +129,7 @@ async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
         let mut inventory: Vec<_> = f
             ._source
             .0
-            .state
+            .routing
             .read()
             .unwrap()
             .instances
@@ -180,7 +187,7 @@ async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
                     && connection.id >= 2
                     && f.proxy
                         .inner
-                        .state
+                        .routing
                         .read()
                         .unwrap()
                         .forwarding
@@ -197,7 +204,7 @@ async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
         let id = f
             .proxy
             .inner
-            .state
+            .routing
             .read()
             .unwrap()
             .forwarding
@@ -210,10 +217,10 @@ async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
         stop.cancel();
         running.await.unwrap().unwrap();
 
-        let credential = f.core.bootstrap_local("restart", None).await.unwrap();
+        let access_token = f.core.bootstrap_local("restart", None).await.unwrap();
         let (client, proxy, mut source) = InterconnectClient::new(
             waymark_interconnect::in_process(f.core.clone()),
-            credential,
+            access_token,
             f.core.rate_limiter(),
             ProxyConfig {
                 core_hostname: "login.example.test".into(),
@@ -226,7 +233,7 @@ async fn lost_mutation_replies_and_client_restarts_recover_from_core_state() {
         let stop = CancellationToken::new();
         let running = tokio::spawn(client.run(stop.clone()));
         f.ready().await;
-        let forwarding = f.proxy.inner.state.read().unwrap().forwarding.clone();
+        let forwarding = f.proxy.inner.routing.read().unwrap().forwarding.clone();
         assert_eq!(forwarding.len(), 1);
         let route = &forwarding.values().next().unwrap().registration;
         assert_eq!(route.id, id);
@@ -419,7 +426,7 @@ async fn an_interconnect_reconnect_keeps_the_existing_connector_and_public_liste
     f.ready().await;
     f.proxy
         .inner
-        .state
+        .routing
         .read()
         .unwrap()
         .session_cancel

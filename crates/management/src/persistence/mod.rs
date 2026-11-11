@@ -1,14 +1,15 @@
 //! SQLite persistence; connections remain private to this module.
-mod accounts;
-mod browser;
+mod authentication;
 mod entities;
+mod initialization;
 mod mapping;
 mod migrations;
 mod records;
 mod refresh;
-pub(crate) use accounts::*;
+pub(crate) use authentication::*;
 use entities::{
-    client, local_credential, metadata, provider_work, registration, route, tunnel, user,
+    client, local_access_token, metadata, provider_work, registration, registration_path, tunnel,
+    user,
 };
 pub(crate) use records::*;
 pub(crate) use refresh::RefreshRotation;
@@ -19,7 +20,7 @@ use sea_orm::{
 };
 use sea_orm_migration::MigratorTrait;
 use std::path::Path;
-use waymark_protocol::{ErrorCode, InstallationCredential, OperationError, Tunnel, User};
+use waymark_protocol::{ErrorCode, InstallationAccessToken, OperationError, Tunnel, User};
 pub(crate) fn storage_error(cause: impl std::fmt::Display) -> OperationError {
     tracing::error!(error = %cause, "Core persistence operation failed");
     OperationError::new(ErrorCode::Internal, "storage_failure")
@@ -27,32 +28,40 @@ pub(crate) fn storage_error(cause: impl std::fmt::Display) -> OperationError {
 pub(crate) struct Store {
     db: DatabaseConnection,
 }
-pub(crate) struct PersistentState {
+/// What Core loads into its Interconnect hub at startup.
+pub(crate) struct StartupRecords {
     pub registrations: Vec<Registration>,
     pub authentication_version: u64,
 }
+/// Create the database file readable only by its owner, or verify an existing one is.
+fn prepare_private_file(path: &Path) -> Result<(), OperationError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let created = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path);
+    match created {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+            return Err(storage_error(error));
+        }
+        Err(_) => (),
+    }
+    let metadata = std::fs::symlink_metadata(path).map_err(storage_error)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(OperationError::new(
+            ErrorCode::FailedPrecondition,
+            "state_file_permissions",
+        ));
+    }
+    Ok(())
+}
+
 impl Store {
     pub async fn open(path: Option<&Path>) -> Result<Self, OperationError> {
         if let Some(path) = path {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)
-            {
-                Ok(_) => (),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let metadata = std::fs::symlink_metadata(path).map_err(storage_error)?;
-                    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-                        return Err(OperationError::new(
-                            ErrorCode::FailedPrecondition,
-                            "state_file_permissions",
-                        ));
-                    }
-                }
-                Err(error) => return Err(storage_error(error)),
-            }
+            prepare_private_file(path)?;
         }
         let path = path.map(Path::to_path_buf);
         let mut options = ConnectOptions::new("sqlite::memory:");
@@ -76,9 +85,9 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub async fn load_state(&self) -> Result<PersistentState, OperationError> {
+    pub async fn load_startup_records(&self) -> Result<StartupRecords, OperationError> {
         let registrations = registration::Entity::find()
-            .find_with_related(route::Entity)
+            .find_with_related(registration_path::Entity)
             .all(&self.db)
             .await
             .map_err(storage_error)?
@@ -91,19 +100,21 @@ impl Store {
             .await
             .map_err(storage_error)?
             .ok_or_else(|| storage_error("missing authentication version"))?;
-        Ok(PersistentState {
+        Ok(StartupRecords {
             registrations,
             authentication_version: mapping::unsigned(revision.value).map_err(storage_error)?,
         })
     }
-    pub async fn local_credential(&self) -> Result<Option<InstallationCredential>, OperationError> {
-        Ok(local_credential::Entity::find_by_id(1)
+    pub async fn local_access_token(
+        &self,
+    ) -> Result<Option<InstallationAccessToken>, OperationError> {
+        Ok(local_access_token::Entity::find_by_id(1)
             .one(&self.db)
             .await
             .map_err(storage_error)?
-            .map(|r| InstallationCredential {
+            .map(|r| InstallationAccessToken {
                 client_id: r.client_id,
-                access_token: r.credential,
+                access_token: r.access_token,
                 expires_at: None,
             }))
     }
@@ -123,10 +134,10 @@ impl Store {
             .insert(&tx)
             .await
             .map_err(storage_error)?;
-        local_credential::ActiveModel {
+        local_access_token::ActiveModel {
             singleton: Set(1),
             client_id: Set(value.client_id.clone()),
-            credential: Set(secret.to_owned()),
+            access_token: Set(secret.to_owned()),
         }
         .insert(&tx)
         .await
@@ -144,13 +155,13 @@ impl Store {
             .map_err(storage_error)
     }
 
-    pub async fn client_by_credential(
+    pub async fn client_by_access_token(
         &self,
         hash: &[u8],
         at: i64,
     ) -> Result<Option<(Installation, Option<i64>)>, OperationError> {
         if let Some(client) = client::Entity::find()
-            .filter(client::Column::CredentialHash.eq(hash.to_vec()))
+            .filter(client::Column::AccessTokenHash.eq(hash.to_vec()))
             .one(&self.db)
             .await
             .map_err(storage_error)?
@@ -228,13 +239,13 @@ impl Store {
         } else {
             model.insert(&tx).await.map_err(storage_error)?;
         }
-        route::Entity::delete_many()
-            .filter(route::Column::RegistrationId.eq(&r.id))
+        registration_path::Entity::delete_many()
+            .filter(registration_path::Column::RegistrationId.eq(&r.id))
             .exec(&tx)
             .await
             .map_err(storage_error)?;
         for (i, path) in r.paths.iter().enumerate() {
-            route::ActiveModel {
+            registration_path::ActiveModel {
                 registration_id: Set(r.id.clone()),
                 position: Set(i as i32),
                 path: Set(path.clone()),

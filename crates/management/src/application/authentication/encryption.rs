@@ -1,0 +1,55 @@
+//! Authenticated encryption and keyed digests under the deployment's encryption key.
+use crate::authentication::{AuthError, AuthResult, EncryptionKey};
+use argon2::password_hash::rand_core::{OsRng, RngCore};
+use chacha20poly1305::{
+    XChaCha20Poly1305, XNonce,
+    aead::{Aead, KeyInit, Payload},
+};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+const NONCE_LENGTH: usize = 24;
+
+impl EncryptionKey {
+    /// Encrypt `bytes` bound to `context`; the context must match when unsealing.
+    pub(crate) fn seal(&self, context: &str, bytes: &[u8]) -> AuthResult<Vec<u8>> {
+        let mut nonce = [0u8; NONCE_LENGTH];
+        OsRng.fill_bytes(&mut nonce);
+        let payload = Payload {
+            msg: bytes,
+            aad: context.as_bytes(),
+        };
+        let ciphertext = self
+            .cipher()?
+            .encrypt(XNonce::from_slice(&nonce), payload)
+            .map_err(|_| AuthError::unavailable())?;
+        Ok([nonce.as_slice(), &ciphertext].concat())
+    }
+
+    pub(crate) fn unseal(&self, context: &str, bytes: &[u8]) -> AuthResult<Zeroizing<Vec<u8>>> {
+        if bytes.len() < NONCE_LENGTH {
+            return Err(AuthError::unavailable());
+        }
+        let (nonce, ciphertext) = bytes.split_at(NONCE_LENGTH);
+        let payload = Payload {
+            msg: ciphertext,
+            aad: context.as_bytes(),
+        };
+        self.cipher()?
+            .decrypt(XNonce::from_slice(nonce), payload)
+            .map(Zeroizing::new)
+            .map_err(|_| AuthError::unavailable())
+    }
+
+    /// HMAC-SHA256, for secrets that are compared but never recovered, such as recovery codes.
+    pub(crate) fn keyed_digest(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.0.as_ref()).expect("HMAC key");
+        mac.update(bytes);
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    fn cipher(&self) -> AuthResult<XChaCha20Poly1305> {
+        XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| AuthError::unavailable())
+    }
+}

@@ -5,10 +5,11 @@ mod authentication;
 mod browser;
 mod domains;
 mod installations;
+mod oauth;
 pub mod openapi;
 use crate::{
     Core,
-    authentication::{AuthError, AuthResult, SecurityMutation},
+    authentication::{AuthError, AuthResult},
 };
 use ::http::{HeaderMap, StatusCode, header};
 pub use assets::frontend_from_directory;
@@ -41,25 +42,23 @@ pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> AuthResult<T> {
     body.map(|Json(v)| v)
         .map_err(|_| AuthError::new(400, "invalid_request"))
 }
+/// The value of the named cookie. A repeated cookie or a non-text header is invalid.
 pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> AuthResult<Option<String>> {
-    let mut result = None;
+    let invalid = || AuthError::new(400, "cookie_invalid");
+    let mut values = Vec::new();
     for header in headers.get_all(header::COOKIE) {
-        for part in header
-            .to_str()
-            .map_err(|_| AuthError::new(400, "cookie_invalid"))?
+        let header = header.to_str().map_err(|_| invalid())?;
+        let matching = header
             .split(';')
-        {
-            if let Some((key, value)) = part.trim().split_once('=')
-                && key == name
-            {
-                if result.is_some() {
-                    return Err(AuthError::new(400, "cookie_invalid"));
-                }
-                result = Some(value.to_owned());
-            }
-        }
+            .filter_map(|part| part.trim().split_once('='))
+            .filter(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_owned());
+        values.extend(matching);
     }
-    Ok(result)
+    if values.len() > 1 {
+        return Err(invalid());
+    }
+    Ok(values.pop())
 }
 pub(crate) fn session(headers: &HeaderMap) -> AuthResult<String> {
     cookie(headers, "waymark_session")?.ok_or_else(|| AuthError::new(401, "session_invalid"))
@@ -200,7 +199,9 @@ pub fn router(service: Core) -> Router {
         )
         .route(
             "/web/users/{user_id}",
-            get(authentication::get_user).patch(authentication::status),
+            get(authentication::get_user)
+                .patch(authentication::status)
+                .delete(authentication::delete),
         )
         .route(
             "/web/users/{user_id}/password",
@@ -226,42 +227,32 @@ pub fn router(service: Core) -> Router {
             "/web/sessions/{session_id}",
             axum::routing::delete(browser::revoke),
         )
+        .merge(oauth::dashboard_router())
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn_with_state(service.clone(), guard))
         .layer(middleware::from_fn_with_state(service.clone(), limits))
         .with_state(service.clone());
-    dashboard.merge(installations::router(service))
+    dashboard
+        .merge(installations::router(service.clone()))
+        .merge(oauth::router(service))
 }
-pub(crate) async fn mutate(
-    service: Core,
-    headers: HeaderMap,
-    operation: crate::authentication::AccountOperation,
+/// Parse an account command body. Explicit `null` values are rejected, including inside
+/// `proof`, so an omitted field and a null field are never confused.
+pub(crate) fn account_command_body<T: serde::de::DeserializeOwned>(
     input: Result<Json<Value>, JsonRejection>,
-    allowed: &[&str],
-) -> AuthResult<Json<Value>> {
+) -> AuthResult<T> {
+    let invalid = || AuthError::new(400, "invalid_request");
     let value = body(input)?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| AuthError::new(400, "invalid_request"))?;
-    if object
-        .iter()
-        .any(|(k, v)| !allowed.contains(&k.as_str()) || v.is_null())
-    {
-        return Err(AuthError::new(400, "invalid_request"));
+    let object = value.as_object().ok_or_else(invalid)?;
+    let proof_has_null = object.get("proof").is_some_and(|proof| {
+        proof
+            .as_object()
+            .is_none_or(|o| o.values().any(Value::is_null))
+    });
+    if object.values().any(Value::is_null) || proof_has_null {
+        return Err(invalid());
     }
-    if object
-        .get("proof")
-        .is_some_and(|v| v.as_object().is_none_or(|o| o.values().any(Value::is_null)))
-    {
-        return Err(AuthError::new(400, "invalid_request"));
-    }
-    let input: SecurityMutation =
-        serde_json::from_value(value).map_err(|_| AuthError::new(400, "invalid_request"))?;
-    Ok(Json(
-        service
-            .mutate_account(&session(&headers)?, operation, input)
-            .await?,
-    ))
+    serde_json::from_value(value).map_err(|_| invalid())
 }
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -311,7 +302,37 @@ pub fn frontend(
     index: impl Into<axum::body::Bytes>,
 ) -> Router {
     let index = index.into();
-    let pages = assets
+    let pages = assets.fallback(move |request: Request| {
+        let index = index.clone();
+        async move {
+            match *request.method() {
+                ::http::Method::GET | ::http::Method::HEAD => Response::builder()
+                    .header(::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header(::http::header::CONTENT_LENGTH, index.len())
+                    .header(
+                        ::http::header::CONTENT_SECURITY_POLICY,
+                        "frame-ancestors 'none'",
+                    )
+                    .header(::http::header::X_FRAME_OPTIONS, "DENY")
+                    .header(::http::header::REFERRER_POLICY, "no-referrer")
+                    .body(if request.method() == ::http::Method::HEAD {
+                        Body::empty()
+                    } else {
+                        Body::from(index)
+                    })
+                    .expect("fixed response")
+                    .into_response(),
+                _ => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    frontend_with_fallback(service, api, pages)
+}
+
+/// Combine API routes with a frontend router that already handles file lookup and page fallback.
+/// Unknown API paths remain 404 responses, independently of the frontend's fallback.
+pub fn frontend_with_fallback(service: Core, api: Router, pages: Router) -> Router {
+    let pages = pages
         .route(
             "/web",
             axum::routing::any(|| async { StatusCode::NOT_FOUND }),
@@ -321,27 +342,17 @@ pub fn frontend(
             axum::routing::any(|| async { StatusCode::NOT_FOUND }),
         )
         .route(
+            "/oauth",
+            axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+        )
+        .route(
+            "/oauth/{*path}",
+            axum::routing::any(|| async { StatusCode::NOT_FOUND }),
+        )
+        .route(
             "/interconnect/{*path}",
             axum::routing::any(|| async { StatusCode::NOT_FOUND }),
         )
-        .fallback(move |request: Request| {
-            let index = index.clone();
-            async move {
-                match *request.method() {
-                    ::http::Method::GET | ::http::Method::HEAD => Response::builder()
-                        .header(::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                        .header(::http::header::CONTENT_LENGTH, index.len())
-                        .body(if request.method() == ::http::Method::HEAD {
-                            Body::empty()
-                        } else {
-                            Body::from(index)
-                        })
-                        .expect("fixed response")
-                        .into_response(),
-                    _ => StatusCode::NOT_FOUND.into_response(),
-                }
-            }
-        })
         .layer(middleware::from_fn_with_state(service, limits));
     api.merge(pages)
 }

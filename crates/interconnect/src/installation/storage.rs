@@ -1,4 +1,4 @@
-use super::{Error, State};
+use super::{Error, InstallationRecord};
 use std::{
     fs::{File, OpenOptions},
     io::Write,
@@ -26,11 +26,11 @@ impl Store {
         })?;
         Ok(Self { path, _lock: lock })
     }
-    pub fn load(&self) -> Result<Option<State>, Error> {
+    pub fn load(&self) -> Result<Option<InstallationRecord>, Error> {
         load(&self.path)
     }
-    pub fn save(&self, state: &State) -> Result<(), Error> {
-        let bytes = Zeroizing::new(serde_json::to_vec(state).map_err(|_| Error::InvalidState)?);
+    pub fn save(&self, record: &InstallationRecord) -> Result<(), Error> {
+        let bytes = Zeroizing::new(serde_json::to_vec(record).map_err(|_| Error::InvalidState)?);
         let parent = self.path.parent().ok_or(Error::InvalidState)?;
         let temporary = parent.join(format!(".waymark-{}.json", uuid::Uuid::new_v4()));
         let result = (|| {
@@ -47,7 +47,7 @@ impl Store {
     }
 }
 
-pub(super) fn load(path: &Path) -> Result<Option<State>, Error> {
+pub(super) fn load(path: &Path) -> Result<Option<InstallationRecord>, Error> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
             if !metadata.is_file() {

@@ -1,0 +1,4 @@
+# Keep functions readable: at most 100 lines and four nested blocks.
+# Tests are exempt; each test crate root and unit-test module allows both lints.
+too-many-lines-threshold = 100
+excessive-nesting-threshold = 4

@@ -37,6 +37,21 @@ Core and Edge read labels from running containers and connect to their current a
 
 Invalid labels reject the route.
 
+| `waymark.auth` | Behavior |
+|---|---|
+| `public` | Forward without Waymark authentication. |
+| `user` | Require an authenticated enabled user. |
+| `admin` | Require that user to be an administrator. |
+| `user:<name>` | Require the named user; administrator status does not override it. |
+| `optional-user` | Authenticate a presented cookie; absent or invalid credentials permit anonymous access. |
+| `mcp` | Require an authenticated MCP bearer token covering this service address. |
+| `mcp:admin` | Also require the approving user to be an administrator. |
+| `mcp:user:<name>` | Also require the approving user to match the name. |
+
+:::info
+MCP services can be served without authorization.
+:::
+
 ## Interconnect API
 
 :::info
@@ -44,7 +59,7 @@ Interconnect API operate under `{reserved label}.{zone}.`
 
 Interconnect server provide either:
 - request deduplication (`request_id`) that caches the **latest** response.
-- commutative operations (CRDTs)
+- commutative operations
 :::
 
 API for communication in Waymark, modeled after client–server.
@@ -133,13 +148,13 @@ message Authentication {
 ```
 
 :::info
-Route are CRDTs (Conflict-free Replicated Data Types).
+Route are idempotent operations serialized by Core.
 
 Here is how conflict is solved:
-- route with same label from same client: keep first one.
-- route with same label from different client: keep first one.
-- route with one from core: keep core's one.
-- deletion from user: delete the route if the route is not dashboard or interconnect.
+- routse with one from core: keep core's one.
+- routes with same label from same client: the operation is commutative!
+- routes with same label from different client: first win.
+- deletion from user: delete the route if the route has not cliented connected.
 :::
 
 ## Cookies and Bearer Token
@@ -190,3 +205,15 @@ Follow normal OAuth with core being Authorization Server that do authentication.
 Both commands share a background daemon per installation. The first command starts it; the daemon stops when the last command ends. It owns the proxy, Interconnect connection, and Cloudflare tunnel connector.
 
 A lock serializes daemon startup and shutdown; IPC uses a Unix socket under `$XDG_RUNTIME_DIR`.
+
+## Dashboard
+
+:::info
+While people often use enrollment and registration interchangeably, they refer to distinct steps...
+
+北美豆包都會查字典了，你也可以！
+:::
+
+Dashboard handle user enrollmenet(by admin), token/cookie revocation.
+
+For route deletion, show a confirm modal if the route has client connected is past 3 seconds.

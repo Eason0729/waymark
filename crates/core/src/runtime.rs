@@ -1,6 +1,6 @@
 //! Own persistent state, one Unix listener, Docker observation and the assigned connector.
-use crate::config::Config;
-use axum::{Router, body::Body, middleware, response::Response, routing::get};
+use crate::{config::Config, dashboard};
+use axum::{Router, middleware};
 use cloudflared::{ConnectorConfig, ConnectorEvent};
 use futures_util::future::BoxFuture;
 use std::{
@@ -14,10 +14,6 @@ use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use waymark_management::{CloudflareConfig, Core};
-
-mod assets {
-    include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-}
 
 struct StateDirectory {
     _lock: File,
@@ -143,6 +139,8 @@ where
     drop(directory);
     result.and(shutdown)
 }
+/// Start every Core component on the private socket, then supervise them until `stop`, a Core
+/// failure, or the first component exit.
 async fn initialize<F>(
     config: &Config,
     core: &Core,
@@ -157,79 +155,34 @@ where
         + Send
         + 'static,
 {
-    if let Some(account) = core
-        .initialize_authentication(config.authentication.clone())
-        .await
-        .map_err(io::Error::other)?
-    {
-        println!(
-            "Initial administrator: {}\nInitial password: {}",
-            account.name,
-            account.password.as_str()
-        );
-        io::stdout().flush()?;
-    }
+    print_bootstrap_account(config, core).await?;
     let service = format!("unix:{}", socket.display());
-    core.start_provider(
-        CloudflareConfig {
-            account_id: config.account_id.clone(),
-            zone_id: config.zone_id.clone(),
-            proxy_service: service.clone(),
-        },
-        cloudflare,
-    )
-    .await
-    .map_err(io::Error::other)?;
-    let credential = core
+    let provider = CloudflareConfig {
+        account_id: config.account_id.clone(),
+        zone_id: config.zone_id.clone(),
+        proxy_service: service.clone(),
+    };
+    core.start_provider(provider, cloudflare)
+        .await
+        .map_err(io::Error::other)?;
+    let access_token = core
         .bootstrap_local("Core", None)
         .await
         .map_err(io::Error::other)?;
     let (client, proxy, source) = waymark_proxy::InterconnectClient::new(
         waymark_interconnect::in_process(core.clone()),
-        credential,
+        access_token,
         core.rate_limiter(),
         waymark_proxy::ProxyConfig {
             core_hostname: config.core.hostname.clone(),
         },
     )
     .map_err(io::Error::other)?;
-    let management = dashboard(core.clone(), config.dashboard_dir.as_deref())?;
-    let proxy = proxy.router();
-    let hostname = config.core.hostname.clone();
-    let router = Router::new()
-        .fallback(move |request: axum::extract::Request| {
-            let management = management.clone();
-            let proxy = proxy.clone();
-            let hostname = hostname.clone();
-            async move {
-                let is_management = request
-                    .headers()
-                    .get(http::header::HOST)
-                    .and_then(|h| h.to_str().ok())
-                    .and_then(|h| h.parse::<http::uri::Authority>().ok())
-                    .is_some_and(|h| h.host() == hostname);
-                if is_management {
-                    management.oneshot(request).await
-                } else {
-                    proxy.oneshot(request).await
-                }
-            }
-        })
-        .layer(middleware::from_fn(
-            |mut request: axum::extract::Request, next: middleware::Next| async move {
-                // This socket is private to the embedded connector; HTTP headers cannot opt into this trust.
-                request
-                    .extensions_mut()
-                    .insert(waymark_http::TunnelRequest {
-                        peer: "127.0.0.1:0".parse().unwrap(),
-                    });
-                next.run(request).await
-            },
-        ));
+    let management = dashboard::router(core.clone());
+    let router = tunnel_router(config.core.hostname.clone(), management, proxy.router());
     let docker =
         waymark_docker::DockerSource::new(config.docker.clone()).map_err(io::Error::other)?;
-    let mut diagnostics = docker.diagnostics();
-    let mut diagnostics_open = true;
+    let diagnostics = docker.diagnostics();
     let mut tasks = tokio::task::JoinSet::new();
     let server_stop = stop.clone();
     tasks.spawn(async move {
@@ -252,70 +205,131 @@ where
     tasks.spawn(async move {
         network(network_core, service, retry, network_stop, start_connector).await
     });
-    tracing::info!(url=%format!("https://{}",config.core.hostname),"Core is starting through Cloudflare Tunnel");
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            _=stop.cancelled()=>break Ok(()),
-            error=core.wait_stopped()=>break error.map_err(io::Error::other),
-            changed=diagnostics.changed(), if diagnostics_open => match changed {
-                Ok(()) => for diagnostic in diagnostics.borrow_and_update().iter() { tracing::warn!(message=%diagnostic.message,"Docker observation"); },
-                Err(_) => diagnostics_open = false,
-            },
-            result=tasks.join_next()=>break match result {
-                Some(Ok(Ok(())))=>Err(io::Error::other("a Core component stopped unexpectedly")),
-                Some(Ok(Err(error)))=>Err(error),
-                Some(Err(error))=>Err(io::Error::other(error)),
-                None=>Ok(()),
-            },
-        }
-    };
+    tracing::info!(
+        url = %format!("https://{}", config.core.hostname),
+        "Core is starting through Cloudflare Tunnel"
+    );
+    let outcome = supervise(core, &stop, diagnostics, &mut tasks).await;
     stop.cancel();
     // Close authenticated Interconnect transports before waiting for HTTP requests to finish.
     let shutdown = core.shutdown().await.map_err(io::Error::other);
+    let cleanup = drain(tasks).await;
+    outcome.and(shutdown).and(cleanup)
+}
+
+async fn print_bootstrap_account(config: &Config, core: &Core) -> io::Result<()> {
+    let account = core
+        .initialize_authentication(config.encryption_key.clone(), config.authentication.clone())
+        .await
+        .map_err(io::Error::other)?;
+    if let Some(account) = account {
+        println!(
+            "Initial administrator: {}\nInitial password: {}",
+            account.name,
+            account.password.as_str()
+        );
+        io::stdout().flush()?;
+    }
+    Ok(())
+}
+
+/// Route the management hostname to the dashboard and every other hostname to the proxy.
+/// Requests on this socket come only from the embedded tunnel connector.
+fn tunnel_router(management_hostname: String, management: Router, proxy: Router) -> Router {
+    Router::new()
+        .fallback(move |request: axum::extract::Request| {
+            let management = management.clone();
+            let proxy = proxy.clone();
+            let is_management =
+                request_host(&request).is_some_and(|host| host == management_hostname);
+            async move {
+                if is_management {
+                    management.oneshot(request).await
+                } else {
+                    proxy.oneshot(request).await
+                }
+            }
+        })
+        .layer(middleware::from_fn(
+            |mut request: axum::extract::Request, next: middleware::Next| async move {
+                // This socket is private to the embedded connector; HTTP headers cannot opt into this trust.
+                request
+                    .extensions_mut()
+                    .insert(waymark_http::TunnelRequest {
+                        peer: "127.0.0.1:0".parse().unwrap(),
+                    });
+                next.run(request).await
+            },
+        ))
+}
+
+fn request_host(request: &axum::extract::Request) -> Option<String> {
+    let authority = request
+        .headers()
+        .get(http::header::HOST)?
+        .to_str()
+        .ok()?
+        .parse::<http::uri::Authority>()
+        .ok()?;
+    Some(authority.host().to_owned())
+}
+
+type ComponentTasks = tokio::task::JoinSet<io::Result<()>>;
+
+/// Wait for `stop`, Core failure, or the first component to exit, logging Docker diagnostics.
+async fn supervise(
+    core: &Core,
+    stop: &CancellationToken,
+    mut diagnostics: tokio::sync::watch::Receiver<Vec<waymark_docker::Diagnostic>>,
+    tasks: &mut ComponentTasks,
+) -> io::Result<()> {
+    let mut diagnostics_open = true;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            error = core.wait_stopped() => return error.map_err(io::Error::other),
+            changed = diagnostics.changed(), if diagnostics_open => match changed {
+                Ok(()) => log_diagnostics(&diagnostics.borrow_and_update()),
+                Err(_) => diagnostics_open = false,
+            },
+            result = tasks.join_next() => return component_exit(result),
+        }
+    }
+}
+
+fn log_diagnostics(diagnostics: &[waymark_docker::Diagnostic]) {
+    for diagnostic in diagnostics {
+        tracing::warn!(message = %diagnostic.message, "Docker observation");
+    }
+}
+
+/// Components run until stopped, so any exit while Core is running is an error.
+fn component_exit(
+    result: Option<Result<io::Result<()>, tokio::task::JoinError>>,
+) -> io::Result<()> {
+    match result {
+        Some(Ok(Ok(()))) => Err(io::Error::other("a Core component stopped unexpectedly")),
+        Some(Ok(Err(error))) => Err(error),
+        Some(Err(error)) => Err(io::Error::other(error)),
+        None => Ok(()),
+    }
+}
+
+/// Wait for every component after `stop`; report the first cleanup failure.
+async fn drain(mut tasks: ComponentTasks) -> io::Result<()> {
     let mut cleanup = Ok(());
     while let Some(result) = tasks.join_next().await {
         if let Err(error) = result.map_err(io::Error::other).and_then(|result| result) {
-            tracing::warn!(%error,"Core component cleanup failed");
+            tracing::warn!(%error, "Core component cleanup failed");
             if cleanup.is_ok() {
                 cleanup = Err(error);
             }
         }
     }
-    outcome.and(shutdown).and(cleanup)
+    cleanup
 }
-fn dashboard(core: Core, directory: Option<&std::path::Path>) -> io::Result<Router> {
-    let api = waymark_management::http::router(core.clone()).merge(waymark_interconnect::router(
-        core.clone(),
-        core.rate_limiter(),
-    ));
-    if let Some(directory) = directory {
-        return waymark_management::http::frontend_from_directory(core, api, directory);
-    }
-    let mut files = Router::new();
-    let mut index = None;
-    for &(path, mime, bytes) in assets::ASSETS {
-        if path == "/index.html" {
-            index = Some(bytes);
-        }
-        files = files.route(
-            path,
-            get(move || async move {
-                Response::builder()
-                    .header(http::header::CONTENT_TYPE, mime)
-                    .header(http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                    .body(Body::from(bytes))
-                    .unwrap()
-            }),
-        );
-    }
-    Ok(waymark_management::http::frontend(
-        core,
-        api,
-        files,
-        index.ok_or_else(|| io::Error::other("bundled dashboard index missing"))?,
-    ))
-}
+
 async fn network<F>(
     core: Core,
     service: String,
@@ -377,6 +391,7 @@ pub(crate) fn connector(
     })
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

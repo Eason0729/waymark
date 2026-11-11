@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 mod support;
 use http::StatusCode;
 use http_body_util::BodyExt;

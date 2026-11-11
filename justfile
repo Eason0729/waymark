@@ -1,9 +1,8 @@
-check: dashboard-build
+check: dashboard-check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
     just test-go
-    just dashboard-check
 
 test-go:
     WAYMARK_GO_TEST=1 cargo check --package cloudflared-sys --locked

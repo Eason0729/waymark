@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #![cfg(unix)]
 use axum::{
     extract::Request,
@@ -72,7 +73,7 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
     })
     .await
     .unwrap();
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "Devkit",
             Some(waymark_protocol::Tunnel {
@@ -108,7 +109,7 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
         .unwrap();
     });
     let state = directory.path().join("devkit.json");
-    let value = json!({"core":origin,"pending":null,"client_id":credential.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":credential.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
+    let value = json!({"core":origin,"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
     std::fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut commands = Vec::new();

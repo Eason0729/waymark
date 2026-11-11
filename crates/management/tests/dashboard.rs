@@ -1,17 +1,33 @@
 //! Browser fixture: real Core handlers and static build on an ephemeral test installation.
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::Path, time::SystemTime};
 use waymark_management::{
     Core, CoreConfig,
-    authentication::{AccountOperation, AuthenticationConfig},
+    authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey, Proof},
 };
 use waymark_protocol::{
     AddRouteRequest, CallContext, ClientEvent, Interconnect, Open, Tunnel, client_event,
 };
 
-async fn mutate(core: &Core, session: &str, operation: AccountOperation, body: Value) -> Value {
-    core.mutate_account(session, operation, serde_json::from_value(body).unwrap())
+async fn execute(
+    core: &Core,
+    session: &str,
+    command: AccountCommand,
+    request_id: &str,
+    password: &str,
+) -> Value {
+    let request = AccountRequest {
+        request_id: request_id.into(),
+        proof: Some(Proof {
+            password: password.into(),
+            totp: None,
+            recovery_code: None,
+        }),
+        command,
+    };
+    core.execute_account_command(session, request)
         .await
         .unwrap()
 }
@@ -36,14 +52,32 @@ fn totp(secret: &str) -> String {
 #[ignore = "started and stopped by the dashboard browser tests"]
 async fn serve_dashboard() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let core = Core::in_memory(CoreConfig {
-        zone: "waymark.test".into(),
-        hostname: "login.waymark.test".into(),
-    })
+    // The browser suite performs many users' logins through one loopback address.
+    // Rate-limit windows and bursts have separate coverage in waymark-http's tests.
+    let sso = waymark_http::Budget {
+        amount: 1000,
+        burst: 1000,
+        window: std::time::Duration::from_secs(1),
+    };
+    let limiter = waymark_http::RateLimiter::new(waymark_http::RateLimitConfig {
+        sso_global: sso,
+        sso_ip: sso,
+        ..Default::default()
+    });
+    let core = Core::in_memory_with_limiter(
+        CoreConfig {
+            zone: "waymark.test".into(),
+            hostname: "login.waymark.test".into(),
+        },
+        limiter,
+    )
     .await
     .unwrap();
     let password = core
-        .initialize_authentication(AuthenticationConfig::new([37; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([37; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap()
@@ -56,7 +90,19 @@ async fn serve_dashboard() {
         .unwrap();
     let user_password = uuid::Uuid::new_v4().to_string();
     for (name, admin) in [("member", false), ("mfa-admin", true)] {
-        mutate(&core, &session, AccountOperation::Create, json!({"request_id":format!("create-{name}"),"name":name,"password":user_password,"admin":admin,"proof":{"password":password.as_str()}})).await;
+        let command = AccountCommand::EnrollUser {
+            name: name.into(),
+            password: user_password.clone(),
+            admin,
+        };
+        execute(
+            &core,
+            &session,
+            command,
+            &format!("create-{name}"),
+            &password,
+        )
+        .await;
     }
     let mfa_session = core
         .sign_in("mfa-admin", &user_password, None)
@@ -64,21 +110,20 @@ async fn serve_dashboard() {
         .unwrap()
         .session_token
         .unwrap();
-    let enrollment = mutate(
+    let enrollment = execute(
         &core,
         &mfa_session,
-        AccountOperation::BeginTotp,
-        json!({"request_id":"enroll","proof":{"password":user_password}}),
+        AccountCommand::EnrollTotp,
+        "enroll",
+        &user_password,
     )
     .await;
     let secret = enrollment["secret"].as_str().unwrap();
-    let codes = mutate(
-        &core,
-        &mfa_session,
-        AccountOperation::ConfirmTotp(enrollment["id"].as_str().unwrap().into()),
-        json!({"request_id":"confirm","totp":totp(secret),"proof":{"password":user_password}}),
-    )
-    .await;
+    let command = AccountCommand::ConfirmTotp {
+        enrollment_id: enrollment["id"].as_str().unwrap().into(),
+        totp: totp(secret),
+    };
+    let codes = execute(&core, &mfa_session, command, "confirm", &user_password).await;
     let approval = core.install().await.unwrap();
     let denial = core.install().await.unwrap();
     let forbidden = core.install().await.unwrap();
@@ -112,7 +157,7 @@ async fn serve_dashboard() {
         .await
         .unwrap();
     }
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "Core",
             Some(Tunnel {
@@ -122,7 +167,7 @@ async fn serve_dashboard() {
         )
         .await
         .unwrap();
-    let context = CallContext::with_credential(credential.access_token);
+    let context = CallContext::with_access_token(access_token.access_token);
     let mut registrations = Vec::new();
     for hostname in [
         "retained.waymark.test",
@@ -161,6 +206,33 @@ async fn serve_dashboard() {
         )
         .await
         .unwrap();
+    let mut oauth = serde_json::Map::new();
+    for name in [
+        "approve",
+        "deny",
+        "retry",
+        "missing-binding",
+        "owner",
+        "mobile",
+    ] {
+        let client_id = format!("https://client.example/{name}.json");
+        let redirect_uri = "https://client.example/callback";
+        let request = serde_json::from_value(json!({
+            "client_id": client_id, "redirect_uri": redirect_uri,
+            "resource": "https://running.waymark.test/api", "response_type": "code",
+            "code_challenge": data_encoding::BASE64URL_NOPAD.encode(&[42;32]),
+            "code_challenge_method": "S256", "scope": "mcp", "state": name,
+        }))
+        .unwrap();
+        let metadata = serde_json::from_value(json!({
+            "client_id": client_id, "client_name": format!("Example {name}"), "redirect_uris": [redirect_uri],
+        })).unwrap();
+        let consent = core.request_oauth_consent(request, metadata).await.unwrap();
+        oauth.insert(
+            name.into(),
+            json!({"id":consent.id,"binding_token":consent.binding_token.as_str()}),
+        );
+    }
     let api = waymark_management::http::router(core.clone());
     let router = waymark_management::http::frontend_from_directory(
         core.clone(),
@@ -172,7 +244,20 @@ async fn serve_dashboard() {
         .await
         .unwrap();
     let path = root.join("target/dashboard/browser-fixture.json");
-    let fixture = json!({"password":password.as_str(),"user_password":user_password,"totp_secret":secret,"recovery_code":codes["codes"][0]["code"],"approval":approval,"denial":denial,"forbidden":forbidden,"revoked_id":revoked_id,"registrations":registrations});
+    let fixture = json!({
+        "password": password.as_str(),
+        "user_password": user_password,
+        "totp_secret": secret,
+        "recovery_code": codes["codes"][0]["code"],
+        "admin_recovery_codes": codes["codes"].as_array().unwrap().iter()
+            .map(|item| item["code"].as_str().unwrap()).collect::<Vec<_>>(),
+        "approval": approval,
+        "denial": denial,
+        "forbidden": forbidden,
+        "revoked_id": revoked_id,
+        "registrations": registrations,
+        "oauth": oauth,
+    });
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);

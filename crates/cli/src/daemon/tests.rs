@@ -26,7 +26,7 @@ impl Fixture {
         })
         .await
         .unwrap();
-        let credential = core
+        let access_token = core
             .bootstrap_local(
                 "Devkit",
                 Some(waymark_protocol::Tunnel {
@@ -38,7 +38,7 @@ impl Fixture {
             .unwrap();
         let (client, proxy, source) = waymark_proxy::InterconnectClient::new(
             waymark_interconnect::in_process(core.clone()),
-            credential,
+            access_token,
             core.rate_limiter(),
             waymark_proxy::ProxyConfig {
                 core_hostname: "login.example.test".into(),

@@ -38,6 +38,7 @@ pub(crate) fn http_client(
         .build()?)
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

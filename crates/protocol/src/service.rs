@@ -8,12 +8,12 @@ use tokio_util::sync::CancellationToken;
 /// Each item contains a protocol message or an invocation failure.
 pub type MessageStream<T> = Pin<Box<dyn Stream<Item = Result<T, OperationError>> + Send>>;
 
-/// Presented RPC credential and cancellation shared by direct and remote calls.
+/// Presented RPC access token and cancellation shared by direct and remote calls.
 /// WebSocket requests carry Core’s authenticated connection context in local extensions.
-/// Direct calls present credentials for authentication when handling each operation.
+/// Direct calls present access tokens for authentication when handling each operation.
 #[derive(Clone)]
 pub struct CallContext {
-    pub credential: Option<String>,
+    pub access_token: Option<String>,
     pub cancellation: CancellationToken,
 }
 
@@ -22,33 +22,33 @@ impl CallContext {
         if let Some(context) = request.extensions().get::<CallContext>() {
             return Ok(context.clone());
         }
-        let credential = request
+        let access_token = request
             .metadata()
             .get("authorization")
             .map(|value| {
                 let value = value
                     .to_str()
-                    .map_err(|_| tonic::Status::unauthenticated("credential_invalid"))?;
+                    .map_err(|_| tonic::Status::unauthenticated("access_token_invalid"))?;
                 value
                     .strip_prefix("Waymark ")
                     .filter(|secret| !secret.is_empty())
                     .map(str::to_owned)
-                    .ok_or_else(|| tonic::Status::unauthenticated("credential_invalid"))
+                    .ok_or_else(|| tonic::Status::unauthenticated("access_token_invalid"))
             })
             .transpose()?;
         Ok(CallContext {
-            credential,
+            access_token,
             cancellation: Default::default(),
         })
     }
 
     pub fn request<T>(&self, input: T) -> Result<tonic::Request<T>, OperationError> {
         let mut request = tonic::Request::new(input);
-        if let Some(credential) = &self.credential {
+        if let Some(access_token) = &self.access_token {
             request.metadata_mut().insert(
                 "authorization",
-                format!("Waymark {credential}").parse().map_err(|_| {
-                    OperationError::new(ErrorCode::Unauthenticated, "credential_invalid")
+                format!("Waymark {access_token}").parse().map_err(|_| {
+                    OperationError::new(ErrorCode::Unauthenticated, "access_token_invalid")
                 })?,
             );
         }
@@ -56,17 +56,17 @@ impl CallContext {
         Ok(request)
     }
 
-    /// Attach a presented RPC credential. The service authenticates it when handling the call.
-    pub fn with_credential(credential: impl Into<String>) -> Self {
+    /// Attach a presented RPC access token. The service authenticates it when handling the call.
+    pub fn with_access_token(access_token: impl Into<String>) -> Self {
         Self {
-            credential: Some(credential.into()),
+            access_token: Some(access_token.into()),
             cancellation: CancellationToken::new(),
         }
     }
 
     pub fn anonymous() -> Self {
         Self {
-            credential: None,
+            access_token: None,
             cancellation: CancellationToken::new(),
         }
     }
@@ -75,7 +75,7 @@ impl CallContext {
 impl fmt::Debug for CallContext {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CallContext")
-            .field("credential_present", &self.credential.is_some())
+            .field("access_token_present", &self.access_token.is_some())
             .field("cancelled", &self.cancellation.is_cancelled())
             .finish()
     }

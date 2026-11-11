@@ -14,14 +14,14 @@ pub(super) async fn start(
         .host_str()
         .expect("validated origin")
         .to_owned();
-    let (api, credential) = tokio::select! {
+    let (api, access_token) = tokio::select! {
         biased;
         _ = cancellation.cancelled() => return Ok(()),
         result = waymark_interconnect::connect_installation(installation) => result?,
     };
     let (client, _proxy, source) = waymark_proxy::InterconnectClient::new(
         api,
-        credential,
+        access_token,
         waymark_http::RateLimiter::default(),
         waymark_proxy::ProxyConfig {
             core_hostname: hostname,
@@ -67,6 +67,7 @@ async fn supervise(
     }
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

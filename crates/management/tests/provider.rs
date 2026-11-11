@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 mod provider_support;
 use provider_support::*;
 use std::time::Duration;
@@ -21,7 +22,8 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
     let core = management(None).await;
     let password = core
         .initialize_authentication(
-            waymark_management::authentication::AuthenticationConfig::new([11; 32]),
+            waymark_management::authentication::EncryptionKey::new([11; 32]),
+            waymark_management::authentication::AuthenticationPolicy::default(),
         )
         .await
         .unwrap()
@@ -34,8 +36,8 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         .session_token
         .unwrap();
     let admin = core.current_user(&session).await.unwrap().id;
-    let credential = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
-    let context = CallContext::with_credential(credential.access_token);
+    let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
+    let context = CallContext::with_access_token(access_token.access_token);
     core.start_provider(config(), remote.client.clone())
         .await
         .unwrap();
@@ -58,7 +60,7 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         route.id
     );
     // The durable delete waits behind the uncertain provider reply and then cleans DNS.
-    core.delete_domain(&admin, &route.id).await.unwrap();
+    core.delete_registration(&admin, &route.id).await.unwrap();
     wait(&remote, false).await;
     let state = remote.state.lock().await;
     assert_eq!(state.dns_creates, 1);
@@ -73,8 +75,8 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     let dir = scratch();
     let path = dir.path().join("core.db");
     let core = management(Some(&path)).await;
-    let credential = core.bootstrap_local("test", None).await.unwrap();
-    let context = CallContext::with_credential(credential.access_token);
+    let access_token = core.bootstrap_local("test", None).await.unwrap();
+    let context = CallContext::with_access_token(access_token.access_token);
     core.start_provider(config(), remote.client.clone())
         .await
         .unwrap();

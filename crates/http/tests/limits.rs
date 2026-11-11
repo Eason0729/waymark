@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use std::{net::IpAddr, time::Duration};
 use waymark_http::{Budget, Limits, RateLimitConfig, RateLimiter};
 fn budget(amount: u64, burst: u64) -> Budget {

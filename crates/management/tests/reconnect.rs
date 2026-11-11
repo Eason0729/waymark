@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use axum::{
     body::{Body, to_bytes},
     extract::Request,
@@ -17,7 +18,10 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use waymark_interconnect::installation::Installation;
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 
 #[tokio::test]
 async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy_connection() {
@@ -37,7 +41,10 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
     .await
     .unwrap();
     let account = core
-        .initialize_authentication(AuthenticationConfig::new([31; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([31; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -125,7 +132,7 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
         .await
         .unwrap();
     assert!(installation.confirm().await.unwrap());
-    installation.credential().await.unwrap();
+    installation.access_token().await.unwrap();
     drop(installation);
     // Reach the client's renewal margin shortly, while Core's original token remains valid.
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
@@ -139,13 +146,13 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
             .await
             .unwrap();
     let sso = || {
-        tonic::Request::new(waymark_protocol::SsoToken {
+        tonic::Request::new(waymark_protocol::Token {
             token: "unknown".into(),
         })
     };
     assert_eq!(
         api.authenticate(sso()).await.unwrap_err().message(),
-        "session_invalid"
+        "token_invalid"
     );
     let db = Database::connect(format!("sqlite://{}", db_path.display()))
         .await
@@ -157,14 +164,14 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
         api.authenticate(sso()).await.unwrap_err().message(),
-        "session_invalid"
+        "token_invalid"
     );
     assert_eq!(upgrades.load(Ordering::SeqCst), 1);
     assert_eq!(refreshes.load(Ordering::SeqCst), 1);
     disconnect.send_modify(|generation| *generation += 1);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if api.authenticate(sso()).await.unwrap_err().message() == "session_invalid"
+            if api.authenticate(sso()).await.unwrap_err().message() == "token_invalid"
                 && upgrades.load(Ordering::SeqCst) > 1
             {
                 break;

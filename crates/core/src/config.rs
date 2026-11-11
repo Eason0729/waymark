@@ -2,7 +2,10 @@
 use clap::{Arg, ArgMatches, Command, value_parser};
 use std::{io, path::PathBuf, time::Duration};
 use waymark_http::{Budget, RateLimitConfig};
-use waymark_management::{CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 use zeroize::Zeroizing;
 
 pub(crate) struct Config {
@@ -12,9 +15,9 @@ pub(crate) struct Config {
     pub api_token: Zeroizing<String>,
     pub state_dir: PathBuf,
     pub socket: Option<PathBuf>,
-    pub dashboard_dir: Option<PathBuf>,
     pub docker: waymark_docker::DockerConfig,
-    pub authentication: AuthenticationConfig,
+    pub encryption_key: EncryptionKey,
+    pub authentication: AuthenticationPolicy,
     pub rate_limits: RateLimitConfig,
     pub retry: Duration,
 }
@@ -44,14 +47,13 @@ pub(crate) fn command() -> Command {
         .arg(setting("encryption-key", "WAYMARK_ENCRYPTION_KEY", "Base64-encoded 32-byte encryption key; generate with core keygen").required(true))
         .arg(setting("state-dir", "WAYMARK_STATE_DIR", "Persistent directory (default: $XDG_STATE_HOME/waymark/core or ~/.local/state/waymark/core)").value_parser(value_parser!(PathBuf)))
         .arg(setting("socket", "WAYMARK_SOCKET", "Private Unix socket (default: <state-dir>/core.sock)").value_parser(value_parser!(PathBuf)))
-        .arg(setting("dashboard-dir", "WAYMARK_DASHBOARD_DIR", "Override bundled dashboard assets").value_parser(value_parser!(PathBuf)))
         .arg(setting("docker-socket", "WAYMARK_DOCKER_SOCKET", "Docker socket").default_value("/var/run/docker.sock").value_parser(value_parser!(PathBuf)))
         .arg(number("docker-timeout", "WAYMARK_DOCKER_TIMEOUT_SECONDS", 30))
         .arg(number("docker-retry", "WAYMARK_DOCKER_RETRY_SECONDS", 1))
         .arg(number("provider-retry", "WAYMARK_PROVIDER_RETRY_SECONDS", 5))
         .arg(setting("log", "WAYMARK_LOG", "Tracing filter").default_value("warn,waymark_core=info"))
         .arg(setting("issuer", "WAYMARK_AUTH_ISSUER", "Authenticator issuer").default_value("Waymark"));
-    let defaults = AuthenticationConfig::new([0; 32]);
+    let defaults = AuthenticationPolicy::default();
     for (name, env, value) in [
         (
             "password-min",
@@ -82,6 +84,11 @@ pub(crate) fn command() -> Command {
             "installation-seconds",
             "WAYMARK_INSTALLATION_SECONDS",
             defaults.installation_lifetime.as_secs(),
+        ),
+        (
+            "oauth-access-token-seconds",
+            "WAYMARK_OAUTH_ACCESS_TOKEN_SECONDS",
+            defaults.oauth_access_token_lifetime.as_secs(),
         ),
         (
             "challenge-attempts",
@@ -159,111 +166,129 @@ fn text(args: &ArgMatches, name: &str) -> String {
         .clone()
 }
 impl Config {
+    /// Settings are validated in this order, so the first invalid one is reported.
     pub fn from_args(args: &ArgMatches) -> io::Result<Self> {
-        let zone = text(args, "zone");
-        let hostname = args
-            .get_one::<String>("hostname")
-            .cloned()
-            .unwrap_or_else(|| format!("dashboard.{zone}"));
-        waymark_protocol::validation::hostname(&zone).map_err(io::Error::other)?;
-        waymark_protocol::validation::hostname(&hostname).map_err(io::Error::other)?;
-        if hostname != zone && !hostname.ends_with(&format!(".{zone}")) {
-            return Err(io::Error::other("WAYMARK_HOSTNAME must be in WAYMARK_ZONE"));
-        }
-        let account_id = text(args, "account-id");
-        let zone_id = text(args, "zone-id");
-        for (name, id) in [
-            ("WAYMARK_CLOUDFLARE_ACCOUNT_ID", &account_id),
-            ("WAYMARK_CLOUDFLARE_ZONE_ID", &zone_id),
-        ] {
-            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(io::Error::other(format!(
-                    "{name} must be a 32-digit hexadecimal identifier"
-                )));
-            }
-        }
-        let encoded = Zeroizing::new(text(args, "encryption-key"));
-        let decoded = Zeroizing::new(data_encoding::BASE64.decode(encoded.as_bytes()).map_err(
-            |_| {
-                io::Error::other("WAYMARK_ENCRYPTION_KEY must contain a Base64-encoded 32-byte key")
-            },
-        )?);
-        let key = decoded.as_slice().try_into().map_err(|_| {
-            io::Error::other("WAYMARK_ENCRYPTION_KEY must contain a Base64-encoded 32-byte key")
-        })?;
-        let mut authentication = AuthenticationConfig::new(key);
-        authentication.issuer = text(args, "issuer");
-        authentication.minimum_password_length = integer(args, "password-min");
-        authentication.maximum_password_length = integer(args, "password-max");
-        authentication.session_lifetime = seconds(args, "session-seconds");
-        authentication.challenge_lifetime = seconds(args, "challenge-seconds");
-        authentication.enrollment_lifetime = seconds(args, "enrollment-seconds");
-        authentication.installation_lifetime = seconds(args, "installation-seconds");
-        authentication.challenge_attempts = integer(args, "challenge-attempts")
-            .try_into()
-            .map_err(|_| io::Error::other("WAYMARK_CHALLENGE_ATTEMPTS is too large"))?;
-        authentication.recovery_code_count = integer(args, "recovery-codes");
-        authentication.maximum_records = integer(args, "max-records");
-        authentication.password_workers = integer(args, "password-workers");
-        let mut rate_limits = RateLimitConfig::default();
-        for (name, budget) in [
-            ("global-requests", &mut rate_limits.global.requests),
-            ("global-upload", &mut rate_limits.global.upload),
-            (
-                "authenticated-requests",
-                &mut rate_limits.authenticated.requests,
-            ),
-            (
-                "authenticated-upload",
-                &mut rate_limits.authenticated.upload,
-            ),
-            (
-                "unauthenticated-requests",
-                &mut rate_limits.unauthenticated.requests,
-            ),
-            (
-                "unauthenticated-upload",
-                &mut rate_limits.unauthenticated.upload,
-            ),
-            ("sso-global", &mut rate_limits.sso_global),
-            ("sso-ip", &mut rate_limits.sso_ip),
-        ] {
-            *budget = Budget {
-                amount: *args.get_one(&format!("{name}-amount")).unwrap(),
-                window: seconds(args, &format!("{name}-window")),
-                burst: *args.get_one(&format!("{name}-burst")).unwrap(),
-            };
-        }
-        let state_dir = args
-            .get_one::<PathBuf>("state-dir")
-            .cloned()
-            .map(Ok)
-            .unwrap_or_else(default_state)?;
-        if !state_dir.is_absolute() {
-            return Err(io::Error::other("WAYMARK_STATE_DIR must be absolute"));
-        }
+        let core = core_config(args)?;
+        let (account_id, zone_id) = cloudflare_ids(args)?;
+        let encryption_key = encryption_key(args)?;
+        let authentication = authentication_policy(args)?;
+        let state_dir = state_dir(args)?;
         let api_token = Zeroizing::new(text(args, "api-token"));
         if api_token.is_empty() {
             return Err(io::Error::other("WAYMARK_CLOUDFLARE_API_TOKEN is required"));
         }
         Ok(Self {
-            core: CoreConfig { zone, hostname },
+            core,
             account_id,
             zone_id,
             api_token,
             state_dir,
             socket: args.get_one::<PathBuf>("socket").cloned(),
-            dashboard_dir: args.get_one::<PathBuf>("dashboard-dir").cloned(),
             docker: waymark_docker::DockerConfig {
                 socket_path: args.get_one::<PathBuf>("docker-socket").unwrap().clone(),
                 request_timeout: seconds(args, "docker-timeout"),
                 reconnect_delay: seconds(args, "docker-retry"),
             },
+            encryption_key,
             authentication,
-            rate_limits,
+            rate_limits: rate_limits(args),
             retry: seconds(args, "provider-retry"),
         })
     }
+}
+fn core_config(args: &ArgMatches) -> io::Result<CoreConfig> {
+    let zone = text(args, "zone");
+    let hostname = args
+        .get_one::<String>("hostname")
+        .cloned()
+        .unwrap_or_else(|| format!("dashboard.{zone}"));
+    waymark_protocol::validation::hostname(&zone).map_err(io::Error::other)?;
+    waymark_protocol::validation::hostname(&hostname).map_err(io::Error::other)?;
+    if hostname != zone && !hostname.ends_with(&format!(".{zone}")) {
+        return Err(io::Error::other("WAYMARK_HOSTNAME must be in WAYMARK_ZONE"));
+    }
+    Ok(CoreConfig { zone, hostname })
+}
+fn cloudflare_ids(args: &ArgMatches) -> io::Result<(String, String)> {
+    let account_id = text(args, "account-id");
+    let zone_id = text(args, "zone-id");
+    for (name, id) in [
+        ("WAYMARK_CLOUDFLARE_ACCOUNT_ID", &account_id),
+        ("WAYMARK_CLOUDFLARE_ZONE_ID", &zone_id),
+    ] {
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(io::Error::other(format!(
+                "{name} must be a 32-digit hexadecimal identifier"
+            )));
+        }
+    }
+    Ok((account_id, zone_id))
+}
+fn encryption_key(args: &ArgMatches) -> io::Result<EncryptionKey> {
+    let invalid =
+        || io::Error::other("WAYMARK_ENCRYPTION_KEY must contain a Base64-encoded 32-byte key");
+    let encoded = Zeroizing::new(text(args, "encryption-key"));
+    let decoded = Zeroizing::new(
+        data_encoding::BASE64
+            .decode(encoded.as_bytes())
+            .map_err(|_| invalid())?,
+    );
+    let key = decoded.as_slice().try_into().map_err(|_| invalid())?;
+    Ok(EncryptionKey::new(key))
+}
+fn authentication_policy(args: &ArgMatches) -> io::Result<AuthenticationPolicy> {
+    let challenge_attempts = integer(args, "challenge-attempts")
+        .try_into()
+        .map_err(|_| io::Error::other("WAYMARK_CHALLENGE_ATTEMPTS is too large"))?;
+    Ok(AuthenticationPolicy {
+        issuer: text(args, "issuer"),
+        minimum_password_length: integer(args, "password-min"),
+        maximum_password_length: integer(args, "password-max"),
+        session_lifetime: seconds(args, "session-seconds"),
+        challenge_lifetime: seconds(args, "challenge-seconds"),
+        enrollment_lifetime: seconds(args, "enrollment-seconds"),
+        installation_lifetime: seconds(args, "installation-seconds"),
+        oauth_access_token_lifetime: seconds(args, "oauth-access-token-seconds"),
+        challenge_attempts,
+        recovery_code_count: integer(args, "recovery-codes"),
+        maximum_records: integer(args, "max-records"),
+        password_workers: integer(args, "password-workers"),
+    })
+}
+fn rate_limits(args: &ArgMatches) -> RateLimitConfig {
+    let mut limits = RateLimitConfig::default();
+    let budgets = [
+        ("global-requests", &mut limits.global.requests),
+        ("global-upload", &mut limits.global.upload),
+        ("authenticated-requests", &mut limits.authenticated.requests),
+        ("authenticated-upload", &mut limits.authenticated.upload),
+        (
+            "unauthenticated-requests",
+            &mut limits.unauthenticated.requests,
+        ),
+        ("unauthenticated-upload", &mut limits.unauthenticated.upload),
+        ("sso-global", &mut limits.sso_global),
+        ("sso-ip", &mut limits.sso_ip),
+    ];
+    for (name, budget) in budgets {
+        *budget = Budget {
+            amount: *args.get_one(&format!("{name}-amount")).unwrap(),
+            window: seconds(args, &format!("{name}-window")),
+            burst: *args.get_one(&format!("{name}-burst")).unwrap(),
+        };
+    }
+    limits
+}
+fn state_dir(args: &ArgMatches) -> io::Result<PathBuf> {
+    let state_dir = args
+        .get_one::<PathBuf>("state-dir")
+        .cloned()
+        .map(Ok)
+        .unwrap_or_else(default_state)?;
+    if !state_dir.is_absolute() {
+        return Err(io::Error::other("WAYMARK_STATE_DIR must be absolute"));
+    }
+    Ok(state_dir)
 }
 fn default_state() -> io::Result<PathBuf> {
     std::env::var_os("XDG_STATE_HOME")

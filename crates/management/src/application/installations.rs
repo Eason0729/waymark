@@ -1,28 +1,28 @@
-//! Installation initialization, credential checks and revocation use cases.
+//! Installation initialization, access token checks and revocation use cases.
 mod approval;
 mod refresh;
-use super::state::*;
+use super::{error, new_id};
 use crate::Core;
-use crate::{InstallationCredential, persistence::Installation};
+use crate::{InstallationAccessToken, persistence::Installation};
 use sha2::{Digest, Sha256};
 use waymark_protocol::{CallContext, ErrorCode, OperationError, interconnect::*};
 
 impl Core {
     /// Used by Core initialization, not exposed as a remotely callable operation.
-    /// Restart reuses the original credential, including its revoked status.
+    /// Restart reuses the original access token, including its revoked status.
     pub async fn bootstrap_local(
         &self,
         name: &str,
         tunnel: Option<Tunnel>,
-    ) -> Result<InstallationCredential, OperationError> {
-        let _state = self.0.state.lock().await;
+    ) -> Result<InstallationAccessToken, OperationError> {
+        let _hub = self.0.hub.lock().await;
         self.ensure_running()?;
-        if let Some(credential) = self.0.store.local_credential().await? {
-            return Ok(credential);
+        if let Some(access_token) = self.0.store.local_access_token().await? {
+            return Ok(access_token);
         }
-        let secret = format!("wm_{}_{}", id(), id());
+        let secret = format!("wm_{}_{}", new_id(), new_id());
         let client = Installation {
-            client_id: id(),
+            client_id: new_id(),
             display_name: name.to_owned(),
             approved_at: Some(self.0.now()),
             revoked: false,
@@ -36,7 +36,7 @@ impl Core {
                 tunnel,
             )
             .await?;
-        Ok(InstallationCredential {
+        Ok(InstallationAccessToken {
             client_id: client.client_id,
             access_token: secret,
             expires_at: None,
@@ -49,7 +49,7 @@ impl Core {
         acting_user_id: &str,
         client_id: &str,
     ) -> Result<(), OperationError> {
-        let mut state = self.0.state.lock().await;
+        let mut hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
         let client = self
             .0
@@ -60,26 +60,23 @@ impl Core {
         if client.revoked {
             return Ok(());
         }
-        let revision = state.authentication_version + 1;
-        self.0.store.revoke_client(client_id, revision).await?;
-        state.authentication_version = revision;
-        self.0
-            .connections
-            .lock()
-            .expect("connections")
-            .retain(|(id, connection)| {
-                if id == client_id {
-                    connection.cancel();
-                    false
-                } else {
-                    !connection.is_cancelled()
-                }
-            });
-        if let Some(session) = state.sessions.get(client_id) {
-            session.stop(error(ErrorCode::Unauthenticated, "credential_revoked"));
+        let version = hub.authentication_version + 1;
+        self.0.store.revoke_client(client_id, version).await?;
+        self.close_connections(client_id);
+        if let Some(session) = hub.sessions.get(client_id) {
+            session.stop(error(ErrorCode::Unauthenticated, "access_token_revoked"));
         }
-        Self::notify_authentication(&mut state);
+        hub.publish_authentication_version(version);
         Ok(())
+    }
+
+    /// Cancel the client's authenticated transports and forget already-closed ones.
+    fn close_connections(&self, client_id: &str) {
+        let mut connections = self.0.connections.lock().expect("connections");
+        for (_, connection) in connections.iter().filter(|(id, _)| id == client_id) {
+            connection.cancel();
+        }
+        connections.retain(|(_, connection)| !connection.is_cancelled());
     }
 
     pub(crate) async fn authenticate_client(
@@ -103,16 +100,16 @@ impl Core {
                 .store
                 .client(&client_id)
                 .await?
-                .ok_or_else(|| error(ErrorCode::Unauthenticated, "credential_invalid"))?;
+                .ok_or_else(|| error(ErrorCode::Unauthenticated, "access_token_invalid"))?;
             if client.revoked {
-                return Err(error(ErrorCode::Unauthenticated, "credential_revoked"));
+                return Err(error(ErrorCode::Unauthenticated, "access_token_revoked"));
             }
             return Ok(client);
         }
-        self.authenticate_presented_credential(context).await
+        self.authenticate_presented_access_token(context).await
     }
 
-    async fn authenticate_presented_credential(
+    async fn authenticate_presented_access_token(
         &self,
         context: &CallContext,
     ) -> Result<Installation, OperationError> {
@@ -120,24 +117,24 @@ impl Core {
             return Err(error(ErrorCode::Unavailable, "call_cancelled"));
         }
         let secret = context
-            .credential
+            .access_token
             .as_ref()
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| error(ErrorCode::Unauthenticated, "credential_invalid"))?;
+            .ok_or_else(|| error(ErrorCode::Unauthenticated, "access_token_invalid"))?;
         let (client, expires_at) = self
             .0
             .store
-            .client_by_credential(
+            .client_by_access_token(
                 &Sha256::digest(secret.as_bytes()),
                 super::authentication::now(self),
             )
             .await?
-            .ok_or_else(|| error(ErrorCode::Unauthenticated, "credential_invalid"))?;
+            .ok_or_else(|| error(ErrorCode::Unauthenticated, "access_token_invalid"))?;
         if client.revoked {
-            return Err(error(ErrorCode::Unauthenticated, "credential_revoked"));
+            return Err(error(ErrorCode::Unauthenticated, "access_token_revoked"));
         }
         if expires_at.is_some_and(|expiry| expiry <= super::authentication::now(self)) {
-            return Err(error(ErrorCode::Unauthenticated, "credential_expired"));
+            return Err(error(ErrorCode::Unauthenticated, "access_token_expired"));
         }
         Ok(client)
     }
@@ -148,10 +145,10 @@ impl waymark_protocol::ClientAuthentication for Core {
         &self,
         context: CallContext,
     ) -> Result<CallContext, OperationError> {
-        let _state = self.0.state.lock().await;
-        let client = self.authenticate_presented_credential(&context).await?;
+        let _hub = self.0.hub.lock().await;
+        let client = self.authenticate_presented_access_token(&context).await?;
         let context = CallContext {
-            credential: context.credential,
+            access_token: context.access_token,
             cancellation: self.0.shutdown.child_token(),
         };
         let mut connections = self.0.connections.lock().expect("connections");

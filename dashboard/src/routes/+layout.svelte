@@ -38,6 +38,11 @@
 		<nav aria-label="Main navigation">
 			<a href="/" class:active={page.url.pathname === '/'}>Installations</a>
 			<a href="/domains" class:active={page.url.pathname.startsWith('/domains')}>Domains</a>
+			{#if session.user.admin}<a href="/users" class:active={page.url.pathname.startsWith('/users')}
+					>Users</a
+				>{/if}
+			<a href="/access" class:active={page.url.pathname === '/access'}>MCP access</a>
+			<a href="/account" class:active={page.url.pathname === '/account'}>Account security</a>
 		</nav>
 		<div class="account">
 			<span>{session.user.name}</span><button class="quiet" onclick={logout} disabled={signingOut}

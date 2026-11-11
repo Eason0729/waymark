@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,7 +11,7 @@ use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark_management::{
     Core, CoreConfig,
-    authentication::{AccountOperation, AuthenticationConfig},
+    authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey},
 };
 use waymark_protocol::{CallContext, ClientAuthentication, Interconnect, Tunnel};
 
@@ -20,10 +21,14 @@ fn config() -> CoreConfig {
         hostname: "login.example.test".into(),
     }
 }
-fn policy() -> AuthenticationConfig {
-    let mut config = AuthenticationConfig::new([73; 32]);
-    config.installation_lifetime = Duration::from_secs(600);
-    config
+fn key() -> EncryptionKey {
+    EncryptionKey::new([73; 32])
+}
+fn policy() -> AuthenticationPolicy {
+    AuthenticationPolicy {
+        installation_lifetime: Duration::from_secs(600),
+        ..AuthenticationPolicy::default()
+    }
 }
 async fn open(path: Option<&Path>) -> Core {
     match path {
@@ -47,7 +52,7 @@ impl Fixture {
     async fn new(path: Option<&Path>) -> Self {
         let core = open(path).await;
         let password = core
-            .initialize_authentication(policy())
+            .initialize_authentication(key(), policy())
             .await
             .unwrap()
             .unwrap()
@@ -192,7 +197,19 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
         .0,
         StatusCode::UNAUTHORIZED
     );
-    f.core.mutate_account(&f.session, AccountOperation::Create, serde_json::from_value(json!({"request_id":"ordinary","name":"ordinary","password":"An ordinary password","admin":false})).unwrap()).await.unwrap();
+    let request = AccountRequest {
+        request_id: "ordinary".into(),
+        proof: None,
+        command: AccountCommand::EnrollUser {
+            name: "ordinary".into(),
+            password: "An ordinary password".into(),
+            admin: false,
+        },
+    };
+    f.core
+        .execute_account_command(&f.session, request)
+        .await
+        .unwrap();
     let ordinary = f
         .core
         .sign_in("ordinary", "An ordinary password", None)
@@ -259,10 +276,10 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(confirmation["client_id"], id);
     assert_eq!(confirm(&f.router, token).await.1, confirmation);
-    for credential in [token, confirmation["refresh_token"].as_str().unwrap()] {
+    for access_token in [token, confirmation["refresh_token"].as_str().unwrap()] {
         assert!(
             f.core
-                .authenticate_connection(CallContext::with_credential(credential))
+                .authenticate_connection(CallContext::with_access_token(access_token))
                 .await
                 .is_err()
         );
@@ -368,7 +385,7 @@ async fn concurrent_confirmation_is_atomic_and_the_secret_survives_restart_encry
     let second = open(Some(&path)).await;
     assert!(
         second
-            .initialize_authentication(policy())
+            .initialize_authentication(key(), policy())
             .await
             .unwrap()
             .is_none()
@@ -428,7 +445,7 @@ async fn concurrent_confirmation_is_atomic_and_the_secret_survives_restart_encry
     let restarted = open(Some(&path)).await;
     assert!(
         restarted
-            .initialize_authentication(policy())
+            .initialize_authentication(key(), policy())
             .await
             .unwrap()
             .is_none()
@@ -553,7 +570,10 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
         .unwrap();
     legacy.close().await.unwrap();
     let restarted = open(Some(&path)).await;
-    restarted.initialize_authentication(policy()).await.unwrap();
+    restarted
+        .initialize_authentication(key(), policy())
+        .await
+        .unwrap();
     assert_eq!(
         restarted
             .installation(&session, id)
@@ -650,7 +670,7 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
     );
     let old = f
         .core
-        .authenticate_connection(CallContext::with_credential(
+        .authenticate_connection(CallContext::with_access_token(
             first["access_token"].as_str().unwrap(),
         ))
         .await
@@ -679,7 +699,7 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
     for response in [&first, &second] {
         let connection = f
             .core
-            .authenticate_connection(CallContext::with_credential(
+            .authenticate_connection(CallContext::with_access_token(
                 response["access_token"].as_str().unwrap(),
             ))
             .await
@@ -733,7 +753,10 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
         .1;
     let initial = confirmed["refresh_token"].as_str().unwrap();
     let other = open(Some(&path)).await;
-    other.initialize_authentication(policy()).await.unwrap();
+    other
+        .initialize_authentication(key(), policy())
+        .await
+        .unwrap();
     let (a, b) = tokio::join!(
         f.core.refresh_installation(initial, "first"),
         other.refresh_installation(initial, "first")
@@ -781,7 +804,10 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
     drop(other);
     drop(f);
     let restarted = open(Some(&path)).await;
-    restarted.initialize_authentication(policy()).await.unwrap();
+    restarted
+        .initialize_authentication(key(), policy())
+        .await
+        .unwrap();
     assert_eq!(
         restarted
             .refresh_installation(token, request)
@@ -821,7 +847,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     let first = f.core.refresh_installation(initial, "first").await.unwrap();
     let old = f
         .core
-        .authenticate_connection(CallContext::with_credential(
+        .authenticate_connection(CallContext::with_access_token(
             first["access_token"].as_str().unwrap(),
         ))
         .await
@@ -836,7 +862,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
         .unwrap();
     let newer = f
         .core
-        .authenticate_connection(CallContext::with_credential(
+        .authenticate_connection(CallContext::with_access_token(
             second["access_token"].as_str().unwrap(),
         ))
         .await
@@ -849,7 +875,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     let mut api = waymark_interconnect::in_process(f.core.clone());
     assert_eq!(
         api.authenticate(
-            old.request(waymark_protocol::SsoToken {
+            old.request(waymark_protocol::Token {
                 token: "unknown".into()
             })
             .unwrap()
@@ -857,12 +883,12 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
         .await
         .unwrap_err()
         .message(),
-        "session_invalid"
+        "token_invalid"
     );
     assert!(!newer.cancellation.is_cancelled());
     assert!(
         f.core
-            .authenticate_connection(CallContext::with_credential(
+            .authenticate_connection(CallContext::with_access_token(
                 first["access_token"].as_str().unwrap()
             ))
             .await
@@ -870,7 +896,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     );
     let still_valid = f
         .core
-        .authenticate_connection(CallContext::with_credential(
+        .authenticate_connection(CallContext::with_access_token(
             second["access_token"].as_str().unwrap(),
         ))
         .await
@@ -881,7 +907,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     assert!(still_valid.cancellation.is_cancelled());
     assert!(
         f.core
-            .authenticate_connection(CallContext::with_credential(
+            .authenticate_connection(CallContext::with_access_token(
                 second["access_token"].as_str().unwrap()
             ))
             .await
@@ -975,13 +1001,13 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
             tokio::time::advance(Duration::from_secs(7 * 86400 + 1)).await;
             tokio::time::resume();
             assert_eq!(
-                api.authenticate(tonic::Request::new(waymark_protocol::SsoToken {
+                api.authenticate(tonic::Request::new(waymark_protocol::Token {
                     token: "unknown".into()
                 }))
                 .await
                 .unwrap_err()
                 .message(),
-                "session_invalid"
+                "token_invalid"
             );
             assert!(
                 tokio::time::timeout(Duration::from_millis(20), events.message())
@@ -1049,7 +1075,10 @@ async fn concurrent_opposite_decisions_cannot_change_the_first_decision() {
     let issued = install(&f.router).await;
     let id = issued["id"].as_str().unwrap();
     let other = open(Some(&path)).await;
-    other.initialize_authentication(policy()).await.unwrap();
+    other
+        .initialize_authentication(key(), policy())
+        .await
+        .unwrap();
     let (approved, denied) = tokio::join!(
         f.core
             .decide_installation(&f.session, id, true, Some("Development laptop"), "approve"),
@@ -1077,7 +1106,7 @@ async fn upgrading_client_credentials_preserves_local_access_routes_and_foreign_
     let dir = directory();
     let path = dir.path().join("core.db");
     let f = Fixture::new(Some(&path)).await;
-    let credential = f
+    let access_token = f
         .core
         .bootstrap_local(
             "local",
@@ -1088,7 +1117,7 @@ async fn upgrading_client_credentials_preserves_local_access_routes_and_foreign_
         )
         .await
         .unwrap();
-    let context = CallContext::with_credential(credential.access_token.clone());
+    let context = CallContext::with_access_token(access_token.access_token.clone());
     let route = f
         .core
         .add_route(
@@ -1124,7 +1153,7 @@ async fn upgrading_client_credentials_preserves_local_access_routes_and_foreign_
     let restarted = open(Some(&path)).await;
     assert!(
         restarted
-            .initialize_authentication(policy())
+            .initialize_authentication(key(), policy())
             .await
             .unwrap()
             .is_none()
@@ -1135,7 +1164,7 @@ async fn upgrading_client_credentials_preserves_local_access_routes_and_foreign_
             .await
             .unwrap()
             .access_token,
-        credential.access_token
+        access_token.access_token
     );
     assert_eq!(
         restarted
@@ -1260,7 +1289,9 @@ async fn installation_http_validates_inputs_and_uses_shared_public_limits() {
     let core = Core::in_memory_with_limiter(config(), waymark_http::RateLimiter::new(limits))
         .await
         .unwrap();
-    core.initialize_authentication(policy()).await.unwrap();
+    core.initialize_authentication(key(), policy())
+        .await
+        .unwrap();
     let router = waymark_management::http::router(core.clone());
     assert_eq!(
         call(&router, "POST", "/interconnect/install", None, None, false)

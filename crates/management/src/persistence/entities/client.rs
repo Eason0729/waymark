@@ -1,6 +1,6 @@
 use sea_orm::entity::prelude::*;
 
-/// Approved installation, client-credential hash and installation-specific tunnel access.
+/// Approved installation, access-token hash and installation-specific tunnel access.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "clients")]
 pub struct Model {
@@ -10,8 +10,8 @@ pub struct Model {
     pub approved_seconds: Option<i64>,
     pub approved_nanos: Option<i32>,
     pub revoked: bool,
-    #[sea_orm(unique)]
-    pub credential_hash: Option<Vec<u8>>,
+    #[sea_orm(unique, column_name = "credential_hash")]
+    pub access_token_hash: Option<Vec<u8>>,
     #[sea_orm(unique)]
     pub refresh_token_hash: Option<Vec<u8>>,
     pub tunnel_id: Option<String>,

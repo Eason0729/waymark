@@ -12,7 +12,10 @@ use std::{
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 
 // Reuse the provider's HTTP fixture so production provider operations run unchanged.
 #[allow(dead_code)]
@@ -160,16 +163,19 @@ async fn core_serves_its_bundled_dashboard_over_unix_and_reuses_state_after_rest
         .await
         .unwrap();
         assert!(
-            core.initialize_authentication(AuthenticationConfig::new([42; 32]))
-                .await
-                .unwrap()
-                .is_none()
+            core.initialize_authentication(
+                EncryptionKey::new([42; 32]),
+                AuthenticationPolicy::default()
+            )
+            .await
+            .unwrap()
+            .is_none()
         );
-        let credential = core.bootstrap_local("Core", None).await.unwrap();
+        let access_token = core.bootstrap_local("Core", None).await.unwrap();
         if let Some(id) = &installation {
-            assert_eq!(&credential.client_id, id);
+            assert_eq!(&access_token.client_id, id);
         } else {
-            installation = Some(credential.client_id);
+            installation = Some(access_token.client_id);
         }
         core.shutdown().await.unwrap();
         drop(core);
@@ -222,7 +228,6 @@ fn environment_settings_have_defaults_and_secret_validation_does_not_echo_values
     let config = settings(dir.path());
     assert_eq!(config.core.hostname, "dashboard.example.test");
     assert!(config.socket.is_none());
-    assert!(config.dashboard_dir.is_none());
     assert_eq!(config.authentication.minimum_password_length, 12);
     let args = config::command()
         .try_get_matches_from([

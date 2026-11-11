@@ -1,5 +1,5 @@
 //! Process lifetime, initialization and supervised application tasks.
-use super::state::*;
+use super::{InterconnectHub, error};
 use crate::{Core, CoreConfig, persistence::Store};
 use futures_util::FutureExt;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
@@ -8,14 +8,15 @@ use tokio::time::Instant;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use waymark_protocol::{ErrorCode, OperationError, validation};
 
-/// Persistence, coordinated runtime state and task ownership shared by service handles.
-/// The last owner requests cancellation; service shutdown waits for owned tasks to finish.
-pub(crate) struct Inner {
+/// Everything a `Core` handle shares: configuration, persistence, the Interconnect hub and
+/// supervised tasks. The last handle requests cancellation; shutdown waits for owned tasks.
+pub(crate) struct CoreContext {
     pub config: CoreConfig,
     pub limiter: waymark_http::RateLimiter,
     pub authentication: std::sync::OnceLock<super::authentication::Authentication>,
     pub store: Store,
-    pub state: Mutex<State>,
+    /// Also orders every write with the notifications it causes; see `transact_authentication`.
+    pub hub: Mutex<InterconnectHub>,
     // Cancellation tokens identify authenticated transports without exposing identity on the wire.
     pub connections: std::sync::Mutex<Vec<(String, CancellationToken)>>,
     pub tasks: TaskTracker,
@@ -27,13 +28,13 @@ pub(crate) struct Inner {
     pub provider_changed: Arc<tokio::sync::Notify>,
 }
 
-impl Inner {
+impl CoreContext {
     pub fn now(&self) -> std::time::SystemTime {
         self.wall_start + self.instant_start.elapsed()
     }
 }
 
-impl Drop for Inner {
+impl Drop for CoreContext {
     fn drop(&mut self) {
         self.shutdown.cancel();
     }
@@ -49,21 +50,22 @@ impl Core {
     }
 
     pub(crate) fn spawn_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
-        let weak = Arc::downgrade(&self.0);
+        let core = Arc::downgrade(&self.0);
         let shutdown = self.0.shutdown.clone();
         self.0.tasks.spawn(async move {
-            if std::panic::AssertUnwindSafe(task)
+            let panicked = std::panic::AssertUnwindSafe(task)
                 .catch_unwind()
                 .await
-                .is_err()
-            {
-                if let Some(inner) = weak.upgrade() {
-                    Core(inner)
-                        .fail(error(ErrorCode::Internal, "background_task_failed"))
-                        .await;
-                }
-                shutdown.cancel();
+                .is_err();
+            if !panicked {
+                return;
             }
+            if let Some(context) = core.upgrade() {
+                Core(context)
+                    .fail(error(ErrorCode::Internal, "background_task_failed"))
+                    .await;
+            }
+            shutdown.cancel();
         });
     }
 
@@ -110,7 +112,7 @@ impl Core {
         {
             return Err(error(ErrorCode::InvalidArgument, "hostname_outside_zone"));
         }
-        let persisted = store.load_state().await?;
+        let persisted = store.load_startup_records().await?;
         let registrations: BTreeMap<_, _> = persisted
             .registrations
             .into_iter()
@@ -122,18 +124,13 @@ impl Core {
         {
             return Err(error(ErrorCode::AlreadyExists, "hostname_used"));
         }
-        let state = State {
-            registrations,
-            sessions: BTreeMap::new(),
-            authentication_version: persisted.authentication_version,
-            activations: BTreeMap::new(),
-        };
-        let service = Self(Arc::new(Inner {
+        let hub = InterconnectHub::new(registrations, persisted.authentication_version);
+        let service = Self(Arc::new(CoreContext {
             config,
             limiter,
             authentication: std::sync::OnceLock::new(),
             store,
-            state: Mutex::new(state),
+            hub: Mutex::new(hub),
             connections: Default::default(),
             tasks: TaskTracker::new(),
             shutdown: CancellationToken::new(),
@@ -152,11 +149,11 @@ impl Core {
             .lock()
             .expect("failure lock")
             .get_or_insert_with(|| reason.clone());
-        let mut state = self.0.state.lock().await;
-        for session in state.sessions.values() {
+        let mut hub = self.0.hub.lock().await;
+        for session in hub.sessions.values() {
             session.stop(reason.clone());
         }
-        state.sessions.clear();
+        hub.sessions.clear();
         for (_, connection) in self.0.connections.lock().expect("connections").iter() {
             connection.cancel();
         }

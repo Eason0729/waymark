@@ -1,21 +1,38 @@
 use std::{
     env,
-    ffi::OsStr,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-/// Configures Go with its build cache and scratch files inside Cargo's build output directory.
-fn go_command(go: &OsStr, root: &Path, out: &Path) -> Command {
-    let mut command = Command::new(go);
-    command
-        .env("GOWORK", "off")
-        .env("GOCACHE", out.join("go-cache"))
-        .env("GOTMPDIR", out.join("tmp"))
-        .env("TMPDIR", out.join("tmp"))
-        .current_dir(root.join("go"));
-    command
+/// Inputs Cargo passes to this build script, shared by every build step.
+struct BuildEnvironment {
+    go: OsString,
+    root: PathBuf,
+    out: PathBuf,
+}
+
+impl BuildEnvironment {
+    fn from_cargo() -> Self {
+        Self {
+            go: env::var_os("GO").unwrap_or_else(|| "go".into()),
+            root: PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir")),
+            out: PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR")),
+        }
+    }
+
+    /// Configures Go with its build cache and scratch files inside Cargo's build output directory.
+    fn go_command(&self) -> Command {
+        let mut command = Command::new(&self.go);
+        command
+            .env("GOWORK", "off")
+            .env("GOCACHE", self.out.join("go-cache"))
+            .env("GOTMPDIR", self.out.join("tmp"))
+            .env("TMPDIR", self.out.join("tmp"))
+            .current_dir(self.root.join("go"));
+        command
+    }
 }
 
 fn run(command: &mut Command, operation: &str) {
@@ -25,7 +42,7 @@ fn run(command: &mut Command, operation: &str) {
     assert!(status.success(), "{operation} failed: {status}");
 }
 
-fn copy_tree(source: &std::path::Path, destination: &std::path::Path) {
+fn copy_tree(source: &Path, destination: &Path) {
     fs::create_dir_all(destination).expect("create staged upstream source");
     for entry in fs::read_dir(source).expect("read upstream source") {
         let entry = entry.expect("upstream source entry");
@@ -43,6 +60,22 @@ fn copy_tree(source: &std::path::Path, destination: &std::path::Path) {
 }
 
 fn main() {
+    declare_rerun_triggers();
+    let arch = go_arch();
+    let build = BuildEnvironment::from_cargo();
+    fs::create_dir_all(build.out.join("tmp")).expect("create build-local temporary directory");
+    let staged = stage_cloudflared_module(&build);
+    patch_observer(&build, &staged);
+    let modfile = write_staged_modfile(&build, &staged);
+    if env::var_os("WAYMARK_GO_TEST").is_some() {
+        test_go_connector(&build, &modfile);
+    }
+    build_c_archive(&build, arch, &modfile);
+    generate_bindings(&build);
+    link_c_archive(&build);
+}
+
+fn declare_rerun_triggers() {
     for input in [
         "include/waymark_cloudflared.h",
         "go",
@@ -61,23 +94,32 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={variable}");
     }
+}
+
+/// The Go architecture name for Cargo's target.
+fn go_arch() -> &'static str {
     let target = env::var("TARGET").expect("TARGET");
-    let arch = match target.as_str() {
+    match target.as_str() {
         "x86_64-unknown-linux-gnu" => "amd64",
         "aarch64-unknown-linux-gnu" => "arm64",
         _ => {
             panic!("cloudflared-sys supports Linux GNU x86_64/aarch64; unsupported target {target}")
         }
-    };
-    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
-    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    fs::create_dir_all(out.join("tmp")).expect("create build-local temporary directory");
-    let go = env::var_os("GO").unwrap_or_else(|| "go".into());
+    }
+}
+
+/// Download the pinned cloudflared module and copy it to a writable directory.
+/// Go forbids overlays inside its immutable module cache. Stage only this
+/// pinned module under OUT_DIR; dependencies remain in the normal cache.
+fn stage_cloudflared_module(build: &BuildEnvironment) -> PathBuf {
     run(
-        go_command(&go, &root, &out).args(["mod", "download", "github.com/cloudflare/cloudflared"]),
+        build
+            .go_command()
+            .args(["mod", "download", "github.com/cloudflare/cloudflared"]),
         "download pinned cloudflared module",
     );
-    let module = go_command(&go, &root, &out)
+    let module = build
+        .go_command()
         .args(["list", "-m", "-json", "github.com/cloudflare/cloudflared"])
         .output()
         .expect("locate pinned cloudflared module; install Go 1.27.3 or newer");
@@ -92,43 +134,58 @@ fn main() {
             .as_str()
             .expect("run go mod download before an offline build"),
     );
-    // Go forbids overlays inside its immutable module cache. Stage only this
-    // pinned module under OUT_DIR; dependencies remain in the normal cache.
-    let staged = out.join("cloudflared-source");
+    let staged = build.out.join("cloudflared-source");
     copy_tree(&module_dir, &staged);
+    staged
+}
+
+/// Apply the observer lifetime patch to the staged module.
+fn patch_observer(build: &BuildEnvironment, staged: &Path) {
     let source = staged.join("connection/observer.go");
-    let patched = out.join("observer.go");
+    let patched = build.out.join("observer.go");
     run(
         Command::new("patch")
-            .env("TMPDIR", out.join("tmp"))
+            .env("TMPDIR", build.out.join("tmp"))
             .arg("--silent")
             .arg("--output")
             .arg(&patched)
             .arg(&source)
-            .arg(root.join("patches/observer.patch")),
+            .arg(build.root.join("patches/observer.patch")),
         "apply pinned observer lifetime patch",
     );
     fs::copy(&patched, &source).expect("install observer lifetime patch");
-    let modfile = out.join("waymark.mod");
-    let mut manifest = fs::read_to_string(root.join("go/go.mod")).expect("read locked Go module");
+}
+
+/// Write a module file that replaces cloudflared with the staged copy, plus its lockfile.
+fn write_staged_modfile(build: &BuildEnvironment, staged: &Path) -> PathBuf {
+    let modfile = build.out.join("waymark.mod");
+    let mut manifest =
+        fs::read_to_string(build.root.join("go/go.mod")).expect("read locked Go module");
     manifest.push_str(&format!(
         "\nreplace github.com/cloudflare/cloudflared => {}\n",
         staged.display()
     ));
     fs::write(&modfile, manifest).expect("write staged Go module");
-    fs::copy(root.join("go/go.sum"), modfile.with_extension("sum")).expect("stage Go lockfile");
-    if env::var_os("WAYMARK_GO_TEST").is_some() {
-        run(
-            go_command(&go, &root, &out)
-                .args(["test", "-race", "-mod=readonly", "-modfile"])
-                .arg(&modfile)
-                .arg("./..."),
-            "test Go connector lifecycle with the production observer patch",
-        );
-    }
+    fs::copy(build.root.join("go/go.sum"), modfile.with_extension("sum"))
+        .expect("stage Go lockfile");
+    modfile
+}
+
+fn test_go_connector(build: &BuildEnvironment, modfile: &Path) {
+    run(
+        build
+            .go_command()
+            .args(["test", "-race", "-mod=readonly", "-modfile"])
+            .arg(modfile)
+            .arg("./..."),
+        "test Go connector lifecycle with the production observer patch",
+    );
+}
+
+fn build_c_archive(build: &BuildEnvironment, arch: &str, modfile: &Path) {
     let compiler = cc::Build::new().cargo_metadata(false).get_compiler();
-    let mut build = go_command(&go, &root, &out);
-    build
+    let mut command = build.go_command();
+    command
         .env("CGO_ENABLED", "1")
         .env("GOOS", "linux")
         .env("GOARCH", arch)
@@ -141,11 +198,18 @@ fn main() {
             "-buildmode=c-archive",
             "-modfile",
         ])
-        .arg(&modfile)
+        .arg(modfile)
         .arg("-o")
-        .arg(out.join("libwaymark_cloudflared.a"))
-        .arg(".");
-    run(&mut build, "build embedded cloudflared C archive");
+        .arg(build.out.join("libwaymark_cloudflared.a"));
+    // Cargo's release profile disables debug information; Go otherwise keeps its full DWARF.
+    if env::var("DEBUG").as_deref() == Ok("false") {
+        command.arg("-ldflags=-w");
+    }
+    command.arg(".");
+    run(&mut command, "build embedded cloudflared C archive");
+}
+
+fn generate_bindings(build: &BuildEnvironment) {
     bindgen::Builder::default()
         .formatter(bindgen::Formatter::None)
         .header("include/waymark_cloudflared.h")
@@ -155,9 +219,12 @@ fn main() {
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("generate tunnel Rust bindings; install libclang")
-        .write_to_file(out.join("bindings.rs"))
+        .write_to_file(build.out.join("bindings.rs"))
         .expect("write tunnel Rust bindings");
-    println!("cargo:rustc-link-search=native={}", out.display());
+}
+
+fn link_c_archive(build: &BuildEnvironment) {
+    println!("cargo:rustc-link-search=native={}", build.out.display());
     println!("cargo:rustc-link-lib=static=waymark_cloudflared");
     for library in ["pthread", "dl", "m", "resolv"] {
         println!("cargo:rustc-link-lib={library}");

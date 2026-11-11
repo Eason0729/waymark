@@ -37,7 +37,7 @@ impl Interconnect for Core {
     }
     async fn authenticate(
         &self,
-        request: tonic::Request<SsoToken>,
+        request: tonic::Request<Token>,
     ) -> Result<tonic::Response<Authentication>, tonic::Status> {
         let context = CallContext::from_request(&request)?;
         let output = self
@@ -47,7 +47,7 @@ impl Interconnect for Core {
     }
     async fn logout(
         &self,
-        request: tonic::Request<SsoToken>,
+        request: tonic::Request<Token>,
     ) -> Result<tonic::Response<()>, tonic::Status> {
         let context = CallContext::from_request(&request)?;
         self.logout_token(context, request.into_inner()).await?;

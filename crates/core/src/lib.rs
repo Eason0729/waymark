@@ -1,5 +1,6 @@
 //! Core executable composition. Deployment settings live in environment variables.
 mod config;
+mod dashboard;
 mod runtime;
 use std::io;
 

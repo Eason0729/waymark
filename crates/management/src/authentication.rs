@@ -3,10 +3,19 @@ use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-/// Deployment policy. Keep the encryption key outside the database and reuse it after restart.
+/// Secret used to encrypt TOTP secrets and stored retry results, and to key recovery-code
+/// digests. Keep it outside the database and reuse it after restart.
 #[derive(Clone)]
-pub struct AuthenticationConfig {
-    pub encryption_key: Zeroizing<[u8; 32]>,
+pub struct EncryptionKey(pub(crate) Zeroizing<[u8; 32]>);
+impl EncryptionKey {
+    pub fn new(bytes: [u8; 32]) -> Self {
+        Self(Zeroizing::new(bytes))
+    }
+}
+
+/// Deployment limits and lifetimes for accounts, sign-in, TOTP enrollment and installations.
+#[derive(Clone)]
+pub struct AuthenticationPolicy {
     pub issuer: String,
     pub minimum_password_length: usize,
     pub maximum_password_length: usize,
@@ -14,15 +23,15 @@ pub struct AuthenticationConfig {
     pub challenge_lifetime: Duration,
     pub enrollment_lifetime: Duration,
     pub installation_lifetime: Duration,
+    pub oauth_access_token_lifetime: Duration,
     pub challenge_attempts: u32,
     pub recovery_code_count: usize,
     pub maximum_records: usize,
     pub password_workers: usize,
 }
-impl AuthenticationConfig {
-    pub fn new(encryption_key: [u8; 32]) -> Self {
+impl Default for AuthenticationPolicy {
+    fn default() -> Self {
         Self {
-            encryption_key: Zeroizing::new(encryption_key),
             issuer: "Waymark".into(),
             minimum_password_length: 12,
             maximum_password_length: 1024,
@@ -30,10 +39,40 @@ impl AuthenticationConfig {
             challenge_lifetime: Duration::from_secs(300),
             enrollment_lifetime: Duration::from_secs(600),
             installation_lifetime: Duration::from_secs(600),
+            oauth_access_token_lifetime: Duration::from_secs(3600),
             challenge_attempts: 5,
             recovery_code_count: 10,
             maximum_records: 10000,
             password_workers: 2,
+        }
+    }
+}
+impl AuthenticationPolicy {
+    const MAXIMUM_LIFETIME: Duration = Duration::from_secs(366 * 86400);
+
+    pub(crate) fn validate(&self) -> AuthResult<()> {
+        let lifetimes = [
+            self.session_lifetime,
+            self.challenge_lifetime,
+            self.enrollment_lifetime,
+            self.installation_lifetime,
+            self.oauth_access_token_lifetime,
+        ];
+        let valid = (1..=4096).contains(&self.minimum_password_length)
+            // The maximum must admit a generated bootstrap password of at least 43 characters.
+            && (self.minimum_password_length.max(43)..=4096).contains(&self.maximum_password_length)
+            && !self.issuer.is_empty()
+            && (1..=100).contains(&self.recovery_code_count)
+            && self.challenge_attempts > 0
+            && (1..=32).contains(&self.password_workers)
+            && self.maximum_records > 0
+            && lifetimes
+                .iter()
+                .all(|d| (1..=Self::MAXIMUM_LIFETIME.as_secs()).contains(&d.as_secs()));
+        if valid {
+            Ok(())
+        } else {
+            Err(AuthError::new(400, "authentication_policy_invalid"))
         }
     }
 }
@@ -76,12 +115,12 @@ pub struct User {
     pub admin: bool,
     pub disabled: bool,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct AccountSecurity {
     pub totp_enabled: bool,
     pub recovery_codes_remaining: usize,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Session {
     pub id: String,
     pub user_id: String,
@@ -89,7 +128,9 @@ pub struct Session {
     pub expires_at: String,
     pub revoked: bool,
 }
-#[derive(Deserialize, Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+/// Re-authentication for sensitive commands: the acting user's password and, when MFA is
+/// active, exactly one TOTP or recovery code.
+#[derive(Deserialize, Serialize, utoipa::ToSchema, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub struct Proof {
     pub password: String,
@@ -98,38 +139,81 @@ pub struct Proof {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_code: Option<String>,
 }
-#[derive(Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-#[serde(deny_unknown_fields)]
-pub struct SecurityMutation {
+/// A dashboard account command with its idempotency key and re-authentication proof.
+///
+/// `request_id` is the idempotency key: a retry of the same request returns the stored result,
+/// and reusing the key for a different request fails with `request_id_reused`.
+#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub struct AccountRequest {
     pub request_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub proof: Option<Proof>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub password: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_password: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub totp: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub admin: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub disabled: Option<bool>,
+    pub command: AccountCommand,
 }
-#[derive(Clone, Debug, Serialize)]
-pub enum AccountOperation {
-    Create,
-    Status(String),
-    ResetPassword(String),
-    ResetMfa(String),
-    Password,
-    BeginTotp,
-    ConfirmTotp(String),
-    CancelTotp(String),
+
+/// Account and security commands available from the dashboard (Command pattern).
+/// `application::accounts` executes each one in a single authentication transaction.
+#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+pub enum AccountCommand {
+    /// An administrator enrolls a new user.
+    EnrollUser {
+        name: String,
+        password: String,
+        admin: bool,
+    },
+    /// An administrator changes another user's administrator or disabled status.
+    ChangeStatus {
+        user_id: String,
+        admin: Option<bool>,
+        disabled: Option<bool>,
+    },
+    DeleteUser {
+        user_id: String,
+    },
+    ResetPassword {
+        user_id: String,
+        password: String,
+    },
+    ResetMfa {
+        user_id: String,
+    },
+    /// The acting user changes their own password.
+    ChangePassword {
+        new_password: String,
+    },
+    EnrollTotp,
+    ConfirmTotp {
+        enrollment_id: String,
+        totp: String,
+    },
+    CancelTotp {
+        enrollment_id: String,
+    },
     DisableTotp,
     ReplaceRecoveryCodes,
-    RevokeSession(String),
+    RevokeSession {
+        session_id: String,
+    },
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct TotpEnrollment {
+    pub id: String,
+    pub expires_at: String,
+    pub secret: String,
+    pub uri: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct RecoveryCode {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    pub used: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct RecoveryCodes {
+    pub security: AccountSecurity,
+    pub codes: Vec<RecoveryCode>,
 }
 
 /// Bootstrap delivery is deliberately not Debug or Serialize. The process prints it once.

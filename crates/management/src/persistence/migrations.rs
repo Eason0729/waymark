@@ -16,6 +16,8 @@ impl MigratorTrait for Migrator {
             Box::new(InstallationNames),
             Box::new(RefreshTokens),
             Box::new(RouteActivity),
+            Box::new(OAuthConsent),
+            Box::new(OAuthAccessTokens),
         ]
     }
 }
@@ -43,7 +45,7 @@ impl MigrationTrait for RelationalState {
             user::Entity,
             tunnel::Entity,
             client::Entity,
-            local_credential::Entity
+            local_access_token::Entity
         );
         manager
             .get_connection()
@@ -151,7 +153,11 @@ impl MigrationTrait for Domains {
         let db = manager.get_connection();
         let schema = Schema::new(DbBackend::Sqlite);
         macro_rules! create { ($($entity:path),*) => {$(manager.create_table(schema.create_table_from_entity($entity).to_owned()).await?;)*}; }
-        create!(registration::Entity, route::Entity, provider_work::Entity);
+        create!(
+            registration::Entity,
+            registration_path::Entity,
+            provider_work::Entity
+        );
         db.execute_unprepared("INSERT OR IGNORE INTO metadata(name,value) SELECT 'authentication_version',value FROM metadata WHERE name='authorization_revision'").await?;
         db.execute_unprepared("DELETE FROM metadata WHERE name='authorization_revision'")
             .await?;
@@ -383,6 +389,91 @@ impl MigrationTrait for RouteActivity {
                 .execute_unprepared("ALTER TABLE domains DROP COLUMN temporary")
                 .await?;
         }
+        Ok(())
+    }
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration("no destructive downgrade".into()))
+    }
+}
+
+struct OAuthConsent;
+impl MigrationName for OAuthConsent {
+    fn name(&self) -> &str {
+        "m20261110_000010_oauth_consent"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for OAuthConsent {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        let schema = Schema::new(DbBackend::Sqlite);
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(oauth_approval::Entity)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(oauth_consent::Entity)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(oauth_authorization_code::Entity)
+                    .to_owned(),
+            )
+            .await?;
+        manager.get_connection().execute_unprepared("CREATE UNIQUE INDEX oauth_active_approval ON oauth_approvals(user_id,client_id,service_address) WHERE revoked=0").await?;
+        Ok(())
+    }
+    async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {
+        Err(DbErr::Migration(
+            "OAuth consent has no destructive downgrade".into(),
+        ))
+    }
+}
+
+struct OAuthAccessTokens;
+impl MigrationName for OAuthAccessTokens {
+    fn name(&self) -> &str {
+        "m20261110_000011_oauth_access_tokens"
+    }
+}
+#[async_trait::async_trait]
+impl MigrationTrait for OAuthAccessTokens {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        // Older databases have pending codes without a consumed marker.
+        if !manager
+            .has_column("oauth_authorization_codes", "consumed")
+            .await?
+        {
+            manager.get_connection().execute_unprepared("ALTER TABLE oauth_authorization_codes ADD COLUMN consumed BOOLEAN NOT NULL DEFAULT 0").await?;
+        }
+        let schema = Schema::new(DbBackend::Sqlite);
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(oauth_access_token::Entity)
+                    .to_owned(),
+            )
+            .await?;
+        manager
+            .create_table(
+                schema
+                    .create_table_from_entity(oauth_client_assertion::Entity)
+                    .to_owned(),
+            )
+            .await?;
         Ok(())
     }
     async fn down(&self, _: &SchemaManager) -> Result<(), DbErr> {

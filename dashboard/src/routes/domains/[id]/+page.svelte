@@ -119,7 +119,7 @@
 					: 'Deletion checks that the service stays inactive for two seconds.'}
 			</p>
 			<button class="secondary" disabled={item.active || deleting} onclick={remove}
-				>{deleting ? 'Checking activity…' : 'Delete registration'}</button
+				>{deleting ? 'Deleting…' : 'Delete registration'}</button
 			>
 		{/if}
 	</div>

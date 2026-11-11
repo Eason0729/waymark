@@ -211,14 +211,14 @@ async fn run_proxy(
         .host_str()
         .expect("validated Core")
         .to_owned();
-    let (api, credential) = tokio::select! {
+    let (api, access_token) = tokio::select! {
         biased;
         _ = stop.cancelled() => return Ok(()),
         result = waymark_interconnect::connect_installation(installation) => result.map_err(io::Error::other)?,
     };
     let (client, proxy, source) = waymark_proxy::InterconnectClient::new(
         api,
-        credential,
+        access_token,
         waymark_http::RateLimiter::default(),
         waymark_proxy::ProxyConfig {
             core_hostname: hostname,
@@ -231,5 +231,6 @@ async fn run_proxy(
     client.run_with_tunnel(stop).await.map_err(io::Error::other)
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests;

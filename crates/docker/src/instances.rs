@@ -18,6 +18,62 @@ struct Instance {
     application: ApplicationInstance,
 }
 
+/// A route's service address: hostname and path.
+type RouteKey = (String, String);
+
+impl Instance {
+    /// Keep execution identity across network changes. Keep its connector
+    /// only while the addresses are unchanged, so existing streams survive
+    /// ordinary inspection and replica additions.
+    fn new(
+        started_at: i128,
+        addresses: Vec<SocketAddr>,
+        labels: Labels,
+        previous: Option<&Instance>,
+    ) -> Self {
+        let instance_id = previous
+            .map(|i| i.application.instance_id.clone())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let backend = previous
+            .filter(|i| i.addresses == addresses)
+            .map(|i| i.backend.clone())
+            .unwrap_or_else(|| backend::connector(addresses.clone()));
+        let application = ApplicationInstance {
+            instance_id,
+            services: labels
+                .hosts
+                .iter()
+                .map(|host| Service {
+                    hostname: host.clone(),
+                    routes: labels.routes.clone(),
+                    backend: backend.clone(),
+                })
+                .collect(),
+        };
+        Self {
+            started_at,
+            addresses,
+            labels,
+            backend,
+            application,
+        }
+    }
+
+    /// Remove the incompatible routes and every service left without routes.
+    /// Returns whether any service lost all of its routes.
+    fn remove_routes(&mut self, incompatible: &BTreeSet<RouteKey>) -> bool {
+        let services = &mut self.application.services;
+        for service in services.iter_mut() {
+            service.routes.retain(|route| {
+                !incompatible.contains(&(service.hostname.clone(), route.path.clone()))
+            });
+        }
+        let emptied = services.iter().any(|s| s.routes.is_empty());
+        services.retain(|s| !s.routes.is_empty());
+        emptied
+    }
+}
+
 /// Docker container IDs stay private; execution IDs are opaque to the receiver.
 #[derive(Default)]
 pub(crate) struct Instances(BTreeMap<String, Instance>);
@@ -44,6 +100,8 @@ impl Instances {
         false
     }
 
+    /// Replace the inventory with the running, labelled containers, then drop
+    /// routes whose configuration conflicts at a shared service address.
     pub fn refresh(&mut self, containers: Vec<Container>) -> Result<Vec<Diagnostic>, Error> {
         let mut next = BTreeMap::new();
         let mut diagnostics = Vec::new();
@@ -51,113 +109,90 @@ impl Instances {
             if !container.state.running {
                 continue;
             }
-            let labels = match Labels::parse(&container.config.labels) {
-                Ok(Some(labels)) => labels,
-                Ok(None) => continue,
-                Err(message) => {
-                    diagnostics.push(diagnostic(&container.id, message));
-                    continue;
-                }
+            let Some(instance) = self.inspect(&container, &mut diagnostics)? else {
+                continue;
             };
-            let started_at = OffsetDateTime::parse(&container.state.started_at, &Rfc3339)
-                .map_err(|_| Error::Response("invalid execution start time"))?
-                .unix_timestamp_nanos();
-            let addresses = match backend::addresses(&container, labels.port) {
-                Ok(addresses) => addresses,
-                Err(message) => {
-                    diagnostics.push(diagnostic(&container.id, message));
-                    continue;
-                }
-            };
-            // Keep execution identity across network changes. Keep its connector
-            // only while the addresses are unchanged, so existing streams survive
-            // ordinary inspection and replica additions.
-            let previous = self
-                .0
-                .remove(&container.id)
-                .filter(|i| i.started_at == started_at);
-            let instance_id = previous
-                .as_ref()
-                .map(|i| i.application.instance_id.clone())
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let backend = previous
-                .as_ref()
-                .filter(|i| i.addresses == addresses)
-                .map(|i| i.backend.clone())
-                .unwrap_or_else(|| backend::connector(addresses.clone()));
-            let application = ApplicationInstance {
-                instance_id,
-                services: labels
-                    .hosts
-                    .iter()
-                    .map(|host| Service {
-                        hostname: host.clone(),
-                        routes: labels.routes.clone(),
-                        backend: backend.clone(),
-                    })
-                    .collect(),
-            };
-            if next
-                .insert(
-                    container.id,
-                    Instance {
-                        started_at,
-                        addresses,
-                        labels,
-                        backend,
-                        application,
-                    },
-                )
-                .is_some()
-            {
+            if next.insert(container.id, instance).is_some() {
                 return Err(Error::Response("duplicate container ID"));
             }
         }
         self.0 = next;
-        // Reject every participant of a conflicting hostname, independent of
-        // enumeration order. A different hostname on the same container survives.
-        let mut configurations = BTreeMap::<(String, String), (&Labels, bool)>::new();
-        for instance in self.0.values() {
-            for host in &instance.labels.hosts {
-                for route in &instance.labels.routes {
-                    configurations
-                        .entry((host.clone(), route.path.clone()))
-                        .and_modify(|(previous, incompatible)| {
-                            *incompatible |= previous.port != instance.labels.port
-                                || previous.routes != instance.labels.routes;
-                        })
-                        .or_insert((&instance.labels, false));
-                }
-            }
-        }
-        let incompatible: BTreeSet<_> = configurations
-            .into_iter()
-            .filter(|(_, (_, bad))| *bad)
-            .map(|(key, _)| key)
-            .collect();
+        let incompatible = self.incompatible_routes();
         for (id, instance) in &mut self.0 {
-            for service in &mut instance.application.services {
-                service.routes.retain(|route| {
-                    !incompatible.contains(&(service.hostname.clone(), route.path.clone()))
-                });
-            }
-            if instance
-                .application
-                .services
-                .iter()
-                .any(|s| s.routes.is_empty())
-            {
+            if instance.remove_routes(&incompatible) {
                 diagnostics.push(diagnostic(
                     id,
                     "incompatible configuration at a shared service address",
                 ));
             }
-            instance
-                .application
-                .services
-                .retain(|s| !s.routes.is_empty());
         }
         Ok(diagnostics)
+    }
+
+    /// Build the next instance for a running container. A container without
+    /// Waymark labels yields `None`; an invalid one also records a diagnostic.
+    fn inspect(
+        &mut self,
+        container: &Container,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Result<Option<Instance>, Error> {
+        let labels = match Labels::parse(&container.config.labels) {
+            Ok(Some(labels)) => labels,
+            Ok(None) => return Ok(None),
+            Err(message) => {
+                diagnostics.push(diagnostic(&container.id, message));
+                return Ok(None);
+            }
+        };
+        let started_at = OffsetDateTime::parse(&container.state.started_at, &Rfc3339)
+            .map_err(|_| Error::Response("invalid execution start time"))?
+            .unix_timestamp_nanos();
+        let addresses = match backend::addresses(container, labels.port) {
+            Ok(addresses) => addresses,
+            Err(message) => {
+                diagnostics.push(diagnostic(&container.id, message));
+                return Ok(None);
+            }
+        };
+        let previous = self
+            .0
+            .remove(&container.id)
+            .filter(|i| i.started_at == started_at);
+        Ok(Some(Instance::new(
+            started_at,
+            addresses,
+            labels,
+            previous.as_ref(),
+        )))
+    }
+
+    /// Reject every participant of a conflicting hostname, independent of
+    /// enumeration order. A different hostname on the same container survives.
+    fn incompatible_routes(&self) -> BTreeSet<RouteKey> {
+        let mut configurations = BTreeMap::<RouteKey, (&Labels, bool)>::new();
+        let routes = self.0.values().flat_map(|instance| {
+            let labels = &instance.labels;
+            labels.hosts.iter().flat_map(move |host| {
+                labels
+                    .routes
+                    .iter()
+                    .map(move |route| ((host.clone(), route.path.clone()), labels))
+            })
+        });
+        for (key, labels) in routes {
+            configurations
+                .entry(key)
+                .and_modify(|(previous, incompatible)| {
+                    *incompatible |=
+                        previous.port != labels.port || previous.routes != labels.routes;
+                })
+                .or_insert((labels, false));
+        }
+        configurations
+            .into_iter()
+            .filter(|(_, (_, bad))| *bad)
+            .map(|(key, _)| key)
+            .collect()
     }
 
     pub fn applications(&self) -> Vec<ApplicationInstance> {
@@ -176,6 +211,7 @@ fn diagnostic(id: &str, message: &str) -> Diagnostic {
     }
 }
 
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

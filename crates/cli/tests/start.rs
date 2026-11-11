@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #![cfg(unix)]
 use axum::{
     extract::Request,
@@ -31,7 +32,7 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
     .await
     .unwrap();
     // Invalid connector credentials fail in Go's parser before any Cloudflare network operation.
-    let credential = core
+    let access_token = core
         .bootstrap_local(
             "Edge",
             Some(waymark_protocol::Tunnel {
@@ -69,7 +70,7 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
         .unwrap();
     });
     let path = dir.path().join("edge.json");
-    let saved = json!({"core":format!("{origin}/"),"pending":null,"client_id":credential.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":credential.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
+    let saved = json!({"core":format!("{origin}/"),"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let command = || {

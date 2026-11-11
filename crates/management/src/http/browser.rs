@@ -40,6 +40,12 @@ pub(super) async fn logout(State(s): State<Core>, headers: HeaderMap) -> AuthRes
     );
     Ok(response)
 }
+#[utoipa::path(
+    get, path = "/web/sessions",
+    params(("page_size" = Option<usize>, Query), ("page_token" = Option<String>, Query),
+        ("user_id" = Option<String>, Query), ("revoked" = Option<bool>, Query)),
+    responses((status = 200, body = super::Page<Session>), (status = "default", body = super::ErrorResponse))
+)]
 pub(super) async fn sessions(
     State(s): State<Core>,
     headers: HeaderMap,
@@ -54,24 +60,20 @@ pub(super) async fn sessions(
         .collect();
     page(sessions, &query)
 }
+#[utoipa::path(
+    delete, path = "/web/sessions/{session_id}",
+    params(("session_id" = String, Path), ("X-Waymark-CSRF" = String, Header)),
+    responses((status = 204), (status = "default", body = super::ErrorResponse))
+)]
 pub(super) async fn revoke(
     State(s): State<Core>,
-    Path(id): Path<String>,
+    Path(session_id): Path<String>,
     headers: HeaderMap,
 ) -> AuthResult<Response> {
-    let result = s
-        .mutate_account(
-            &session(&headers)?,
-            AccountOperation::RevokeSession(id),
-            serde_json::from_value(
-                serde_json::json!({"request_id":uuid::Uuid::new_v4().to_string()}),
-            )
-            .expect("internal request"),
-        )
-        .await;
-    match result {
-        Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) if e.status == 404 => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e),
-    }
+    super::authentication::execute_without_body(
+        &s,
+        &headers,
+        AccountCommand::RevokeSession { session_id },
+    )
+    .await
 }

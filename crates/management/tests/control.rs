@@ -1,10 +1,14 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use futures_util::StreamExt;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
-use waymark_protocol::{CallContext, ErrorCode, Interconnect, interconnect::*};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
+use waymark_protocol::{CallContext, Interconnect, interconnect::*};
 struct Session {
     sender: mpsc::Sender<ClientEvent>,
     output: tonic::Streaming<ServerEvent>,
@@ -47,7 +51,7 @@ impl Session {
             loop {
                 if fixture
                     .core
-                    .domains(&fixture.admin)
+                    .registrations(&fixture.admin)
                     .await
                     .unwrap()
                     .iter()
@@ -79,7 +83,10 @@ impl Fixture {
         .await
         .unwrap();
         let password = core
-            .initialize_authentication(AuthenticationConfig::new([42; 32]))
+            .initialize_authentication(
+                EncryptionKey::new([42; 32]),
+                AuthenticationPolicy::default(),
+            )
             .await
             .unwrap()
             .unwrap()
@@ -92,7 +99,7 @@ impl Fixture {
             .unwrap()
             .to_string();
         let admin = core.current_user(&token).await.unwrap().id;
-        let credential = core
+        let access_token = core
             .bootstrap_local(
                 "core",
                 Some(Tunnel {
@@ -104,7 +111,7 @@ impl Fixture {
             .unwrap();
         Self {
             core,
-            context: CallContext::with_credential(credential.access_token),
+            context: CallContext::with_access_token(access_token.access_token),
             admin,
             token,
         }
@@ -151,7 +158,7 @@ async fn websocket_client_preserves_the_interconnect_contract() {
     );
     let remote = waymark_interconnect::connect_websocket(
         format!("ws://{address}/interconnect"),
-        f.context.credential.clone().unwrap(),
+        f.context.access_token.clone().unwrap(),
     )
     .await
     .unwrap();
@@ -182,7 +189,7 @@ async fn direct_calls_preserve_credentials_and_connection_cancellation() {
     let mut api = waymark_interconnect::in_process(f.core.clone());
     for context in [
         CallContext::anonymous(),
-        CallContext::with_credential("invalid"),
+        CallContext::with_access_token("invalid"),
     ] {
         assert_eq!(
             api.get_tunnel(context.request(()).unwrap())
@@ -265,7 +272,7 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
             .get("active")
             .is_none()
     );
-    let dashboard = serde_json::to_value(f.core.domains(&f.admin).await.unwrap()).unwrap();
+    let dashboard = serde_json::to_value(f.core.registrations(&f.admin).await.unwrap()).unwrap();
     assert_eq!(dashboard[0]["id"], route.id);
     assert_eq!(dashboard[0]["active"], true);
     assert!(
@@ -276,7 +283,7 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
     let auth = api
         .authenticate(
             f.context
-                .request(SsoToken {
+                .request(Token {
                     token: f.token.clone(),
                 })
                 .unwrap(),
@@ -298,7 +305,7 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
     session.activity(f, &second_route.id, true).await;
     api.logout(
         f.context
-            .request(SsoToken {
+            .request(Token {
                 token: f.token.clone(),
             })
             .unwrap(),
@@ -309,7 +316,7 @@ async fn assert_contract(f: &Fixture, mut api: waymark_interconnect::Interconnec
     assert_eq!(
         api.authenticate(
             f.context
-                .request(SsoToken {
+                .request(Token {
                     token: f.token.clone()
                 })
                 .unwrap()
@@ -346,7 +353,7 @@ async fn concurrent_matching_creation_returns_one_registration_and_does_not_reve
         .map(|r| r.unwrap().into_inner())
         .collect();
     assert!(routes.iter().all(|r| r == &routes[0]));
-    assert_eq!(f.core.domains(&f.admin).await.unwrap().len(), 1);
+    assert_eq!(f.core.registrations(&f.admin).await.unwrap().len(), 1);
     let update = UpdateRouteRequest {
         id: routes[0].id.clone(),
         paths: vec!["/tools".into()],
@@ -373,12 +380,15 @@ async fn concurrent_matching_creation_returns_one_registration_and_does_not_reve
             .code(),
         tonic::Code::AlreadyExists
     );
-    assert_eq!(f.core.domains(&f.admin).await.unwrap()[0].route, changed);
+    assert_eq!(
+        f.core.registrations(&f.admin).await.unwrap()[0].route,
+        changed
+    );
     f.core.shutdown().await.unwrap();
 }
 
 #[tokio::test]
-async fn activation_during_observation_cancels_deletion_even_if_inactive_again() {
+async fn deletion_rejects_online_and_recently_online_routes_without_waiting() {
     let f = Fixture::new().await;
     let route = f.add("app.example.test").await;
     let (mut session, _) = Session::open(
@@ -387,25 +397,105 @@ async fn activation_during_observation_cancels_deletion_even_if_inactive_again()
         Open::default(),
     )
     .await;
-    let core = f.core.clone();
-    let admin = f.admin.clone();
-    let id = route.id.clone();
-    let deletion = tokio::spawn(async move { core.delete_domain(&admin, &id).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    session.activity(&f, &route.id, true).await;
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(
+        f.core
+            .delete_registration(&f.admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_active"
+    );
+    session.activity(&f, &route.id, false).await;
+    let before = tokio::time::Instant::now();
+    assert_eq!(
+        f.core
+            .delete_registration(&f.admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_recently_online"
+    );
+    assert_eq!(tokio::time::Instant::now(), before);
+    tokio::time::advance(Duration::from_millis(2999)).await;
+    assert_eq!(
+        f.core
+            .delete_registration(&f.admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_recently_online"
+    );
+    // A new online/offline transition starts a new full three-second window.
     session.activity(&f, &route.id, true).await;
     session.activity(&f, &route.id, false).await;
-
+    tokio::time::advance(Duration::from_millis(2999)).await;
     assert_eq!(
-        deletion.await.unwrap().unwrap_err().code,
-        ErrorCode::FailedPrecondition
+        f.core
+            .delete_registration(&f.admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_recently_online"
     );
-    assert_eq!(f.core.domains(&f.admin).await.unwrap().len(), 1);
-    f.core.delete_domain(&f.admin, &route.id).await.unwrap();
-    assert!(f.core.domains(&f.admin).await.unwrap().is_empty());
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let before = tokio::time::Instant::now();
+    f.core
+        .delete_registration(&f.admin, &route.id)
+        .await
+        .unwrap();
+    assert_eq!(tokio::time::Instant::now(), before);
+    assert!(f.core.registrations(&f.admin).await.unwrap().is_empty());
     let later = f.add("app.example.test").await;
     assert_ne!(later.id, route.id);
     f.core.shutdown().await.unwrap();
+    running.abort();
 }
+
+#[tokio::test]
+async fn deletion_after_disconnect_requires_three_seconds_offline() {
+    let f = Fixture::new().await;
+    let route = f.add("app.example.test").await;
+    let (session, _) = Session::open(
+        waymark_interconnect::in_process(f.core.clone()),
+        f.context.clone(),
+        Open {
+            active_ids: vec![route.id.clone()],
+        },
+    )
+    .await;
+    drop(session);
+    wait_for_inactive(&f, &route.id).await;
+    tokio::time::pause();
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(
+        f.core
+            .delete_registration(&f.admin, &route.id)
+            .await
+            .unwrap_err()
+            .reason,
+        "route_recently_online"
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    f.core
+        .delete_registration(&f.admin, &route.id)
+        .await
+        .unwrap();
+    f.core.shutdown().await.unwrap();
+    running.abort();
+}
+
 #[tokio::test]
 async fn reconnect_replaces_activity_and_recovers_only_current_routes() {
     let f = Fixture::new().await;
@@ -418,7 +508,7 @@ async fn reconnect_replaces_activity_and_recovers_only_current_routes() {
         },
     )
     .await;
-    assert!(f.core.domains(&f.admin).await.unwrap()[0].active);
+    assert!(f.core.registrations(&f.admin).await.unwrap()[0].active);
     let (new, snapshot) = Session::open(
         waymark_interconnect::in_process(f.core.clone()),
         f.context.clone(),
@@ -426,7 +516,7 @@ async fn reconnect_replaces_activity_and_recovers_only_current_routes() {
     )
     .await;
     assert_eq!(snapshot[0].id, route.id);
-    assert!(!f.core.domains(&f.admin).await.unwrap()[0].active);
+    assert!(!f.core.registrations(&f.admin).await.unwrap()[0].active);
     drop(old);
     tokio::task::yield_now().await;
     let changed = f
@@ -457,7 +547,7 @@ fn route_input(hostname: &str) -> AddRouteRequest {
 async fn wait_for_inactive(f: &Fixture, id: &str) {
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let domains = f.core.domains(&f.admin).await.unwrap();
+            let domains = f.core.registrations(&f.admin).await.unwrap();
             let record = domains
                 .iter()
                 .find(|d| d.route.id == id)
@@ -481,7 +571,7 @@ async fn registration_and_updates_do_not_require_a_session() {
         .await
         .unwrap()
         .into_inner();
-    assert!(!f.core.domains(&f.admin).await.unwrap()[0].active);
+    assert!(!f.core.registrations(&f.admin).await.unwrap()[0].active);
     assert_eq!(
         f.core
             .add_route(f.context.request(input).unwrap())
@@ -518,7 +608,7 @@ async fn disconnect_retains_registrations_and_reconnect_reuses_them() {
         },
     )
     .await;
-    assert!(f.core.domains(&f.admin).await.unwrap()[0].active);
+    assert!(f.core.registrations(&f.admin).await.unwrap()[0].active);
     drop(session);
     wait_for_inactive(&f, &route.id).await;
     let (_next, state) = Session::open(
@@ -553,7 +643,7 @@ async fn replacement_retains_routes_and_old_cleanup_cannot_change_new_activity()
     drop(old);
     current.activity(&f, &original.id, false).await;
     current.activity(&f, &original.id, true).await;
-    let domains = f.core.domains(&f.admin).await.unwrap();
+    let domains = f.core.registrations(&f.admin).await.unwrap();
     assert_eq!(domains.len(), 1);
     assert_eq!(domains[0].route, original);
     assert!(domains[0].active);

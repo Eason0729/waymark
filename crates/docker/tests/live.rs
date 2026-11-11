@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use waymark_docker::{DockerConfig, DockerSource};
@@ -14,10 +15,10 @@ async fn reads_a_complete_inventory_from_the_local_engine() {
     })
     .await
     .unwrap();
-    let credential = management.bootstrap_local("live read", None).await.unwrap();
+    let access_token = management.bootstrap_local("live read", None).await.unwrap();
     let (_client, _proxy, applications) = InterconnectClient::new(
         waymark_interconnect::in_process(management.clone()),
-        credential,
+        access_token,
         management.rate_limiter(),
         waymark_proxy::ProxyConfig {
             core_hostname: "login.example.test".into(),

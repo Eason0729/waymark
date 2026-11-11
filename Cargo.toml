@@ -27,6 +27,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 http = "1"
 http-body-util = "0.1"
 mime_guess = "2"
+jsonwebtoken = { version = "11.1", default-features = false }
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "server-auto", "tokio"] }
 prost = "0.14"
@@ -37,6 +38,7 @@ prettyplease = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "query", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
+rust-embed-for-web = { version = "11.4.1", default-features = false }
 rustix = { version = "1", features = ["process", "fs"] }
 rcgen = "0.13.2"
 sha2 = "0.10"
@@ -79,6 +81,8 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 await_holding_lock = "deny"
+too_many_lines = "warn"
+excessive_nesting = "warn"
 
 # Keep file and line information for backtraces without full variable/type data.
 # The test profile inherits these settings.

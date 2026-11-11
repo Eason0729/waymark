@@ -102,6 +102,7 @@ pub fn path_matches(prefix: &str, path: &str) -> bool {
             .strip_prefix(prefix)
             .is_some_and(|tail| prefix.ends_with('/') || tail.starts_with('/'))
 }
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;

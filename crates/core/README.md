@@ -45,8 +45,8 @@ target/debug/core keygen
 target/debug/core start
 ```
 
-The native state directory defaults to `$XDG_STATE_HOME/waymark/core`, or `~/.local/state/waymark/core`. `core start --help` lists environment settings and defaults without displaying secret values. Dashboard assets are bundled at build time; `WAYMARK_DASHBOARD_DIR` overrides them at runtime.
+The native state directory defaults to `$XDG_STATE_HOME/waymark/core`, or `~/.local/state/waymark/core`. `core start --help` lists environment settings and defaults without displaying secret values. Run `just dashboard-build` before Cargo builds. Debug and release binaries embed `target/dashboard/dist` with `rust-embed-for-web`.
 
 SIGINT and SIGTERM stop and join the connector, HTTP listener, Docker discovery, proxy and provider work before releasing the state lock. Startup retries interrupted Cloudflare provisioning using the persisted installation and tunnel assignment.
 
-OAuth issuance and the remaining account/runtime dashboard pages are separate work.
+The dashboard includes user administration and personal account security. OAuth issuance and MCP access dashboard pages are separate work.

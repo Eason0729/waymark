@@ -11,12 +11,12 @@ pub struct Model {
 }
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
 pub enum Relation {
-    #[sea_orm(has_many = "super::route::Entity")]
-    Route,
+    #[sea_orm(has_many = "super::registration_path::Entity")]
+    RegistrationPath,
 }
-impl Related<super::route::Entity> for Entity {
+impl Related<super::registration_path::Entity> for Entity {
     fn to() -> RelationDef {
-        Relation::Route.def()
+        Relation::RegistrationPath.def()
     }
 }
 impl ActiveModelBehavior for ActiveModel {}

@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, clippy::excessive_nesting)]
 use axum::{
     body::{Body, to_bytes},
     extract::Request,
@@ -6,7 +7,10 @@ use axum::{
 };
 use std::{net::SocketAddr, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use waymark_management::{Core, CoreConfig, authentication::AuthenticationConfig};
+use waymark_management::{
+    Core, CoreConfig,
+    authentication::{AuthenticationPolicy, EncryptionKey},
+};
 
 #[tokio::test]
 async fn both_programs_install_through_core_and_resume_without_a_second_approval() {
@@ -17,7 +21,10 @@ async fn both_programs_install_through_core_and_resume_without_a_second_approval
     .await
     .unwrap();
     let account = core
-        .initialize_authentication(AuthenticationConfig::new([13; 32]))
+        .initialize_authentication(
+            EncryptionKey::new([13; 32]),
+            AuthenticationPolicy::default(),
+        )
         .await
         .unwrap()
         .unwrap();

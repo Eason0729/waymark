@@ -8,8 +8,8 @@ service Interconnect {
   rpc AddRoute(AddRouteRequest) returns (Route);
   rpc UpdateRoute(UpdateRouteRequest) returns (Route);
   rpc Connect(stream ClientEvent) returns (stream ServerEvent);
-  rpc Authenticate(SsoToken) returns (Authentication);
-  rpc Logout(SsoToken) returns (google.protobuf.Empty);
+  rpc Authenticate(Token) returns (Authentication);
+  rpc Logout(Token) returns (google.protobuf.Empty);
 }
 
 message Tunnel {
@@ -65,7 +65,7 @@ message ServerEvent {
     google.protobuf.Empty authentication_changed = 4;
   }
 }
-message SsoToken {
+message Token {
   string token = 1;
 }
 message User {
@@ -73,16 +73,15 @@ message User {
   string name = 2;
   bool admin = 3;
 }
-message AgentRuntime {
-  string id = 1;
-  string name = 2;
-  User user = 3;
-  repeated string service_addresses = 4;
+message McpAuthentication {
+  User user = 1;
+  repeated string service_addresses = 2;
 }
 message Authentication {
+  reserved 2;
   oneof identity {
     User user = 1;
-    AgentRuntime agent = 2;
+    McpAuthentication mcp = 5;
   }
   google.protobuf.Timestamp expires_at = 3;
   uint32 cache_ttl_ms = 4;

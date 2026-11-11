@@ -58,7 +58,7 @@ pub(super) fn client_active(
             .approved_at
             .map(|t| prost_types::Timestamp::from(t).nanos)),
         revoked: Set(client.revoked),
-        credential_hash: Set(hash),
+        access_token_hash: Set(hash),
         refresh_token_hash: Set(None),
         tunnel_id: Set(tunnel.as_ref().map(|t| t.id.clone())),
         connector_token: Set(tunnel.as_ref().map(|t| t.token.clone())),
@@ -88,7 +88,7 @@ pub(super) fn tunnel_active(value: &api::Tunnel) -> tunnel::ActiveModel {
 
 pub(super) fn registration(
     model: registration::Model,
-    mut paths: Vec<route::Model>,
+    mut paths: Vec<registration_path::Model>,
 ) -> Result<super::Registration, DbErr> {
     paths.sort_by_key(|p| p.position);
     Ok(super::Registration {

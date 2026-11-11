@@ -1,69 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { createHmac } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
-
-const output = fileURLToPath(new URL('../../target/dashboard/', import.meta.url));
-const origin = 'https://login.waymark.test';
-function fixture() {
-	return JSON.parse(readFileSync(`${output}browser-fixture.json`, 'utf8')) as {
-		password: string;
-		user_password: string;
-		totp_secret: string;
-		recovery_code: string;
-		revoked_id: string;
-		registrations: { id: string; hostname: string; client_id: string }[];
-		approval: { id: string; installation_token: string };
-		denial: { id: string; installation_token: string };
-		forbidden: { id: string };
-	};
-}
-
-const pageErrors = new WeakMap<Page, string[]>();
-test.afterEach(async ({ page }) => {
-	expect(pageErrors.get(page) ?? []).toEqual([]);
-});
-
-test.beforeEach(async ({ context, page }) => {
-	// Preserve the browser's production HTTPS URL, Origin and cookies while forwarding
-	// transport to Core's test listener. Every API response comes from Core.
-	await context.route(`${origin}/**`, async (route) => {
-		const url = new URL(route.request().url());
-		const response = await route.fetch({
-			url: `http://127.0.0.1:18747${url.pathname}${url.search}`,
-			headers: { ...(await route.request().allHeaders()), host: 'login.waymark.test' }
-		});
-		await route.fulfill({ response });
-	});
-	const errors: string[] = [];
-	page.on('pageerror', (error) => errors.push(error.message));
-	pageErrors.set(page, errors);
-});
-
-async function login(page: Page, name = 'admin', password = fixture().password) {
-	await page.getByLabel('Account name').fill(name);
-	await page.getByLabel('Password', { exact: true }).fill(password);
-	await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-}
-
-async function api(page: Page, path: string, method = 'GET', body?: unknown) {
-	return page.evaluate(
-		async ({ path, method, body }) => {
-			const response = await fetch(path, {
-				method,
-				headers: { 'content-type': 'application/json', 'X-Waymark-CSRF': '1' },
-				...(body === undefined ? {} : { body: JSON.stringify(body) })
-			});
-			const text = await response.text();
-			return {
-				status: response.status,
-				type: response.headers.get('content-type'),
-				data: text ? JSON.parse(text) : null
-			};
-		},
-		{ path, method, body }
-	);
-}
+import { test, expect, fixture, api, login, totp, output, origin } from './support.js';
 
 test('approval returns through login, names the installation, and survives reload', async ({
 	page,
@@ -150,16 +85,6 @@ test('rejects invalid passwords and external return URLs', async ({ page }) => {
 	await expect(page.getByRole('alert')).toContainText('return address');
 	await expect(page).toHaveURL(new RegExp('^https://login\\.waymark\\.test/'));
 });
-
-function totp(secret: string) {
-	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-	const bits = [...secret].map((c) => alphabet.indexOf(c).toString(2).padStart(5, '0')).join('');
-	const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)));
-	const counter = Buffer.alloc(8);
-	counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-	const hash = createHmac('sha1', key).update(counter).digest();
-	return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
-}
 
 test('MFA supports recovery codes and authenticator codes', async ({ page }) => {
 	await page.goto('/login');
@@ -268,7 +193,6 @@ test('domain registrations enforce access and support inactive deletion', async 
 	await expect(page.getByRole('button', { name: 'Delete registration' })).toBeEnabled();
 	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Delete registration' }).click();
-	await expect(page.getByRole('button', { name: 'Checking activity…' })).toBeDisabled();
 	await expect(page).toHaveURL(`${origin}/domains`);
 	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(404);
 	expect((await api(page, `/web/domains/${removable.id}`, 'DELETE')).status).toBe(204);

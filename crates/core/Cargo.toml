@@ -18,6 +18,7 @@ data-encoding.workspace = true
 futures-util.workspace = true
 http.workspace = true
 rustls.workspace = true
+rust-embed-for-web = { workspace = true, features = ["always-embed"] }
 rustix.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
@@ -31,9 +32,6 @@ waymark-management.workspace = true
 waymark-protocol.workspace = true
 waymark-proxy.workspace = true
 zeroize.workspace = true
-
-[build-dependencies]
-mime_guess.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["process"] }

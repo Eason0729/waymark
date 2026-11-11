@@ -4,7 +4,15 @@ use super::{
     ipc::{self, Command, Response},
     lifecycle::RuntimeDirectory,
 };
-use std::{collections::BTreeMap, fs::File, future::Future, io, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    future::Future,
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    pin::Pin,
+};
 use tokio::{
     net::{UnixListener, UnixStream},
     sync::{mpsc, oneshot},
@@ -40,117 +48,298 @@ pub(super) async fn serve(
     runtime: impl Future<Output = io::Result<()>>,
     mut proxy_ready: oneshot::Receiver<(Proxy, ApplicationSource)>,
 ) -> io::Result<()> {
-    let tasks = TaskTracker::new();
     let (sender, mut events) = mpsc::channel(128);
-    let mut commands = BTreeMap::<u64, RunningCommand>::new();
-    let mut backends = BTreeMap::<SocketAddr, BackendRef>::new();
-    let mut proxy = None;
-    let mut source = None;
-    let mut next_id = 0;
-    let mut idle = Box::pin(directory.lock_lifecycle());
-    let mut idle_pending = true;
-    let mut shutdown_lock = None;
+    let mut registry = CommandRegistry::new(state, sender);
     tokio::pin!(runtime);
-    let mut runtime_finished = false;
-    let result = loop {
-        tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => break Ok(()),
-            outcome = &mut runtime => {
-                runtime_finished = true;
-                break outcome.and_then(|()| Err(io::Error::other("Devkit proxy stopped")));
-            },
-            ready = &mut proxy_ready, if source.is_none() => match ready {
-                Ok((p, mut s)) => {
-                    if let Err(error) = replace_inventory(&mut s, &commands, &mut backends) { break Err(error); }
-                    for command in commands.values().filter(|command| command.attached) {
-                        report_ready(&tasks, &p, command, &backends);
-                    }
-                    proxy = Some(p); source = Some(s);
-                },
-                Err(_) => break Err(io::Error::other("Devkit proxy startup failed")),
-            },
-            event = events.recv() => match event.expect("daemon owns event sender") {
-                Event::Start { id, state: requested_state, services, reply } => {
-                    let result = (|| {
-                        if requested_state != state { return Err(io::Error::other("this installation daemon is using another state file")); }
-                        validate_services(&commands, &services)?;
-                        let command = commands.get_mut(&id).ok_or_else(|| io::Error::other("command disconnected"))?;
-                        command.services = services; command.attached = true;
-                        if let Some(source) = source.as_mut() { replace_inventory(source, &commands, &mut backends)?; }
-                        Ok(())
-                    })();
-                    if result.is_ok() && let Some(proxy) = &proxy { report_ready(&tasks, proxy, &commands[&id], &backends); }
-                    let _ = reply.send(result);
-                },
-                Event::End { id, reply } => {
-                    if let Some(command) = commands.remove(&id) { command.cancellation.cancel(); }
-                    if let Some(source) = source.as_mut() && let Err(error) = replace_inventory(source, &commands, &mut backends) { break Err(error); }
-                    if commands.is_empty() && !idle_pending { idle = Box::pin(directory.lock_lifecycle()); idle_pending = true; }
-                    if let Some(reply) = reply { let _ = reply.send(()); }
-                },
-            },
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => {
-                    if !stream.peer_cred().is_ok_and(|peer| peer.uid() == rustix::process::getuid().as_raw()) { continue; }
-                    next_id += 1;
-                    let id = next_id;
-                    let (responses, output) = mpsc::channel(8);
-                    let stop = cancellation.child_token();
-                    commands.insert(id, RunningCommand { services: vec![], responses, cancellation: stop.clone(), attached: false });
-                    let sender = sender.clone();
-                    tasks.spawn(async move { connection(stream, id, sender, output, stop).await; });
-                },
-                Err(error) => break Err(error),
-            },
-            lock = &mut idle, if idle_pending => {
-                idle_pending = false;
-                match lock {
-                    Ok(lock) if commands.is_empty() => { shutdown_lock = Some(lock); break Ok(()); },
-                    Ok(lock) => drop(lock),
-                    Err(error) => break Err(error),
-                }
-            },
-        }
-    };
+    let exit = run_event_loop(
+        &mut registry,
+        &listener,
+        &directory,
+        &cancellation,
+        runtime.as_mut(),
+        &mut proxy_ready,
+        &mut events,
+    )
+    .await;
     // The final emptiness check and all resource cleanup run under the lifecycle lock.
     // Error/signal shutdown also acquires it; IPC remains responsive until cancellation.
     cancellation.cancel();
-    drop(idle);
-    if let Err(error) = &result {
-        for command in commands.values() {
-            let _ = command.responses.try_send(Response::Error {
-                message: error.to_string(),
-            });
-        }
+    if let Err(error) = &exit.result {
+        registry.report_failure(error);
     }
     drop(listener);
     drop(events);
-    for command in commands.values() {
-        command.cancellation.cancel();
-    }
-    tasks.close();
-    tasks.wait().await;
-    drop(commands);
-    drop(source);
-    drop(proxy);
-    let runtime_result = if runtime_finished {
+    registry.close().await;
+    let runtime_result = if exit.runtime_finished {
         Ok(())
     } else {
         runtime.await
     };
     // On failure, existing clients have now disconnected and released any startup lock.
-    if shutdown_lock.is_none() {
-        shutdown_lock = Some(directory.lock_lifecycle().await?);
+    remove_socket_under_lock(&directory, owner, exit.lifecycle_lock).await?;
+    exit.result.and(runtime_result)
+}
+
+/// Why the event loop stopped, and what shutdown still owns.
+struct LoopExit {
+    result: io::Result<()>,
+    /// The proxy runtime already completed, so shutdown must not await it again.
+    runtime_finished: bool,
+    /// The lifecycle lock taken while idle; cleanup runs while holding it.
+    lifecycle_lock: Option<File>,
+}
+
+impl LoopExit {
+    fn stopped(result: io::Result<()>) -> Self {
+        Self {
+            result,
+            runtime_finished: false,
+            lifecycle_lock: None,
+        }
     }
+}
+
+/// Apply connections, command events, and proxy startup to the registry one at a time.
+/// Stop on cancellation, a runtime or listener failure, or once idle under the lifecycle lock.
+async fn run_event_loop<R: Future<Output = io::Result<()>>>(
+    registry: &mut CommandRegistry,
+    listener: &UnixListener,
+    directory: &RuntimeDirectory,
+    cancellation: &CancellationToken,
+    mut runtime: Pin<&mut R>,
+    proxy_ready: &mut oneshot::Receiver<(Proxy, ApplicationSource)>,
+    events: &mut mpsc::Receiver<Event>,
+) -> LoopExit {
+    let mut idle = Box::pin(directory.lock_lifecycle());
+    let mut idle_pending = true;
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return LoopExit::stopped(Ok(())),
+            outcome = runtime.as_mut() => {
+                return LoopExit {
+                    result: outcome.and_then(|()| Err(io::Error::other("Devkit proxy stopped"))),
+                    runtime_finished: true,
+                    lifecycle_lock: None,
+                };
+            },
+            ready = &mut *proxy_ready, if !registry.has_proxy() => {
+                let Ok((proxy, source)) = ready else {
+                    let error = io::Error::other("Devkit proxy startup failed");
+                    return LoopExit::stopped(Err(error));
+                };
+                if let Err(error) = registry.connect_proxy(proxy, source) {
+                    return LoopExit::stopped(Err(error));
+                }
+            },
+            event = events.recv() => match event.expect("daemon owns event sender") {
+                Event::Start {
+                    id,
+                    state,
+                    services,
+                    reply,
+                } => registry.attach(id, &state, services, reply),
+                Event::End { id, reply } => {
+                    if let Err(error) = registry.detach(id, reply) {
+                        return LoopExit::stopped(Err(error));
+                    }
+                    if registry.is_empty() && !idle_pending {
+                        idle = Box::pin(directory.lock_lifecycle());
+                        idle_pending = true;
+                    }
+                },
+            },
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => registry.register(stream, cancellation),
+                Err(error) => return LoopExit::stopped(Err(error)),
+            },
+            lock = &mut idle, if idle_pending => {
+                idle_pending = false;
+                match lock {
+                    Ok(lock) if registry.is_empty() => {
+                        return LoopExit {
+                            result: Ok(()),
+                            runtime_finished: false,
+                            lifecycle_lock: Some(lock),
+                        };
+                    },
+                    Ok(lock) => drop(lock),
+                    Err(error) => return LoopExit::stopped(Err(error)),
+                }
+            },
+        }
+    }
+}
+
+/// Remove the control socket while holding the lifecycle lock, then release ownership.
+async fn remove_socket_under_lock(
+    directory: &RuntimeDirectory,
+    owner: File,
+    lifecycle_lock: Option<File>,
+) -> io::Result<()> {
+    let lifecycle_lock = match lifecycle_lock {
+        Some(lock) => lock,
+        None => directory.lock_lifecycle().await?,
+    };
     match std::fs::remove_file(directory.socket()) {
         Ok(()) => (),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error),
     }
     drop(owner);
-    drop(shutdown_lock);
-    result.and(runtime_result)
+    drop(lifecycle_lock);
+    Ok(())
+}
+
+/// The commands connected to this daemon and the backend inventory their services
+/// publish to the proxy. Only the event loop changes it, so events apply in order.
+struct CommandRegistry {
+    /// The installation state file this daemon serves.
+    state: PathBuf,
+    events: mpsc::Sender<Event>,
+    tasks: TaskTracker,
+    commands: BTreeMap<u64, RunningCommand>,
+    backends: BTreeMap<SocketAddr, BackendRef>,
+    proxy: Option<Proxy>,
+    source: Option<ApplicationSource>,
+    next_id: u64,
+}
+
+impl CommandRegistry {
+    fn new(state: PathBuf, events: mpsc::Sender<Event>) -> Self {
+        Self {
+            state,
+            events,
+            tasks: TaskTracker::new(),
+            commands: BTreeMap::new(),
+            backends: BTreeMap::new(),
+            proxy: None,
+            source: None,
+            next_id: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+
+    fn has_proxy(&self) -> bool {
+        self.source.is_some()
+    }
+
+    /// Accept a connection from the same user and serve it as a new command.
+    fn register(&mut self, stream: UnixStream, cancellation: &CancellationToken) {
+        let uid = rustix::process::getuid().as_raw();
+        if !stream.peer_cred().is_ok_and(|peer| peer.uid() == uid) {
+            return;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let (responses, output) = mpsc::channel(8);
+        let stop = cancellation.child_token();
+        self.commands.insert(
+            id,
+            RunningCommand {
+                services: vec![],
+                responses,
+                cancellation: stop.clone(),
+                attached: false,
+            },
+        );
+        let events = self.events.clone();
+        self.tasks
+            .spawn(serve_connection(stream, id, events, output, stop));
+    }
+
+    /// Publish the current inventory to the started proxy, then report readiness
+    /// to commands that attached before it started.
+    fn connect_proxy(&mut self, proxy: Proxy, mut source: ApplicationSource) -> io::Result<()> {
+        replace_inventory(&mut source, &self.commands, &mut self.backends)?;
+        for command in self.commands.values().filter(|command| command.attached) {
+            report_ready(&self.tasks, &proxy, command, &self.backends);
+        }
+        self.proxy = Some(proxy);
+        self.source = Some(source);
+        Ok(())
+    }
+
+    /// Attach a command's services and reply with the outcome.
+    fn attach(
+        &mut self,
+        id: u64,
+        state: &Path,
+        services: Vec<ServiceConfig>,
+        reply: oneshot::Sender<io::Result<()>>,
+    ) {
+        let result = self.attach_services(id, state, services);
+        if result.is_ok()
+            && let Some(proxy) = &self.proxy
+        {
+            report_ready(&self.tasks, proxy, &self.commands[&id], &self.backends);
+        }
+        let _ = reply.send(result);
+    }
+
+    fn attach_services(
+        &mut self,
+        id: u64,
+        state: &Path,
+        services: Vec<ServiceConfig>,
+    ) -> io::Result<()> {
+        if state != self.state.as_path() {
+            return Err(io::Error::other(
+                "this installation daemon is using another state file",
+            ));
+        }
+        validate_services(&self.commands, &services)?;
+        let command = self
+            .commands
+            .get_mut(&id)
+            .ok_or_else(|| io::Error::other("command disconnected"))?;
+        command.services = services;
+        command.attached = true;
+        self.publish_inventory()
+    }
+
+    /// Remove a command and its services, then acknowledge a requested stop.
+    fn detach(&mut self, id: u64, reply: Option<oneshot::Sender<()>>) -> io::Result<()> {
+        if let Some(command) = self.commands.remove(&id) {
+            command.cancellation.cancel();
+        }
+        self.publish_inventory()?;
+        if let Some(reply) = reply {
+            let _ = reply.send(());
+        }
+        Ok(())
+    }
+
+    fn publish_inventory(&mut self) -> io::Result<()> {
+        let Some(source) = self.source.as_mut() else {
+            return Ok(());
+        };
+        replace_inventory(source, &self.commands, &mut self.backends)
+    }
+
+    /// Tell every connected command why the daemon is stopping.
+    fn report_failure(&self, error: &io::Error) {
+        for command in self.commands.values() {
+            let _ = command.responses.try_send(Response::Error {
+                message: error.to_string(),
+            });
+        }
+    }
+
+    /// Cancel every command, wait for its tasks, then release the proxy.
+    async fn close(self) {
+        for command in self.commands.values() {
+            command.cancellation.cancel();
+        }
+        self.tasks.close();
+        self.tasks.wait().await;
+        drop(self.commands);
+        drop(self.source);
+        drop(self.proxy);
+    }
 }
 
 fn validate_services(
@@ -232,15 +421,25 @@ fn report_ready(
     let proxy = proxy.clone();
     tasks.spawn(async move {
         let result = match services {
-            Ok(services) => tokio::select! { biased; _ = cancel.cancelled() => return, result = proxy.wait_for_services(&services) => result.map_err(io::Error::other) },
+            Ok(services) => tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = proxy.wait_for_services(&services) => result.map_err(io::Error::other),
+            },
             Err(error) => Err(error),
         };
-        let response = match result { Ok(()) => Response::Ready, Err(error) => Response::Error { message: error.to_string() } };
+        let response = match result {
+            Ok(()) => Response::Ready,
+            Err(error) => Response::Error {
+                message: error.to_string(),
+            },
+        };
         let _ = responses.send(response).await;
     });
 }
 
-async fn connection(
+/// Serve one command's IPC connection, then tell the event loop it ended.
+async fn serve_connection(
     stream: UnixStream,
     id: u64,
     events: mpsc::Sender<Event>,
@@ -249,7 +448,7 @@ async fn connection(
 ) {
     let (read, mut write) = stream.into_split();
     let mut read = ipc::reader(read);
-    let result = connection_messages(
+    let result = exchange_messages(
         &mut read,
         &mut write,
         id,
@@ -269,7 +468,7 @@ async fn connection(
     }
     let _ = events.send(Event::End { id, reply: None }).await;
 }
-async fn connection_messages(
+async fn exchange_messages(
     read: &mut tokio_util::codec::FramedRead<
         tokio::net::unix::OwnedReadHalf,
         tokio_util::codec::LengthDelimitedCodec,
@@ -280,9 +479,13 @@ async fn connection_messages(
     responses: &mut mpsc::Receiver<Response>,
     cancellation: &CancellationToken,
 ) -> io::Result<()> {
+    let first_request = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ipc::read::<Command>(read),
+    );
     let first = tokio::select! {
         _ = cancellation.cancelled() => return Ok(()),
-        first = tokio::time::timeout(std::time::Duration::from_secs(10), ipc::read::<Command>(read)) => first.map_err(io::Error::other)??,
+        first = first_request => first.map_err(io::Error::other)??,
     };
     let Some(Command::Start {
         version: ipc::VERSION,
@@ -313,20 +516,35 @@ async fn connection_messages(
             response = responses.recv() => if let Some(response) = response {
                 let failed = matches!(response, Response::Error { .. });
                 ipc::write(write, &response).await?;
-                if failed { return Ok(()); }
+                if failed {
+                    return Ok(());
+                }
             },
             _ = cancellation.cancelled() => return Err(io::Error::other("Devkit daemon stopped")),
             command = ipc::read::<Command>(read) => match command? {
                 None => return Ok(()),
-                Some(Command::Stop) => {
-                    let (reply, stopped) = oneshot::channel();
-                    events.send(Event::End { id, reply: Some(reply) }).await.map_err(io::Error::other)?;
-                    stopped.await.map_err(io::Error::other)?;
-                    ipc::write(write, &Response::Stopped).await?;
-                    return Ok(());
-                },
+                Some(Command::Stop) => return stop_command(write, id, events).await,
                 _ => return Err(io::Error::other("unexpected Devkit IPC request")),
             }
         }
     }
+}
+
+/// Detach the command, wait until the event loop has removed it, then confirm the stop.
+async fn stop_command(
+    write: &mut tokio::net::unix::OwnedWriteHalf,
+    id: u64,
+    events: &mpsc::Sender<Event>,
+) -> io::Result<()> {
+    let (reply, stopped) = oneshot::channel();
+    events
+        .send(Event::End {
+            id,
+            reply: Some(reply),
+        })
+        .await
+        .map_err(io::Error::other)?;
+    stopped.await.map_err(io::Error::other)?;
+    ipc::write(write, &Response::Stopped).await?;
+    Ok(())
 }

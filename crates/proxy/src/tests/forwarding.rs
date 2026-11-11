@@ -98,15 +98,15 @@ impl Published {
         })
         .await
         .unwrap();
-        let credential = core.bootstrap_local("test", None).await.unwrap();
+        let access_token = core.bootstrap_local("test", None).await.unwrap();
         let (changed, _) = tokio::sync::watch::channel(0);
         let inner = Arc::new(crate::Inner {
             routing_changed: tokio::sync::watch::channel(0).0,
-            state: std::sync::RwLock::new(crate::RoutingState::default()),
+            routing: std::sync::RwLock::new(crate::RoutingTable::default()),
             tasks: tokio_util::task::TaskTracker::new(),
-            changed,
+            instances_changed: changed,
             closed: CancellationToken::new(),
-            credential,
+            installation_access_token: access_token,
             limiter: crate::RateLimiter::default(),
             config: crate::ProxyConfig {
                 core_hostname: "login.example.test".into(),
@@ -132,7 +132,7 @@ impl Published {
         result
     }
     fn install(&self, path: &str, authorization: crate::Authorization) {
-        self.proxy.inner.state.write().unwrap().forwarding.insert(
+        self.proxy.inner.routing.write().unwrap().forwarding.insert(
             (self.record.hostname.clone(), path.into()),
             Arc::new(crate::forwarding::Forwarding::new(
                 self.record.clone(),
@@ -143,7 +143,7 @@ impl Published {
         );
     }
     async fn retire(&mut self) {
-        let mut state = self.proxy.inner.state.write().unwrap();
+        let mut state = self.proxy.inner.routing.write().unwrap();
         for f in state.forwarding.values() {
             f.cancel.cancel();
         }

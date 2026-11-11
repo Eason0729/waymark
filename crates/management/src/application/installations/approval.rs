@@ -1,26 +1,27 @@
 //! Installation confirmation and administrator decisions in the account transaction.
 use super::super::{
     authentication::{
-        digest, history_id, keyed_digest, now, recover, sealed, timestamp, token, unsealed,
+        Authentication, CompletedRequest, digest, now, remember, replay, timestamp, token,
+        validate_request_id,
     },
-    browser::acting,
-    state::id,
+    new_id,
+    sign_in::authenticate_session,
 };
 use crate::{
     Core,
     authentication::{AuthError, AuthResult, InstallationDetails},
-    persistence::{Account, AuthenticationState, DashboardMutation, InstallationRequest},
+    persistence::{Account, AuthenticationSnapshot, InstallationRequest},
 };
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 fn administrator<'a>(
-    state: &'a AuthenticationState,
+    snapshot: &'a AuthenticationSnapshot,
     session: &str,
     at: i64,
 ) -> AuthResult<&'a Account> {
-    let actor = acting(state, session, at)?;
+    let actor = authenticate_session(snapshot, session, at)?;
     if !actor.admin {
         return Err(AuthError::new(403, "administrator_required"));
     }
@@ -59,32 +60,66 @@ fn client_details(client: &crate::persistence::Installation) -> InstallationDeta
     }
 }
 
+fn installation_name(approve: bool, name: Option<&str>) -> AuthResult<Option<String>> {
+    let invalid = || AuthError::new(400, "installation_name_invalid");
+    match (approve, name.map(str::trim)) {
+        (true, Some(name)) => {
+            let valid = !name.is_empty()
+                && name.chars().count() <= 200
+                && !name.chars().any(char::is_control);
+            valid.then(|| Some(name.to_owned())).ok_or_else(invalid)
+        }
+        (false, None) => Ok(None),
+        _ => Err(invalid()),
+    }
+}
+
+fn confirmation_context(installation_id: &str) -> String {
+    format!("installation_confirmation:{installation_id}")
+}
+
 impl Core {
+    /// Start an installation: return its installation token and approval URL.
     pub async fn install(&self) -> AuthResult<Value> {
-        let auth = self.authentication()?;
-        let _guard = self.0.state.lock().await;
+        let authentication = self.authentication()?;
+        let policy = &authentication.policy;
+        let _hub = self.0.hub.lock().await;
         self.ensure_running()?;
         let at = now(self);
         let secret = Zeroizing::new(token());
         let request = InstallationRequest {
-            id: id(),
+            id: new_id(),
             name: None,
             token_hash: digest(&secret),
             created_at: at,
-            expires_at: at + auth.config.installation_lifetime.as_secs() as i64,
+            expires_at: at + policy.installation_lifetime.as_secs() as i64,
             approve: None,
             decided_at: None,
             refresh_token_hash: None,
             confirmation: None,
         };
-        self.0.store.with_authentication(at, |state| {
-            if state.installation_requests.len() >= auth.config.maximum_records { return Err(AuthError::new(429, "installation_limit")); }
-            let result = json!({"id":request.id,"installation_token":secret.as_str(),"url":format!("https://{}/approve?id={}",self.0.config.hostname,request.id),"expires_at":timestamp(request.expires_at)});
-            state.installation_requests.insert(request.id.clone(), request);
-            Ok(result)
-        }).await
+        let result = json!({
+            "id": request.id,
+            "installation_token": secret.as_str(),
+            "url": format!("https://{}/approve?id={}", self.0.config.hostname, request.id),
+            "expires_at": timestamp(request.expires_at),
+        });
+        self.0
+            .store
+            .transact_authentication(at, |snapshot| {
+                if snapshot.installation_requests.len() >= policy.maximum_records {
+                    return Err(AuthError::new(429, "installation_limit"));
+                }
+                snapshot
+                    .installation_requests
+                    .insert(request.id.clone(), request);
+                Ok(result)
+            })
+            .await
     }
 
+    /// An administrator approves (with a name) or denies an installation. Idempotent per
+    /// `request_id`; a different decision for a decided installation fails.
     pub async fn decide_installation(
         &self,
         session: &str,
@@ -93,39 +128,27 @@ impl Core {
         name: Option<&str>,
         request_id: &str,
     ) -> AuthResult<()> {
-        let auth = self.authentication()?;
-        if request_id.is_empty() || request_id.len() > 200 {
-            return Err(AuthError::new(400, "request_id_invalid"));
-        }
-        let name = match (approve, name) {
-            (true, Some(name)) => {
-                let name = name.trim();
-                if name.is_empty()
-                    || name.chars().count() > 200
-                    || name.chars().any(char::is_control)
-                {
-                    return Err(AuthError::new(400, "installation_name_invalid"));
-                }
-                Some(name.to_owned())
-            }
-            (false, None) => None,
-            _ => return Err(AuthError::new(400, "installation_name_invalid")),
-        };
-        let fingerprint = keyed_digest(
-            &auth.config,
-            &serde_json::to_vec(&("installation_decision", installation_id, approve, &name))
-                .map_err(|_| AuthError::unavailable())?,
-        );
-        let _guard = self.0.state.lock().await;
-        let at = now(self);
-        self.0
-            .store
-            .with_authentication(at, |state| {
-                let actor = administrator(state, session, at)?.clone();
-                if recover(state, &actor, request_id, &fingerprint, &auth.config, at)?.is_some() {
+        let authentication = self.authentication()?;
+        validate_request_id(request_id)?;
+        let name = installation_name(approve, name)?;
+        let decision = ("installation_decision", installation_id, approve, &name);
+        let encoded = serde_json::to_vec(&decision).map_err(|_| AuthError::unavailable())?;
+        let fingerprint = authentication.key.keyed_digest(&encoded);
+        let (result, _) = self
+            .transact_authentication(|snapshot, at| {
+                let actor = administrator(snapshot, session, at)?.clone();
+                let stored = replay(
+                    snapshot,
+                    authentication,
+                    &actor,
+                    request_id,
+                    &fingerprint,
+                    at,
+                )?;
+                if stored.is_some() {
                     return Ok(());
                 }
-                let request = state
+                let request = snapshot
                     .installation_requests
                     .get_mut(installation_id)
                     .ok_or_else(|| AuthError::new(404, "installation_unknown"))?;
@@ -140,26 +163,17 @@ impl Core {
                     request.name = name.clone();
                     request.decided_at = Some(at);
                 }
-                let key = history_id(&actor.user_id, request_id);
-                let result = sealed(&auth.config, &key, b"null")?;
-                state.dashboard_mutation.insert(
-                    key.clone(),
-                    DashboardMutation {
-                        id: key,
-                        actor_id: actor.user_id,
-                        input_hash: fingerprint.clone(),
-                        result,
-                        expires_at: at + 86400,
-                        enrollment_id: None,
-                        recovery_set: None,
-                    },
-                );
-                if state.dashboard_mutation.len() > auth.config.maximum_records {
-                    return Err(AuthError::new(429, "authentication_limit"));
-                }
-                Ok(())
+                let completed = CompletedRequest {
+                    actor_id: &actor.user_id,
+                    request_id,
+                    fingerprint: &fingerprint,
+                    enrollment_id: None,
+                    recovery_set: None,
+                };
+                remember(snapshot, authentication, completed, &Value::Null, at)
             })
-            .await
+            .await?;
+        Ok(result)
     }
 
     /// An installation token recovers the same confirmation only until its advertised deadline.
@@ -167,23 +181,17 @@ impl Core {
         &self,
         installation_token: &str,
     ) -> AuthResult<Option<Value>> {
-        let auth = self.authentication()?;
-        let _guard = self.0.state.lock().await;
-        let at = now(self);
+        let authentication = self.authentication()?;
         let hash = digest(installation_token);
-        self.0
-            .store
-            .with_authentication(at, |state| {
-                let request = state
+        let (confirmation, _) = self
+            .transact_authentication(|snapshot, _| {
+                let request = snapshot
                     .installation_requests
-                    .values_mut()
+                    .values()
                     .find(|r| bool::from(r.token_hash.ct_eq(&hash)))
                     .ok_or_else(|| AuthError::new(410, "installation_unavailable"))?;
-                if state
-                    .clients
-                    .get(&request.id)
-                    .is_some_and(|client| client.revoked)
-                {
+                let client = snapshot.clients.get(&request.id);
+                if client.is_some_and(|client| client.revoked) {
                     return Err(AuthError::new(403, "installation_revoked"));
                 }
                 match request.approve {
@@ -191,51 +199,44 @@ impl Core {
                     Some(false) => return Err(AuthError::new(403, "installation_denied")),
                     Some(true) => (),
                 }
-                let context = format!("installation_confirmation:{}", request.id);
-                if let Some(result) = &request.confirmation {
-                    return serde_json::from_slice(&unsealed(&auth.config, &context, result)?)
+                if let Some(sealed) = &request.confirmation {
+                    let bytes = authentication
+                        .key
+                        .unseal(&confirmation_context(&request.id), sealed)?;
+                    return serde_json::from_slice(&bytes)
                         .map(Some)
                         .map_err(|_| AuthError::unavailable());
                 }
-                if state.clients.contains_key(&request.id) {
+                if client.is_some() {
                     return Err(AuthError::unavailable());
                 }
-                let refresh = Zeroizing::new(token());
-                let result = json!({"client_id":request.id,"refresh_token":refresh.as_str()});
-                let encoded = Zeroizing::new(
-                    serde_json::to_vec(&result).map_err(|_| AuthError::unavailable())?,
-                );
-                request.refresh_token_hash = Some(digest(&refresh));
-                request.confirmation = Some(sealed(&auth.config, &context, &encoded)?);
-                Ok(Some(result))
+                let id = request.id.clone();
+                confirm_approved(snapshot, authentication, &id).map(Some)
             })
-            .await
+            .await?;
+        Ok(confirmation)
     }
 
     pub async fn list_installations(&self, session: &str) -> AuthResult<Vec<InstallationDetails>> {
         self.authentication()?;
-        let _guard = self.0.state.lock().await;
-        let at = now(self);
-        self.0
-            .store
-            .with_authentication(at, |state| {
-                administrator(state, session, at)?;
-                let mut result: Vec<_> = state
+        let (installations, _) = self
+            .transact_authentication(|snapshot, at| {
+                administrator(snapshot, session, at)?;
+                let requests = snapshot
                     .installation_requests
                     .values()
-                    .map(|request| details(request, state.clients.get(&request.id)))
-                    .collect();
-                result.extend(
-                    state
-                        .clients
-                        .values()
-                        .filter(|c| !state.installation_requests.contains_key(&c.client_id))
-                        .map(client_details),
-                );
-                result.sort_by(|a, b| a.id.cmp(&b.id));
-                Ok(result)
+                    .map(|request| details(request, snapshot.clients.get(&request.id)));
+                let local_clients = snapshot
+                    .clients
+                    .values()
+                    .filter(|c| !snapshot.installation_requests.contains_key(&c.client_id))
+                    .map(client_details);
+                let mut installations: Vec<_> = requests.chain(local_clients).collect();
+                installations.sort_by(|a, b| a.id.cmp(&b.id));
+                Ok(installations)
             })
-            .await
+            .await?;
+        Ok(installations)
     }
 
     pub async fn installation(
@@ -244,21 +245,41 @@ impl Core {
         installation_id: &str,
     ) -> AuthResult<InstallationDetails> {
         self.authentication()?;
-        let _guard = self.0.state.lock().await;
-        let at = now(self);
-        self.0
-            .store
-            .with_authentication(at, |state| {
-                administrator(state, session, at)?;
-                if let Some(request) = state.installation_requests.get(installation_id) {
-                    return Ok(details(request, state.clients.get(&request.id)));
+        let (installation, _) = self
+            .transact_authentication(|snapshot, at| {
+                administrator(snapshot, session, at)?;
+                if let Some(request) = snapshot.installation_requests.get(installation_id) {
+                    return Ok(details(request, snapshot.clients.get(&request.id)));
                 }
-                state
+                snapshot
                     .clients
                     .get(installation_id)
                     .map(client_details)
                     .ok_or_else(|| AuthError::new(404, "installation_unknown"))
             })
-            .await
+            .await?;
+        Ok(installation)
     }
+}
+
+/// Issue the approved installation's client ID and first refresh token, sealed for retries.
+fn confirm_approved(
+    snapshot: &mut AuthenticationSnapshot,
+    authentication: &Authentication,
+    installation_id: &str,
+) -> AuthResult<Value> {
+    let refresh = Zeroizing::new(token());
+    let result = json!({"client_id": installation_id, "refresh_token": refresh.as_str()});
+    let encoded =
+        Zeroizing::new(serde_json::to_vec(&result).map_err(|_| AuthError::unavailable())?);
+    let sealed = authentication
+        .key
+        .seal(&confirmation_context(installation_id), &encoded)?;
+    let request = snapshot
+        .installation_requests
+        .get_mut(installation_id)
+        .expect("found by token");
+    request.refresh_token_hash = Some(digest(&refresh));
+    request.confirmation = Some(sealed);
+    Ok(result)
 }

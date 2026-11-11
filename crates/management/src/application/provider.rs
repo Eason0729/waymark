@@ -3,14 +3,19 @@ mod domains;
 mod retry;
 mod tunnels;
 
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use cloudflare_api::Cloudflare;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 use waymark_protocol::{ErrorCode, OperationError};
 
-use super::state::error;
-use crate::{CloudflareConfig, Core};
+use super::{CoreContext, error};
+use crate::{CloudflareConfig, Core, persistence::ProviderWork};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -29,24 +34,10 @@ impl Core {
         config: CloudflareConfig,
         client: Cloudflare,
     ) -> Result<(), OperationError> {
-        let valid_service = reqwest::Url::parse(&config.proxy_service).is_ok_and(|url| {
-            ((matches!(url.scheme(), "http" | "https")
-                && url.host_str().is_some()
-                && url.path() == "/")
-                || (url.scheme() == "unix"
-                    && url.host().is_none()
-                    && url.path().starts_with('/')
-                    && url.path() != "/"))
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.query().is_none()
-                && url.fragment().is_none()
-        });
-        if [&config.account_id, &config.zone_id]
-            .iter()
-            .any(|id| id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-            || !valid_service
-        {
+        let valid = is_cloudflare_id(&config.account_id)
+            && is_cloudflare_id(&config.zone_id)
+            && is_proxy_service(&config.proxy_service);
+        if !valid {
             return Err(error(
                 ErrorCode::InvalidArgument,
                 "provider_configuration_invalid",
@@ -61,38 +52,16 @@ impl Core {
                 operations: Mutex::new(()),
             })
             .map_err(|_| error(ErrorCode::FailedPrecondition, "provider_already_started"))?;
-        let weak = Arc::downgrade(&self.0);
-        let shutdown = self.0.shutdown.clone();
-        let changed = self.0.provider_changed.clone();
-        self.spawn_task(async move {
-            let mut retries = BTreeMap::new();
-            loop {
-                let Some(inner) = weak.upgrade() else {
-                    return;
-                };
-                let service = Core(inner);
-                let outcome = tokio::select! {
-                    biased;
-                    _ = shutdown.cancelled() => return,
-                    result = service.provider_pass(&mut retries) => result,
-                };
-                if let Err(reason) = outcome {
-                    service.fail(reason).await;
-                    return;
-                }
-                // Waiting must not retain the service or its database connection.
-                drop(service);
-                tokio::select! {
-                    biased;
-                    _ = shutdown.cancelled() => return,
-                    _ = changed.notified() => (),
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => (),
-                }
-            }
-        });
+        self.spawn_task(run_provider(
+            Arc::downgrade(&self.0),
+            self.0.shutdown.clone(),
+            self.0.provider_changed.clone(),
+        ));
         Ok(())
     }
 
+    /// Execute pending provider work in order. Stop at the first failure and retry it later
+    /// with backoff, so later work for the same hostname never overtakes it.
     async fn provider_pass(
         &self,
         retries: &mut BTreeMap<i64, retry::Retry>,
@@ -104,26 +73,9 @@ impl Core {
             {
                 break;
             }
-            let provider = self.0.provider.get().expect("provider started");
-            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, async {
-                let _execution = provider.operations.lock().await;
-                // Order the provider check and write with new assignments of this hostname.
-                let state = self.0.state.lock().await;
-                let current = state
-                    .registrations
-                    .values()
-                    .find(|d| d.route.hostname == work.hostname);
-                if work.delete {
-                    if current.is_none() {
-                        provider.remove(&work.hostname, &work.tunnel_id).await?;
-                    }
-                } else if current.is_some_and(|d| d.tunnel_id == work.tunnel_id) {
-                    provider.publish(&work.hostname, &work.tunnel_id).await?;
-                }
-                self.0.store.finish_provider_work(work.id).await
-            })
-            .await
-            .unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "provider_timeout")));
+            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, self.execute_provider_work(&work))
+                .await
+                .unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "provider_timeout")));
             match outcome {
                 Ok(()) => {
                     retries.remove(&work.id);
@@ -138,6 +90,76 @@ impl Core {
         }
         Ok(())
     }
+
+    /// Publish or remove the hostname's DNS record if the registration still calls for it.
+    async fn execute_provider_work(&self, work: &ProviderWork) -> Result<(), OperationError> {
+        let provider = self.0.provider.get().expect("provider started");
+        let _execution = provider.operations.lock().await;
+        // Order the provider check and write with new assignments of this hostname.
+        let hub = self.0.hub.lock().await;
+        let current = hub
+            .registrations
+            .values()
+            .find(|registration| registration.route.hostname == work.hostname);
+        if work.delete && current.is_none() {
+            provider.remove(&work.hostname, &work.tunnel_id).await?;
+        }
+        if !work.delete && current.is_some_and(|r| r.tunnel_id == work.tunnel_id) {
+            provider.publish(&work.hostname, &work.tunnel_id).await?;
+        }
+        self.0.store.finish_provider_work(work.id).await
+    }
+}
+
+/// Supervised provider loop: run a pass, then wait for new work or one second.
+async fn run_provider(core: Weak<CoreContext>, shutdown: CancellationToken, changed: Arc<Notify>) {
+    let mut retries = BTreeMap::new();
+    loop {
+        let Some(context) = core.upgrade() else {
+            return;
+        };
+        let service = Core(context);
+        let outcome = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            result = service.provider_pass(&mut retries) => result,
+        };
+        if let Err(reason) = outcome {
+            service.fail(reason).await;
+            return;
+        }
+        // Waiting must not retain the service or its database connection.
+        drop(service);
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return,
+            _ = changed.notified() => (),
+            _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+        }
+    }
+}
+
+/// Cloudflare account and zone IDs are 32 hexadecimal digits.
+fn is_cloudflare_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// An HTTP(S) origin with no path, or a `unix:` socket path, without credentials or query.
+fn is_proxy_service(service: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(service) else {
+        return false;
+    };
+    let http_origin =
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.path() == "/";
+    let unix_socket = url.scheme() == "unix"
+        && url.host().is_none()
+        && url.path().starts_with('/')
+        && url.path() != "/";
+    (http_origin || unix_socket)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
 }
 
 fn provider_error(_: cloudflare_api::Error) -> OperationError {

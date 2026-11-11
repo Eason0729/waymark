@@ -32,6 +32,16 @@ jobs:
       - name: Fetch locked Go dependencies
         working-directory: cloudflare/cloudflared-sys/go
         run: go mod download
+      - uses: volta-cli/action@v4
+        with:
+          package-json-path: dashboard/package.json
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: dashboard/package.json
+      - name: Build dashboard
+        run: |
+          pnpm --dir dashboard install --frozen-lockfile
+          pnpm --dir dashboard build
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint

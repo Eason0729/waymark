@@ -1,6 +1,6 @@
 use crate::forwarding_tests::Upstream;
 use crate::{
-    Authorization, Inner, Proxy, ProxyConfig, RateLimiter, RoutingState,
+    Authorization, Inner, Proxy, ProxyConfig, RateLimiter, RoutingTable,
     authentication::AuthenticationCache, forwarding::Forwarding,
 };
 use axum::{
@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use waymark_protocol::{
-    ErrorCode, InstallationCredential, Interconnect, OperationError, interconnect::*,
+    ErrorCode, InstallationAccessToken, Interconnect, OperationError, interconnect::*,
 };
 
 #[derive(Clone)]
@@ -68,11 +68,9 @@ fn user(name: &str, admin: bool) -> Authentication {
         cache_ttl_ms: 1000,
     }
 }
-fn agent(name: Option<&str>, admin: bool, address: &str) -> Authentication {
+fn mcp(name: Option<&str>, admin: bool, address: &str) -> Authentication {
     Authentication {
-        identity: Some(authentication::Identity::Agent(AgentRuntime {
-            id: "runtime".into(),
-            name: "runtime".into(),
+        identity: Some(authentication::Identity::Mcp(McpAuthentication {
             user: name.map(|name| User {
                 id: format!("id-{name}"),
                 name: name.into(),
@@ -89,7 +87,7 @@ impl Interconnect for Api {
     type ConnectStream = tokio_stream::wrappers::ReceiverStream<Result<ServerEvent, tonic::Status>>;
     async fn authenticate(
         &self,
-        _request: tonic::Request<SsoToken>,
+        _request: tonic::Request<Token>,
     ) -> Result<tonic::Response<Authentication>, tonic::Status> {
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         let result = self.0.result.lock().unwrap().clone();
@@ -126,10 +124,7 @@ impl Interconnect for Api {
     ) -> Result<tonic::Response<Self::ConnectStream>, tonic::Status> {
         panic!("unexpected connect")
     }
-    async fn logout(
-        &self,
-        _: tonic::Request<SsoToken>,
-    ) -> Result<tonic::Response<()>, tonic::Status> {
+    async fn logout(&self, _: tonic::Request<Token>) -> Result<tonic::Response<()>, tonic::Status> {
         panic!("unexpected logout")
     }
 }
@@ -142,11 +137,11 @@ impl Fixture {
         let (changed, _) = tokio::sync::watch::channel(0);
         let inner = Arc::new(Inner {
             routing_changed: tokio::sync::watch::channel(0).0,
-            state: std::sync::RwLock::new(RoutingState::default()),
+            routing: std::sync::RwLock::new(RoutingTable::default()),
             tasks: TaskTracker::new(),
-            changed,
+            instances_changed: changed,
             closed: CancellationToken::new(),
-            credential: InstallationCredential {
+            installation_access_token: InstallationAccessToken {
                 client_id: "proxy".into(),
                 access_token: "installation".into(),
                 expires_at: None,
@@ -175,7 +170,7 @@ impl Fixture {
             paths: vec![path.into()],
             ..Default::default()
         };
-        self.proxy.inner.state.write().unwrap().forwarding.insert(
+        self.proxy.inner.routing.write().unwrap().forwarding.insert(
             (route.hostname.clone(), path.into()),
             Arc::new(Forwarding::new(
                 route,
@@ -237,7 +232,7 @@ async fn human_rules_use_current_identity_and_named_users_have_no_admin_bypass()
         ),
         (
             Authorization::User,
-            agent(Some("alice"), true, "https://app.example.test/"),
+            mcp(Some("alice"), true, "https://app.example.test/"),
             StatusCode::FORBIDDEN,
         ),
     ] {
@@ -334,32 +329,32 @@ async fn mcp_checks_runtime_address_and_associated_user_and_strips_its_bearer() 
     for (rule, identity, status) in [
         (
             Authorization::Mcp,
-            agent(None, false, "https://app.example.test/tools"),
+            mcp(None, false, "https://app.example.test/tools"),
             StatusCode::OK,
         ),
         (
             Authorization::McpAdmin,
-            agent(None, false, "https://app.example.test/tools"),
+            mcp(None, false, "https://app.example.test/tools"),
             StatusCode::FORBIDDEN,
         ),
         (
             Authorization::McpAdmin,
-            agent(Some("alice"), true, "https://app.example.test/tools"),
+            mcp(Some("alice"), true, "https://app.example.test/tools"),
             StatusCode::OK,
         ),
         (
             Authorization::McpUser("bob".into()),
-            agent(Some("alice"), true, "https://app.example.test/tools"),
+            mcp(Some("alice"), true, "https://app.example.test/tools"),
             StatusCode::FORBIDDEN,
         ),
         (
             Authorization::McpUser("bob".into()),
-            agent(Some("bob"), false, "https://app.example.test/tools"),
+            mcp(Some("bob"), false, "https://app.example.test/tools"),
             StatusCode::OK,
         ),
         (
             Authorization::Mcp,
-            agent(Some("alice"), true, "https://app.example.test/tool"),
+            mcp(Some("alice"), true, "https://app.example.test/tool"),
             StatusCode::FORBIDDEN,
         ),
         (
@@ -381,7 +376,7 @@ async fn mcp_discovery_is_public_and_public_routes_keep_their_own_discovery() {
     let upstream =
         Upstream::start(Router::new().fallback(any(|| async { "upstream metadata" }))).await;
     let f = Fixture::new(
-        Api::new(agent(None, false, "https://app.example.test/tools")),
+        Api::new(mcp(None, false, "https://app.example.test/tools")),
         upstream.backend(),
         Authorization::Mcp,
         "/tools",
@@ -822,7 +817,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
     use crate::{ApplicationInstance, InterconnectClient, Service, ServiceRoute};
     use waymark_management::{
         Core, CoreConfig,
-        authentication::{AccountOperation, AuthenticationConfig},
+        authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey},
     };
     for disconnect in [false, true] {
         let core = Core::in_memory(CoreConfig {
@@ -832,7 +827,10 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         .await
         .unwrap();
         let password = core
-            .initialize_authentication(AuthenticationConfig::new([51; 32]))
+            .initialize_authentication(
+                EncryptionKey::new([51; 32]),
+                AuthenticationPolicy::default(),
+            )
             .await
             .unwrap()
             .unwrap()
@@ -844,7 +842,16 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             .session_token
             .unwrap();
         let admin = core.current_user(&login).await.unwrap().id;
-        core.mutate_account(&login,AccountOperation::Create,serde_json::from_value(serde_json::json!({"request_id":"enroll","name":"other","password":"A separate password","admin":true})).unwrap()).await.unwrap();
+        let enroll = AccountRequest {
+            request_id: "enroll".into(),
+            proof: None,
+            command: AccountCommand::EnrollUser {
+                name: "other".into(),
+                password: "A separate password".into(),
+                admin: true,
+            },
+        };
+        core.execute_account_command(&login, enroll).await.unwrap();
         let (sender, receiver) = mpsc::channel::<Result<bytes::Bytes, std::convert::Infallible>>(8);
         let receiver = Arc::new(tokio::sync::Mutex::new(Some(receiver)));
         let upstream = Upstream::start(
@@ -866,7 +873,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
                 .fallback(any(|| async { "public" })),
         )
         .await;
-        let credential = core
+        let installation_access_token = core
             .bootstrap_local(
                 "core",
                 Some(Tunnel {
@@ -878,7 +885,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             .unwrap();
         let (client, proxy, mut source) = InterconnectClient::new(
             waymark_interconnect::in_process(core.clone()),
-            credential,
+            installation_access_token,
             core.rate_limiter(),
             ProxyConfig {
                 core_hostname: "login.example.test".into(),
@@ -909,7 +916,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if proxy.inner.authentication.connection().connected
-                    && !proxy.inner.state.read().unwrap().forwarding.is_empty()
+                    && !proxy.inner.routing.read().unwrap().forwarding.is_empty()
                 {
                     break;
                 }
@@ -930,7 +937,7 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         if disconnect {
             proxy
                 .inner
-                .state
+                .routing
                 .read()
                 .unwrap()
                 .session_cancel
@@ -954,14 +961,16 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             public.into_body().collect().await.unwrap().to_bytes(),
             "public"
         );
-        core.mutate_account(
-            &login,
-            AccountOperation::Status(admin),
-            serde_json::from_value(serde_json::json!({"request_id":"demote","admin":false}))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+        let demote = AccountRequest {
+            request_id: "demote".into(),
+            proof: None,
+            command: AccountCommand::ChangeStatus {
+                user_id: admin,
+                admin: Some(false),
+                disabled: None,
+            },
+        };
+        core.execute_account_command(&login, demote).await.unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(3), response.body_mut().frame())
             .await
             .unwrap();

@@ -23,14 +23,14 @@ fn error(error: OperationError) -> AuthError {
     let code = match error.reason.as_str() {
         "route_unknown" => "route_unknown",
         "route_active" => "route_active",
-        "route_activated" => "route_activated",
+        "route_recently_online" => "route_recently_online",
         "administrator_required" => "administrator_required",
         _ => "registration_unavailable",
     };
     AuthError::new(status, code)
 }
 
-#[utoipa::path(get, path = "/web/domains", operation_id = "list_domains",
+#[utoipa::path(get, path = "/web/domains", operation_id = "list_registrations",
     params(("page_size" = Option<usize>, Query), ("page_token" = Option<String>, Query)),
     responses((status = 200, body = super::Page<DomainRegistration>), (status = "default", body = super::ErrorResponse)))]
 pub(super) async fn list(
@@ -43,10 +43,10 @@ pub(super) async fn list(
     if query.disabled.is_some() || query.user_id.is_some() || query.revoked.is_some() {
         return Err(AuthError::new(400, "invalid_query"));
     }
-    page(core.domains(&user.id).await.map_err(error)?, &query)
+    page(core.registrations(&user.id).await.map_err(error)?, &query)
 }
 
-#[utoipa::path(get, path = "/web/domains/{id}", operation_id = "get_domain", params(("id" = String, Path)),
+#[utoipa::path(get, path = "/web/domains/{id}", operation_id = "get_registration", params(("id" = String, Path)),
     responses((status = 200, body = DomainRegistration), (status = "default", body = super::ErrorResponse)))]
 pub(super) async fn detail(
     State(core): State<Core>,
@@ -54,10 +54,10 @@ pub(super) async fn detail(
     headers: HeaderMap,
 ) -> AuthResult<Json<DomainRegistration>> {
     let user = core.current_user(&session(&headers)?).await?;
-    Ok(Json(core.domain(&user.id, &id).await.map_err(error)?))
+    Ok(Json(core.registration(&user.id, &id).await.map_err(error)?))
 }
 
-#[utoipa::path(delete, path = "/web/domains/{id}", operation_id = "delete_domain", params(("id" = String, Path), ("X-Waymark-CSRF" = String, Header)),
+#[utoipa::path(delete, path = "/web/domains/{id}", operation_id = "delete_registration", params(("id" = String, Path), ("X-Waymark-CSRF" = String, Header)),
     responses((status = 204), (status = "default", body = super::ErrorResponse)))]
 pub(super) async fn delete(
     State(core): State<Core>,
@@ -65,7 +65,7 @@ pub(super) async fn delete(
     headers: HeaderMap,
 ) -> AuthResult<StatusCode> {
     let user = core.current_user(&session(&headers)?).await?;
-    match core.delete_domain(&user.id, &id).await {
+    match core.delete_registration(&user.id, &id).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.code == ErrorCode::NotFound => Ok(StatusCode::NO_CONTENT),
         Err(reason) => Err(error(reason)),

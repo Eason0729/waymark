@@ -1,9 +1,18 @@
 //! Generated Interconnect clients using an in-process service or a WebSocket channel.
+use crate::installation::{self, Installation};
+use crate::websocket::WebSocketIo;
 use hyper_util::rt::TokioIo;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use tokio::net::TcpStream;
+use tokio_tungstenite::{MaybeTlsStream, tungstenite};
 use tonic::transport::{Channel, Endpoint};
 use tower::{Service, ServiceExt, util::BoxCloneSyncService};
+use url::Url;
 use waymark_protocol::{
-    ErrorCode, OperationError,
+    ErrorCode, InstallationAccessToken, OperationError,
     interconnect_server::{Interconnect, InterconnectServer},
 };
 
@@ -35,6 +44,10 @@ pub fn in_process<S: Interconnect>(service: S) -> InterconnectClient {
     client(InterconnectServer::new(service))
 }
 
+fn invalid_url() -> OperationError {
+    OperationError::new(ErrorCode::InvalidArgument, "interconnect_url_invalid")
+}
+
 fn validate_url(uri: &http::Uri) -> Result<(), OperationError> {
     let loopback = matches!(uri.host(), Some("127.0.0.1" | "[::1]" | "::1"));
     if !(uri.scheme_str() == Some("wss") || (uri.scheme_str() == Some("ws") && loopback))
@@ -42,12 +55,35 @@ fn validate_url(uri: &http::Uri) -> Result<(), OperationError> {
         || uri.query().is_some()
         || uri.authority().is_none()
     {
-        return Err(OperationError::new(
-            ErrorCode::InvalidArgument,
-            "interconnect_url_invalid",
-        ));
+        return Err(invalid_url());
     }
     Ok(())
+}
+
+/// The upgraded WebSocket as a Tonic transport.
+type WebSocketTransport = TokioIo<WebSocketIo<MaybeTlsStream<TcpStream>>>;
+
+/// Tonic connector that dials the Interconnect WebSocket with a fixed access token.
+fn websocket_connector(
+    url: String,
+    access_token: String,
+) -> impl Service<
+    http::Uri,
+    Response = WebSocketTransport,
+    Error = tungstenite::Error,
+    Future: Send + 'static,
+> + Clone
++ Send
++ 'static {
+    tower::service_fn(move |_| {
+        let url = url.clone();
+        let access_token = access_token.clone();
+        async move {
+            crate::websocket::dial(&url, &access_token)
+                .await
+                .map(TokioIo::new)
+        }
+    })
 }
 
 /// Retain a reconnecting channel; the caller reopens an ended Connect invocation.
@@ -56,18 +92,8 @@ pub fn connect_websocket_lazy(
     access_token: String,
 ) -> Result<InterconnectClient, OperationError> {
     validate_url(&uri)?;
-    let url = uri.to_string();
-    let channel = Endpoint::from_static("http://interconnect.invalid").connect_with_connector_lazy(
-        tower::service_fn(move |_| {
-            let url = url.clone();
-            let access_token = access_token.clone();
-            async move {
-                crate::websocket::dial(&url, &access_token)
-                    .await
-                    .map(TokioIo::new)
-            }
-        }),
-    );
+    let channel = Endpoint::from_static("http://interconnect.invalid")
+        .connect_with_connector_lazy(websocket_connector(uri.to_string(), access_token));
     Ok(client(channel))
 }
 
@@ -76,20 +102,10 @@ pub async fn connect_websocket(
     access_token: String,
 ) -> Result<InterconnectClient, OperationError> {
     let url = url.into();
-    let uri: http::Uri = url
-        .parse()
-        .map_err(|_| OperationError::new(ErrorCode::InvalidArgument, "interconnect_url_invalid"))?;
+    let uri: http::Uri = url.parse().map_err(|_| invalid_url())?;
     validate_url(&uri)?;
     let channel: Channel = Endpoint::from_static("http://interconnect.invalid")
-        .connect_with_connector(tower::service_fn(move |_| {
-            let url = url.clone();
-            let access_token = access_token.clone();
-            async move {
-                crate::websocket::dial(&url, &access_token)
-                    .await
-                    .map(TokioIo::new)
-            }
-        }))
+        .connect_with_connector(websocket_connector(url, access_token))
         .await
         .map_err(|_| OperationError::new(ErrorCode::Unavailable, "transport_unavailable"))?;
     Ok(client(channel))
@@ -98,80 +114,110 @@ pub async fn connect_websocket(
 /// Refresh only when opening a transport requires it. Healthy connections outlive token expiry.
 /// The channel owns the installation file lock until all of its handles are dropped.
 pub async fn connect_installation(
-    mut installation: crate::installation::Installation,
-) -> Result<(InterconnectClient, waymark_protocol::InstallationCredential), OperationError> {
-    let credential = installation
-        .credential()
+    mut installation: Installation,
+) -> Result<(InterconnectClient, InstallationAccessToken), OperationError> {
+    let access_token = installation
+        .access_token()
         .await
         .map_err(installation_error)?;
-    let mut url = installation
-        .core_url()
-        .join(crate::websocket::PATH)
-        .map_err(|_| OperationError::new(ErrorCode::InvalidArgument, "interconnect_url_invalid"))?;
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-    url.set_scheme(scheme).expect("WebSocket scheme");
-    let uri: http::Uri = url
-        .as_str()
-        .parse()
-        .map_err(|_| OperationError::new(ErrorCode::InvalidArgument, "interconnect_url_invalid"))?;
-    validate_url(&uri)?;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
+    let url = interconnect_url(installation.core_url())?;
     let installation = Arc::new(tokio::sync::Mutex::new(installation));
-    let rejected = Arc::new(AtomicBool::new(false));
-    let transport_rejected = rejected.clone();
+    let rejection = RejectionLatch::default();
+    let transport_rejection = rejection.clone();
     let channel = Endpoint::from_static("http://interconnect.invalid").connect_with_connector_lazy(
         tower::service_fn(move |_| {
-            let installation = installation.clone();
-            let url = url.clone();
-            let rejected = transport_rejected.clone();
-            async move {
-                let credential = installation
-                    .lock()
-                    .await
-                    .credential()
-                    .await
-                    .map_err(|error| {
-                        if matches!(error, crate::installation::Error::Rejected(401 | 403 | 410)) {
-                            rejected.store(true, Ordering::Release);
-                        }
-                        std::io::Error::other(installation_error(error))
-                    })?;
-                let result = crate::websocket::dial(url.as_str(), &credential.access_token).await;
-                if let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = &result
-                    && matches!(response.status().as_u16(), 401 | 403)
-                {
-                    rejected.store(true, Ordering::Release);
-                }
-                result.map(TokioIo::new)
-            }
+            dial_installation(
+                installation.clone(),
+                url.clone(),
+                transport_rejection.clone(),
+            )
         }),
     );
     // HTTP/2 otherwise hides an upgrade rejection behind UNAVAILABLE, causing endless retries.
     let service = tower::service_fn(move |request: http::Request<tonic::body::Body>| {
         let channel = channel.clone();
-        let rejected = rejected.clone();
+        let rejection = rejection.clone();
         async move {
-            if rejected.load(Ordering::Acquire) {
-                return Err(tonic::Status::unauthenticated("credential_rejected"));
+            if rejection.is_set() {
+                return Err(access_token_rejected());
             }
-            channel.oneshot(request).await.map_err(|_| {
-                if rejected.load(Ordering::Acquire) {
-                    tonic::Status::unauthenticated("credential_rejected")
-                } else {
-                    tonic::Status::unavailable("interconnect_transport_failed")
-                }
-            })
+            channel
+                .oneshot(request)
+                .await
+                .map_err(|_| rejection.transport_status())
         }
     });
     Ok((
         InterconnectClient::new(BoxCloneSyncService::new(service)),
-        credential,
+        access_token,
     ))
 }
 
-fn installation_error(error: crate::installation::Error) -> OperationError {
+/// The Interconnect WebSocket URL on the installation's Core origin.
+fn interconnect_url(core: &Url) -> Result<Url, OperationError> {
+    let mut url = core
+        .join(crate::websocket::PATH)
+        .map_err(|_| invalid_url())?;
+    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
+    url.set_scheme(scheme).expect("WebSocket scheme");
+    let uri: http::Uri = url.as_str().parse().map_err(|_| invalid_url())?;
+    validate_url(&uri)?;
+    Ok(url)
+}
+
+/// Open one WebSocket with a current access token, recording any rejection.
+async fn dial_installation(
+    installation: Arc<tokio::sync::Mutex<Installation>>,
+    url: Url,
+    rejection: RejectionLatch,
+) -> Result<WebSocketTransport, tungstenite::Error> {
+    let access_token = installation
+        .lock()
+        .await
+        .access_token()
+        .await
+        .map_err(|error| {
+            if matches!(error, installation::Error::Rejected(401 | 403 | 410)) {
+                rejection.set();
+            }
+            std::io::Error::other(installation_error(error))
+        })?;
+    let result = crate::websocket::dial(url.as_str(), &access_token.access_token).await;
+    if let Err(tungstenite::Error::Http(response)) = &result
+        && matches!(response.status().as_u16(), 401 | 403)
+    {
+        rejection.set();
+    }
+    result.map(TokioIo::new)
+}
+
+/// Set once Core rejects the installation access token; it is never cleared.
+#[derive(Clone, Default)]
+struct RejectionLatch(Arc<AtomicBool>);
+
+impl RejectionLatch {
+    fn set(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn is_set(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Report an access token rejection when the transport saw one.
+    fn transport_status(&self) -> tonic::Status {
+        if self.is_set() {
+            access_token_rejected()
+        } else {
+            tonic::Status::unavailable("interconnect_transport_failed")
+        }
+    }
+}
+
+fn access_token_rejected() -> tonic::Status {
+    tonic::Status::unauthenticated("access_token_rejected")
+}
+
+fn installation_error(error: installation::Error) -> OperationError {
     OperationError::new(ErrorCode::Unavailable, error.to_string())
 }
