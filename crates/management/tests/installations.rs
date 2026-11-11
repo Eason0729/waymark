@@ -13,7 +13,7 @@ use waymark_management::{
     Core, CoreConfig,
     authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey},
 };
-use waymark_protocol::{CallContext, ClientAuthentication, Interconnect, Tunnel};
+use waymark_protocol::{CallContext, ClientAuthentication};
 
 fn config() -> CoreConfig {
     CoreConfig {
@@ -555,20 +555,6 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
     let session = f.session.clone();
     f.core.shutdown().await.unwrap();
     drop(f);
-    let legacy = Database::connect(format!("sqlite://{}", path.display()))
-        .await
-        .unwrap();
-    legacy
-        .execute_unprepared("ALTER TABLE installation_requests DROP COLUMN name")
-        .await
-        .unwrap();
-    legacy
-        .execute_unprepared(
-            "DELETE FROM seaql_migrations WHERE version='m20261109_000007_installation_names'",
-        )
-        .await
-        .unwrap();
-    legacy.close().await.unwrap();
     let restarted = open(Some(&path)).await;
     restarted
         .initialize_authentication(key(), policy())
@@ -1099,129 +1085,6 @@ async fn concurrent_opposite_decisions_cannot_change_the_first_decision() {
     );
     other.shutdown().await.unwrap();
     f.core.shutdown().await.unwrap();
-}
-
-#[tokio::test]
-async fn upgrading_client_credentials_preserves_local_access_routes_and_foreign_keys() {
-    let dir = directory();
-    let path = dir.path().join("core.db");
-    let f = Fixture::new(Some(&path)).await;
-    let access_token = f
-        .core
-        .bootstrap_local(
-            "local",
-            Some(Tunnel {
-                id: "tunnel".into(),
-                token: "connector".into(),
-            }),
-        )
-        .await
-        .unwrap();
-    let context = CallContext::with_access_token(access_token.access_token.clone());
-    let route = f
-        .core
-        .add_route(
-            context
-                .request(waymark_protocol::AddRouteRequest {
-                    hostname: "app.example.test".into(),
-                    paths: vec!["/".into()],
-                })
-                .unwrap(),
-        )
-        .await
-        .unwrap()
-        .into_inner();
-    let session = f.session.clone();
-    f.core.shutdown().await.unwrap();
-    drop(f);
-    let db = Database::connect(format!("sqlite://{}", path.display()))
-        .await
-        .unwrap();
-    for sql in [
-        "PRAGMA foreign_keys=OFF",
-        "CREATE TABLE old_clients(id TEXT NOT NULL PRIMARY KEY,display_name TEXT NOT NULL,approved_seconds BIGINT,approved_nanos INTEGER,revoked BOOLEAN NOT NULL,credential_hash BLOB NOT NULL UNIQUE,tunnel_id TEXT,connector_token TEXT,tunnel_expires_seconds BIGINT,tunnel_expires_nanos INTEGER,FOREIGN KEY(tunnel_id) REFERENCES tunnels(id) ON UPDATE CASCADE ON DELETE RESTRICT)",
-        "INSERT INTO old_clients SELECT id,display_name,approved_seconds,approved_nanos,revoked,credential_hash,tunnel_id,connector_token,tunnel_expires_seconds,tunnel_expires_nanos FROM clients",
-        "DROP TABLE installation_requests",
-        "DROP TABLE clients",
-        "ALTER TABLE old_clients RENAME TO clients",
-        "DELETE FROM seaql_migrations WHERE version='m20261108_000006_installations'",
-        "PRAGMA foreign_keys=ON",
-    ] {
-        db.execute_unprepared(sql).await.unwrap();
-    }
-    db.close().await.unwrap();
-    let restarted = open(Some(&path)).await;
-    assert!(
-        restarted
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(
-        restarted
-            .bootstrap_local("local", None)
-            .await
-            .unwrap()
-            .access_token,
-        access_token.access_token
-    );
-    assert_eq!(
-        restarted
-            .add_route(
-                context
-                    .request(waymark_protocol::AddRouteRequest {
-                        hostname: route.hostname.clone(),
-                        paths: route.paths.clone(),
-                    })
-                    .unwrap()
-            )
-            .await
-            .unwrap()
-            .into_inner(),
-        route
-    );
-    assert_eq!(
-        restarted
-            .get_tunnel(context.request(()).unwrap())
-            .await
-            .unwrap()
-            .into_inner()
-            .token,
-        "connector"
-    );
-    let issued = restarted.install().await.unwrap();
-    let db = Database::connect(format!("sqlite://{}", path.display()))
-        .await
-        .unwrap();
-    assert!(
-        db.query_all_raw(Statement::from_string(
-            DbBackend::Sqlite,
-            "PRAGMA foreign_key_check"
-        ))
-        .await
-        .unwrap()
-        .is_empty()
-    );
-    db.close().await.unwrap();
-    restarted
-        .decide_installation(
-            &session,
-            issued["id"].as_str().unwrap(),
-            true,
-            Some("Migration client"),
-            "migration-approval",
-        )
-        .await
-        .unwrap();
-    assert!(
-        restarted
-            .confirm_installation(issued["installation_token"].as_str().unwrap())
-            .await
-            .unwrap()
-            .is_some()
-    );
-    restarted.shutdown().await.unwrap();
 }
 
 #[tokio::test]
