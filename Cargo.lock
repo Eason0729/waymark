@@ -4588,6 +4588,7 @@ dependencies = [
  "axum",
  "bytes",
  "cloudflared",
+ "data-encoding",
  "futures-util",
  "http",
  "http-body-util",

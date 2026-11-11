@@ -1121,3 +1121,173 @@ async fn optional_user_stream_can_continue_anonymously_after_cookie_revocation()
     f.shutdown().await;
     upstream.shutdown().await;
 }
+
+/// The spec's Bearer login flow: Core issues an MCP token for one label; the proxy accepts it
+/// only on that label's MCP route, strips it, and sees revocation within one second.
+#[tokio::test]
+async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
+    use crate::{ApplicationInstance, InterconnectClient, Service, ServiceRoute};
+    use sha2::{Digest, Sha256};
+    use waymark_management::{
+        AssignedTunnel, Core, CoreConfig,
+        authentication::{AuthenticationPolicy, EncryptionKey},
+        oauth::{OAuthAuthorizationRequest, OAuthClientMetadata, OAuthTokenRequest},
+    };
+    let core = Core::in_memory(CoreConfig {
+        zone: "example.test".into(),
+        hostname: "login.example.test".into(),
+    })
+    .await
+    .unwrap();
+    let password = core
+        .initialize_authentication(
+            EncryptionKey::new([52; 32]),
+            AuthenticationPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .password;
+    let dashboard = core
+        .sign_in("admin", &password, None)
+        .await
+        .unwrap()
+        .dashboard_token
+        .unwrap();
+    let upstream = Upstream::start(Router::new().fallback(any(
+        |request: Request<Body>| async move {
+            assert!(!request.headers().contains_key("authorization"));
+            "tools"
+        },
+    )))
+    .await;
+    let access_token = core
+        .bootstrap_local(
+            "core",
+            Some(AssignedTunnel {
+                id: "tunnel".into(),
+                token: "connector".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    let (client, proxy, mut source) = InterconnectClient::new(
+        waymark_interconnect::in_process(core.clone()),
+        access_token,
+        core.rate_limiter(),
+        ProxyConfig {
+            core_hostname: "login.example.test".into(),
+        },
+    )
+    .unwrap();
+    let mcp = |label: &str| Service {
+        label: label.into(),
+        routes: vec![ServiceRoute {
+            path: "/mcp".into(),
+            authorization: Authorization::Mcp,
+        }],
+        backend: upstream.backend(),
+    };
+    source
+        .replace_instances(vec![ApplicationInstance {
+            instance_id: "service".into(),
+            services: vec![mcp("app"), mcp("other")],
+        }])
+        .unwrap();
+    let stop = CancellationToken::new();
+    let running = tokio::spawn(client.run(stop.clone()));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !proxy.inner.authentication.connection().connected
+            || proxy.inner.routing.read().unwrap().forwarding.len() < 2
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Authorization code with PKCE, approved through the dashboard consent.
+    let verifier = "a".repeat(43);
+    let challenge = data_encoding::BASE64URL_NOPAD.encode(&Sha256::digest(verifier.as_bytes()));
+    let client_id = "https://client.example/metadata.json";
+    let redirect_uri = "https://client.example/callback";
+    let resource = "https://app.example.test/mcp";
+    let authorization: OAuthAuthorizationRequest = serde_json::from_value(serde_json::json!({
+        "client_id": client_id, "redirect_uri": redirect_uri, "response_type": "code",
+        "resource": resource, "scope": "mcp", "code_challenge": challenge,
+        "code_challenge_method": "S256", "state": "state",
+    }))
+    .unwrap();
+    let metadata: OAuthClientMetadata = serde_json::from_value(serde_json::json!({
+        "client_id": client_id, "client_name": "Example", "redirect_uris": [redirect_uri],
+    }))
+    .unwrap();
+    let consent = core
+        .request_oauth_consent(authorization, metadata)
+        .await
+        .unwrap();
+    let decision = core
+        .decide_oauth_consent(&dashboard, &consent.binding_token, &consent.id, true)
+        .await
+        .unwrap();
+    let code = url::Url::parse(&decision.redirect_url)
+        .unwrap()
+        .query_pairs()
+        .find(|(key, _)| key == "code")
+        .unwrap()
+        .1
+        .into_owned();
+    let exchange = |code: &str, verifier: &str| OAuthTokenRequest {
+        grant_type: "authorization_code".into(),
+        client_id: client_id.into(),
+        code: code.into(),
+        redirect_uri: redirect_uri.into(),
+        resource: resource.into(),
+        code_verifier: verifier.into(),
+    };
+    assert_eq!(
+        core.exchange_oauth_code(&exchange(&code, &"b".repeat(43)))
+            .await
+            .err()
+            .unwrap()
+            .code,
+        "invalid_grant"
+    );
+    let token = core
+        .exchange_oauth_code(&exchange(&code, &verifier))
+        .await
+        .unwrap();
+    assert_eq!(token.token_type, "Bearer");
+    let bearer = format!("Bearer {}", token.access_token);
+    let call = |host: &str| {
+        let mut request = request("/mcp", Some(("authorization", bearer.as_str())));
+        request.headers_mut().insert("host", host.parse().unwrap());
+        proxy.handle(request)
+    };
+    let response = call("app.example.test").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        "tools"
+    );
+    // The approval covers one label only.
+    assert_eq!(
+        call("other.example.test").await.status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let approval = core.oauth_approvals(&dashboard).await.unwrap().remove(0);
+    core.revoke_oauth_approval(&dashboard, &approval.id)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert_eq!(
+        call("app.example.test").await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    stop.cancel();
+    running.await.unwrap().unwrap();
+    drop(source);
+    core.shutdown().await.unwrap();
+    upstream.shutdown().await;
+}
