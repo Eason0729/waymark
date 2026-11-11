@@ -90,6 +90,7 @@ impl InterconnectClient {
             let mut routing = self.inner.routing.write().expect("routing");
             // An RPC response for an older inventory must not reject a newly attached command.
             if *self.inner.instances_changed.borrow() == instances_version {
+                log_refused_routes(&routing.registration_errors, &registration_errors);
                 routing.registration_errors = registration_errors;
             }
         }
@@ -155,6 +156,7 @@ impl InterconnectClient {
             cache: self.inner.authentication.clone(),
             id: connection_id,
         };
+        tracing::info!("Interconnect session started");
         loop {
             tokio::select! {
                 biased;
@@ -201,13 +203,20 @@ impl InterconnectClient {
             };
             self.inner.authentication.disconnected();
             self.inner.routing.write().expect("routing").connected = false;
-            if let Err(error) = outcome
-                && !matches!(
-                    error.code,
-                    ErrorCode::Unavailable | ErrorCode::ResourceExhausted
-                )
-            {
-                return Err(error);
+            match outcome {
+                Err(error)
+                    if !matches!(
+                        error.code,
+                        ErrorCode::Unavailable | ErrorCode::ResourceExhausted
+                    ) =>
+                {
+                    tracing::error!(%error, "Interconnect session failed; not retrying");
+                    return Err(error);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Interconnect session lost; reconnecting in 1s")
+                }
+                Ok(()) => tracing::warn!("Interconnect session ended; reconnecting in 1s"),
             }
             tokio::select! {
                 biased;
@@ -354,6 +363,18 @@ fn is_registration_rejected(error: &OperationError) -> bool {
         error.code,
         ErrorCode::AlreadyExists | ErrorCode::InvalidArgument | ErrorCode::FailedPrecondition
     )
+}
+
+/// Log each route Core newly refused, once until its refusal changes.
+fn log_refused_routes(
+    previous: &BTreeMap<String, OperationError>,
+    next: &BTreeMap<String, OperationError>,
+) {
+    for (label, error) in next {
+        if previous.get(label) != Some(error) {
+            tracing::warn!(label, reason = %error.reason, "Core refused the route");
+        }
+    }
 }
 
 /// Core answers `Connect` only when the session ends.

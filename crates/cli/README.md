@@ -47,4 +47,8 @@ Process directories resolve relative to the configuration file. Output stays in 
 
 Commands using the same installation share a daemon, its tunnel connector, and credential rotation. The first command starts the daemon; the last command ends it. Matching service settings can be shared; a different backend or authorization at an already running address is rejected. A stopped service's registration remains in Core.
 
-Unix IPC and lifecycle locks live in the user's private `$XDG_RUNTIME_DIR`. Devkit reports an error if that directory is unavailable. Daemon errors are saved to `daemon.log` beside the socket. A daemon failure ends attached commands; the next invocation recovers its socket and locks automatically.
+Unix IPC and lifecycle locks live in the user's private `$XDG_RUNTIME_DIR`. Devkit reports an error if that directory is unavailable. The daemon logs to `daemon.log` beside the socket. A daemon failure ends attached commands; the next invocation recovers its socket and locks automatically.
+
+## Logs
+
+Edge and the Devkit daemon log to stderr: Interconnect connection and refusal reasons, routes Core refused, Cloudflare tunnel connection changes, Docker observation failures and failed application connections. `WAYMARK_LOG` takes a tracing filter; the default is `warn` plus `info` for Waymark's crates. Waymark never logs tokens or cookies.

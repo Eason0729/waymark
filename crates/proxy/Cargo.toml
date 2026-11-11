@@ -24,6 +24,7 @@ tower.workspace = true
 waymark-protocol.workspace = true
 waymark-interconnect.workspace = true
 tonic.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["ws"] }

@@ -341,7 +341,29 @@ async fn send_to_backend(
         }
         result = backend.client.request(request) => result,
     };
-    result.map_err(|_| backend_failure(gate, upload))
+    result.map_err(|error| {
+        let response = backend_failure(gate, upload);
+        if response.status() == StatusCode::BAD_GATEWAY {
+            tracing::warn!(
+                instance = backend.instance_id,
+                error = %error_chain(&error),
+                "Application connection failed"
+            );
+        }
+        response
+    })
+}
+
+/// An error with its causes, which name the refused address or timeout.
+fn error_chain(error: &dyn std::error::Error) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 /// Report why the upstream call failed, preferring limits and authorization over the backend.
