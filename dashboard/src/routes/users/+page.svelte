@@ -105,7 +105,7 @@
 					result(
 						await api.POST('/web/users', {
 							params: { header: csrf },
-							body: { request_id: input.request_id, name, password, admin }
+							body: { name, password, admin }
 						})
 					);
 					name = '';

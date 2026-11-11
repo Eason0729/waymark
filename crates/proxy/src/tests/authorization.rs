@@ -840,7 +840,6 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
         let dashboard = browser.dashboard_token.unwrap();
         let admin = core.current_user(&dashboard).await.unwrap().id;
         let enroll = AccountRequest {
-            request_id: "enroll".into(),
             proof: None,
             command: AccountCommand::EnrollUser {
                 name: "other".into(),
@@ -961,7 +960,6 @@ async fn real_interconnect_events_and_reconnection_reauthenticate_existing_strea
             "public"
         );
         let demote = AccountRequest {
-            request_id: "demote".into(),
             proof: None,
             command: AccountCommand::ChangeStatus {
                 user_id: admin,

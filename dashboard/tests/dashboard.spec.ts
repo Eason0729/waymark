@@ -137,7 +137,7 @@ test('mobile layout and direct page fallback retain API routing', async ({ page 
 	expect(unknown).toEqual({ status: 404, body: '' });
 });
 
-test('an approval retry reuses its request ID after the response is lost', async ({ page }) => {
+test('an approval retry after a lost response repeats the same decision', async ({ page }) => {
 	await page.goto('/login');
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
@@ -145,9 +145,9 @@ test('an approval retry reuses its request ID after the response is lost', async
 	const id = installation.data.id;
 	await page.goto(`/approve?id=${id}`);
 	await page.getByLabel('Installation name').fill('Retry laptop');
-	const requests: string[] = [];
+	const requests: unknown[] = [];
 	await page.route(`**/web/installations/${id}/decision`, async (route) => {
-		requests.push(route.request().postDataJSON().request_id);
+		requests.push(route.request().postDataJSON());
 		const response = await route.fetch({
 			url: `http://127.0.0.1:18747/web/installations/${id}/decision`,
 			headers: { ...(await route.request().allHeaders()), host: 'login.waymark.test' }
@@ -161,7 +161,7 @@ test('an approval retry reuses its request ID after the response is lost', async
 	await page.getByRole('button', { name: 'Approve installation' }).click();
 	await expect(page.getByRole('heading', { name: 'Installation approved' })).toBeVisible();
 	expect(requests).toHaveLength(2);
-	expect(requests[0]).toBe(requests[1]);
+	expect(requests[0]).toEqual(requests[1]);
 	await page.goto(`/approve?id=${fixture().forbidden.id}`);
 	await page.getByLabel('Installation name').fill('Expired session');
 	await api(page, '/web/session', 'DELETE');

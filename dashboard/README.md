@@ -16,7 +16,7 @@ Create `target/dashboard/scratch` first. Tests use a disposable in-memory Core o
 
 Core serves `target/dashboard/dist` through `http::frontend_from_directory`, alongside its API router. Pages use same-origin `/web` requests. API types come from the Rust handler payloads through `http::openapi`; generated TypeScript is not checked in.
 
-`/users` lets administrators enroll and delete users, manage access, reset passwords or MFA, and revoke sessions. `/account` provides personal password, authenticator, recovery-code, and session controls. Sensitive forms reuse their idempotency key for identical retries and keep credentials only in memory.
+`/users` lets administrators enroll and delete users, manage access, reset passwords or MFA, and revoke sessions. `/account` provides personal password, authenticator, recovery-code, and session controls. Sensitive forms keep credentials only in memory.
 
 `/consent` shows the OAuth client identity and exact service address before approval. `/access` lists and revokes OAuth approvals; administrators can manage all users’ approvals.
 

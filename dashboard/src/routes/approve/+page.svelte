@@ -19,8 +19,6 @@
 	let busy = $state(false);
 	let error = $state('');
 	let done = $state<boolean | null>(null);
-	// Preserve a decision after an uncertain response; edits create a new operation.
-	let attempt: { fingerprint: string; request_id: string } | undefined;
 	const id = $derived(page.url.searchParams.get('id'));
 	onMount(() => {
 		void (async () => {
@@ -60,14 +58,11 @@
 		}
 		busy = true;
 		error = '';
-		const fingerprint = JSON.stringify([id, approve, approve ? trimmed : null]);
-		if (attempt?.fingerprint !== fingerprint)
-			attempt = { fingerprint, request_id: crypto.randomUUID() };
 		try {
 			result(
 				await api.POST('/web/installations/{id}/decision', {
 					params: { path: { id }, header: csrf },
-					body: { approve, ...(approve ? { name: trimmed } : {}), request_id: attempt.request_id }
+					body: { approve, ...(approve ? { name: trimmed } : {}) }
 				})
 			);
 			name = trimmed;

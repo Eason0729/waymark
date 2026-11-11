@@ -1,4 +1,4 @@
-use super::super::authentication::{digest, now, timestamp, token, validate_request_id};
+use super::super::authentication::{digest, now, timestamp, token};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult, EncryptionKey},
@@ -8,6 +8,13 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 const ACCESS_TOKEN_LIFETIME_SECONDS: i64 = 7 * 86400;
+
+fn validate_request_id(request_id: &str) -> AuthResult<()> {
+    if request_id.is_empty() || request_id.len() > 200 {
+        return Err(AuthError::new(400, "request_id_invalid"));
+    }
+    Ok(())
+}
 
 fn refresh_context(client_id: &str) -> String {
     format!("interconnect_refresh:{client_id}")

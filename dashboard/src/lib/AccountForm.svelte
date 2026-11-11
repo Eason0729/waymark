@@ -21,7 +21,7 @@
 		requiresProof?: boolean;
 		totpEnabled?: boolean;
 		success?: string;
-		submit: (input: { request_id: string; proof?: Proof }) => Promise<void>;
+		submit: (input: { proof?: Proof }) => Promise<void>;
 		children?: Snippet;
 	} = $props();
 	let password = $state('');
@@ -30,13 +30,7 @@
 	let busy = $state(false);
 	let error = $state('');
 	let saved = $state(false);
-	let attempt: { fields: string; request_id: string } | undefined;
-	// Identical retries keep their idempotency key; credentials stay only in memory.
-	function requestId(form: HTMLFormElement): string {
-		const fields = JSON.stringify([...new FormData(form)]);
-		if (attempt?.fields !== fields) attempt = { fields, request_id: crypto.randomUUID() };
-		return attempt.request_id;
-	}
+	// Credentials stay only in memory.
 	function authenticationProof(): Proof | undefined {
 		if (!requiresProof) return;
 		if (!totpEnabled) return { password };
@@ -45,16 +39,14 @@
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		if (busy) return;
-		const request_id = requestId(event.currentTarget as HTMLFormElement);
 		const proof = authenticationProof();
 		busy = true;
 		error = '';
 		saved = false;
 		try {
-			await submit({ request_id, ...(proof ? { proof } : {}) });
+			await submit(proof ? { proof } : {});
 			password = '';
 			code = '';
-			attempt = undefined;
 			saved = true;
 		} catch (e) {
 			error = await accountError(e);

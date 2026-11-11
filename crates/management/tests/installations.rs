@@ -73,16 +73,16 @@ impl Fixture {
             admin,
         }
     }
-    async fn decide(&self, id: &str, approve: bool, request: &str) -> StatusCode {
+    async fn decide(&self, id: &str, approve: bool) -> StatusCode {
         call(
             &self.router,
             "POST",
             &format!("/web/installations/{id}/decision"),
             Some(&self.session),
             Some(if approve {
-                json!({"approve":true,"name":"Development laptop","request_id":request})
+                json!({"approve":true,"name":"Development laptop"})
             } else {
-                json!({"approve":false,"request_id":request})
+                json!({"approve":false})
             }),
             true,
         )
@@ -198,7 +198,6 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
         StatusCode::UNAUTHORIZED
     );
     let request = AccountRequest {
-        request_id: "ordinary".into(),
         proof: None,
         command: AccountCommand::EnrollUser {
             name: "ordinary".into(),
@@ -223,7 +222,7 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
             "POST",
             &format!("/web/installations/{id}/decision"),
             Some(&ordinary),
-            Some(json!({"approve":true,"name":"Development laptop","request_id":"approve"})),
+            Some(json!({"approve":true,"name":"Development laptop"})),
             true
         )
         .await
@@ -249,7 +248,7 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
             "POST",
             &format!("/web/installations/{id}/decision"),
             Some(&f.session),
-            Some(json!({"approve":true,"name":"Development laptop","request_id":"approve"})),
+            Some(json!({"approve":true,"name":"Development laptop"})),
             false
         )
         .await
@@ -267,10 +266,10 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
     .await;
     assert!(details["approved"].is_null());
     assert!(!details.to_string().contains(token));
-    assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
-    assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
-    assert_eq!(f.decide(id, false, "approve").await, StatusCode::CONFLICT);
-    assert_eq!(f.decide(id, false, "different").await, StatusCode::CONFLICT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, false).await, StatusCode::CONFLICT);
+    assert_eq!(f.decide(id, false).await, StatusCode::CONFLICT);
     let (status, confirmation, headers) = confirm(&f.router, token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
@@ -322,8 +321,7 @@ async fn denied_and_expired_installations_never_confirm_and_retries_keep_current
     let f = Fixture::new(None).await;
     let denied = install(&f.router).await;
     assert_eq!(
-        f.decide(denied["id"].as_str().unwrap(), false, "deny")
-            .await,
+        f.decide(denied["id"].as_str().unwrap(), false).await,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
@@ -334,7 +332,7 @@ async fn denied_and_expired_installations_never_confirm_and_retries_keep_current
     );
     let approved = install(&f.router).await;
     let id = approved["id"].as_str().unwrap();
-    assert_eq!(f.decide(id, true, "approved").await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
     let confirmed = confirm(&f.router, approved["installation_token"].as_str().unwrap())
         .await
         .1;
@@ -363,12 +361,10 @@ async fn denied_and_expired_installations_never_confirm_and_retries_keep_current
             StatusCode::GONE
         );
     }
-    assert_eq!(f.decide(id, true, "approved").await, StatusCode::NO_CONTENT);
+    // An expired installation is gone; a late decision finds nothing.
+    assert_eq!(f.decide(id, true).await, StatusCode::NOT_FOUND);
     f.core.logout(&f.session).await.unwrap();
-    assert_eq!(
-        f.decide(id, true, "approved").await,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(f.decide(id, true).await, StatusCode::UNAUTHORIZED);
     f.core.shutdown().await.unwrap();
 }
 
@@ -381,7 +377,7 @@ async fn concurrent_confirmation_is_atomic_and_the_secret_survives_restart_encry
     let issued = install(&f.router).await;
     let id = issued["id"].as_str().unwrap();
     let token = issued["installation_token"].as_str().unwrap();
-    assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
     let second = open(Some(&path)).await;
     assert!(
         second
@@ -478,7 +474,7 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
                 "POST",
                 &endpoint,
                 Some(&f.session),
-                Some(json!({"approve":true,"name":name,"request_id":"name"})),
+                Some(json!({"approve":true,"name":name})),
                 true
             )
             .await
@@ -492,14 +488,14 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
             "POST",
             &endpoint,
             Some(&f.session),
-            Some(json!({"approve":true,"request_id":"name"})),
+            Some(json!({"approve":true})),
             true
         )
         .await
         .0,
         StatusCode::BAD_REQUEST
     );
-    let input = json!({"approve":true,"name":"  家用 laptop  ","request_id":"name"});
+    let input = json!({"approve":true,"name":"  家用 laptop  "});
     assert_eq!(
         call(
             &f.router,
@@ -532,7 +528,7 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
             "POST",
             &endpoint,
             Some(&f.session),
-            Some(json!({"approve":true,"name":"other","request_id":"name"})),
+            Some(json!({"approve":true,"name":"other"})),
             true
         )
         .await
@@ -608,7 +604,7 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
     let f = Fixture::new(Some(&path)).await;
     let issued = install(&f.router).await;
     let id = issued["id"].as_str().unwrap();
-    assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
     let confirmed = confirm(&f.router, issued["installation_token"].as_str().unwrap())
         .await
         .1;
@@ -730,8 +726,7 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
     let f = Fixture::new(Some(&path)).await;
     let issued = install(&f.router).await;
     assert_eq!(
-        f.decide(issued["id"].as_str().unwrap(), true, "approve")
-            .await,
+        f.decide(issued["id"].as_str().unwrap(), true).await,
         StatusCode::NO_CONTENT
     );
     let confirmed = confirm(&f.router, issued["installation_token"].as_str().unwrap())
@@ -825,7 +820,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     let f = Fixture::new(Some(&path)).await;
     let issued = install(&f.router).await;
     let id = issued["id"].as_str().unwrap();
-    assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
     let confirmed = confirm(&f.router, issued["installation_token"].as_str().unwrap())
         .await
         .1;
@@ -931,7 +926,7 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
         let f = Fixture::new(Some(&path)).await;
         let issued = install(&f.router).await;
         let id = issued["id"].as_str().unwrap();
-        assert_eq!(f.decide(id, true, "approve").await, StatusCode::NO_CONTENT);
+        assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
         let confirmed = confirm(&f.router, issued["installation_token"].as_str().unwrap())
             .await
             .1;
@@ -1030,8 +1025,7 @@ async fn failed_client_creation_does_not_consume_confirmation() {
     let f = Fixture::new(Some(&path)).await;
     let issued = install(&f.router).await;
     assert_eq!(
-        f.decide(issued["id"].as_str().unwrap(), true, "approve")
-            .await,
+        f.decide(issued["id"].as_str().unwrap(), true).await,
         StatusCode::NO_CONTENT
     );
     let db = Database::connect(format!("sqlite://{}", path.display()))
@@ -1067,8 +1061,8 @@ async fn concurrent_opposite_decisions_cannot_change_the_first_decision() {
         .unwrap();
     let (approved, denied) = tokio::join!(
         f.core
-            .decide_installation(&f.session, id, true, Some("Development laptop"), "approve"),
-        other.decide_installation(&f.session, id, false, None, "deny"),
+            .decide_installation(&f.session, id, true, Some("Development laptop")),
+        other.decide_installation(&f.session, id, false, None),
     );
     assert_ne!(approved.is_ok(), denied.is_ok());
     let (expected, error) = match (approved, denied) {
@@ -1124,8 +1118,8 @@ async fn installation_http_validates_inputs_and_uses_shared_public_limits() {
         issued["id"].as_str().unwrap()
     );
     for input in [
-        json!({"approve":null,"request_id":"x"}),
-        json!({"approve":true,"request_id":"x","extra":true}),
+        json!({"approve":null}),
+        json!({"approve":true,"extra":true}),
     ] {
         assert_eq!(
             call(

@@ -139,20 +139,16 @@ pub struct Proof {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recovery_code: Option<String>,
 }
-/// A dashboard account command with its idempotency key and re-authentication proof.
-///
-/// `request_id` is the idempotency key: a retry of the same request returns the stored result,
-/// and reusing the key for a different request fails with `request_id_reused`.
-#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+/// A dashboard account command with its re-authentication proof.
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct AccountRequest {
-    pub request_id: String,
     pub proof: Option<Proof>,
     pub command: AccountCommand,
 }
 
 /// Account and security commands available from the dashboard (Command pattern).
 /// `application::accounts` executes each one in a single authentication transaction.
-#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+#[derive(zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub enum AccountCommand {
     /// An administrator enrolls a new user.
     EnrollUser {

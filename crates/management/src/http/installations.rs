@@ -35,7 +35,6 @@ struct Refresh {
 pub(super) struct Decision {
     approve: bool,
     name: Option<String>,
-    request_id: String,
 }
 
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
@@ -110,7 +109,6 @@ pub(super) async fn decision(
         &id,
         input.approve,
         input.name.as_deref(),
-        &input.request_id,
     )
     .await?;
     Ok(StatusCode::NO_CONTENT)

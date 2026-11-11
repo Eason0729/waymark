@@ -116,7 +116,7 @@ async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
         .unwrap()
         .1
         .to_string();
-    core.decide_installation(&session, &id, true, Some("Development laptop"), "approve")
+    core.decide_installation(&session, &id, true, Some("Development laptop"))
         .await
         .unwrap();
     assert!(installation.confirm().await.is_err());

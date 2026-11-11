@@ -143,41 +143,35 @@ pub(super) async fn security(
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProofBody {
-    request_id: String,
     proof: Option<Proof>,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChangePasswordBody {
-    request_id: String,
     proof: Option<Proof>,
     new_password: String,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ConfirmTotpBody {
-    request_id: String,
     proof: Option<Proof>,
     totp: String,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChangeStatusBody {
-    request_id: String,
     admin: Option<bool>,
     disabled: Option<bool>,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ResetPasswordBody {
-    request_id: String,
     proof: Option<Proof>,
     password: String,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EnrollUserBody {
-    request_id: String,
     name: String,
     password: String,
     #[serde(default)]
@@ -191,14 +185,13 @@ async fn execute(core: &Core, headers: &HeaderMap, request: AccountRequest) -> A
         .await
 }
 
-/// Commands without a request body get a fresh `request_id`; an unknown target is not an error.
+/// Commands without a request body; an unknown target is not an error.
 pub(super) async fn execute_without_body(
     core: &Core,
     headers: &HeaderMap,
     command: AccountCommand,
 ) -> AuthResult<Response> {
     let request = AccountRequest {
-        request_id: uuid::Uuid::new_v4().to_string(),
         proof: None,
         command,
     };
@@ -211,7 +204,6 @@ pub(super) async fn execute_without_body(
 
 fn proof_request(body: ProofBody, command: AccountCommand) -> AccountRequest {
     AccountRequest {
-        request_id: body.request_id,
         proof: body.proof,
         command,
     }
@@ -233,7 +225,6 @@ pub(super) async fn password(
         new_password: body.new_password,
     };
     let request = AccountRequest {
-        request_id: body.request_id,
         proof: body.proof,
         command,
     };
@@ -299,7 +290,6 @@ pub(super) async fn confirm(
 ) -> AuthResult<Response> {
     let body: ConfirmTotpBody = account_command_body(input)?;
     let request = AccountRequest {
-        request_id: body.request_id,
         proof: body.proof,
         command: AccountCommand::ConfirmTotp {
             enrollment_id,
@@ -339,7 +329,6 @@ pub(super) async fn status(
 ) -> AuthResult<Response> {
     let body: ChangeStatusBody = account_command_body(input)?;
     let request = AccountRequest {
-        request_id: body.request_id,
         proof: None,
         command: AccountCommand::ChangeStatus {
             user_id,
@@ -363,7 +352,6 @@ pub(super) async fn reset_password(
 ) -> AuthResult<Response> {
     let body: ResetPasswordBody = account_command_body(input)?;
     let request = AccountRequest {
-        request_id: body.request_id,
         proof: body.proof,
         command: AccountCommand::ResetPassword {
             user_id,
@@ -403,7 +391,6 @@ pub(super) async fn create(
 ) -> AuthResult<Response> {
     let body: EnrollUserBody = account_command_body(input)?;
     let request = AccountRequest {
-        request_id: body.request_id,
         proof: None,
         command: AccountCommand::EnrollUser {
             name: body.name,

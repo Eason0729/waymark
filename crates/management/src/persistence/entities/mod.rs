@@ -13,7 +13,6 @@ pub(super) mod accepted_totp_step;
 pub(super) mod account_authentication;
 pub(super) mod authentication_enrollment;
 pub(super) mod browser_session;
-pub(super) mod dashboard_mutation;
 pub(super) mod login_challenge;
 pub(super) mod recovery_code;
 

@@ -12,7 +12,6 @@ async function adminLogin(page: Page) {
 async function enroll(page: Page, name: string) {
 	await adminLogin(page);
 	const created = await api(page, '/web/users', 'POST', {
-		request_id: crypto.randomUUID(),
 		name,
 		password: userPassword
 	});
@@ -107,30 +106,15 @@ test('administrators enroll users, manage access, and reset credentials', async 
 	expect((await api(page, `/web/users/${user.id}`, 'DELETE')).status).toBe(403);
 });
 
-test('password changes recover an identical retry after the response is lost', async ({ page }) => {
+test('password changes clear the form and replace the sign-in password', async ({ page }) => {
 	await enroll(page, 'password-user');
 	await switchUser(page, 'password-user');
 	await page.getByRole('link', { name: 'Account security', exact: true }).click();
 	const form = page.getByRole('form', { name: 'Password', exact: true });
 	await form.getByLabel('New password', { exact: true }).fill('The new private password!');
 	await proof(form, userPassword);
-	const requests: string[] = [];
-	await page.route('**/web/me/password', async (route) => {
-		requests.push(route.request().postDataJSON().request_id);
-		const response = await route.fetch({
-			url: 'http://127.0.0.1:18747/web/me/password',
-			headers: { ...(await route.request().allHeaders()), host: 'login.waymark.test' }
-		});
-		expect(response.status()).toBe(204);
-		if (requests.length === 1) await route.abort('failed');
-		else await route.fulfill({ response });
-	});
-	await form.getByRole('button', { name: 'Change password' }).click();
-	await expect(form.getByRole('alert')).toContainText('Check your connection');
 	await form.getByRole('button', { name: 'Change password' }).click();
 	await expect(form.getByRole('status')).toContainText('Password changed');
-	expect(requests).toHaveLength(2);
-	expect(requests[0]).toBe(requests[1]);
 	await expect(form.getByLabel('Your current password')).toHaveValue('');
 	await expect(form.getByLabel('New password', { exact: true })).toHaveValue('');
 	await page.getByRole('button', { name: 'Sign out' }).click();
@@ -159,23 +143,8 @@ test('authenticator enrollment, cancellation, recovery replacement, and disablin
 	await page.getByRole('button', { name: 'I saved my codes' }).click();
 	const replace = page.getByRole('form', { name: 'Recovery codes', exact: true });
 	await proof(replace, userPassword, codes[0]);
-	const requests: string[] = [];
-	await page.route('**/web/me/recovery-codes', async (route) => {
-		requests.push(route.request().postDataJSON().request_id);
-		const response = await route.fetch({
-			url: 'http://127.0.0.1:18747/web/me/recovery-codes',
-			headers: { ...(await route.request().allHeaders()), host: 'login.waymark.test' }
-		});
-		expect(response.status()).toBe(200);
-		expect(response.headers()['cache-control']).toBe('no-store');
-		if (requests.length === 1) await route.abort('failed');
-		else await route.fulfill({ response });
-	});
-	await replace.getByRole('button', { name: 'Replace recovery codes' }).click();
-	await expect(replace.getByRole('alert')).toContainText('Check your connection');
 	await replace.getByRole('button', { name: 'Replace recovery codes' }).click();
 	await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
-	expect(requests[0]).toBe(requests[1]);
 	const fresh = await page.locator('.recovery-codes code').allTextContents();
 	expect(fresh).toHaveLength(10);
 	expect(fresh).not.toEqual(codes);

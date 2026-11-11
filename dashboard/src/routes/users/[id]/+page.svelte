@@ -91,7 +91,7 @@
 					user = result(
 						await api.PATCH('/web/users/{user_id}', {
 							params: { path: { user_id: id }, header: csrf },
-							body: { request_id: input.request_id, admin, disabled }
+							body: { admin, disabled }
 						})
 					);
 					await currentUser();

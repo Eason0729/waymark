@@ -107,9 +107,7 @@ export function message(error: unknown): string {
 		enrollment_unavailable: 'This authenticator setup is no longer available. Start again.',
 		totp_already_enabled: 'An authenticator is already enabled. Refresh this page.',
 		totp_not_enabled: 'Set up an authenticator before replacing recovery codes.',
-		session_unknown: 'This session no longer exists.',
-		security_result_unavailable: 'This saved result is no longer current. Refresh this page.',
-		request_id_reused: 'This request changed while being retried. Refresh this page.'
+		session_unknown: 'This session no longer exists.'
 	};
 	return messages[error.code] ?? `The request could not be completed (${error.code}).`;
 }

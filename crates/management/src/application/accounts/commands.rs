@@ -1,5 +1,5 @@
 //! One handler per `AccountCommand`. Each runs inside the authentication transaction after the
-//! actor's authority and proof are verified, and returns the JSON result stored for retries.
+//! actor's authority and proof are verified, and returns the JSON result.
 use crate::{
     application::{
         authentication::{
@@ -18,7 +18,6 @@ use serde_json::{Value, json};
 pub(super) struct CommandContext<'a> {
     pub authentication: &'a Authentication,
     pub actor: &'a Account,
-    pub request_id: &'a str,
     /// The Argon2 hash of the command's new password, computed before the transaction.
     pub password_hash: Option<String>,
     pub at: i64,
@@ -37,7 +36,7 @@ pub(super) fn apply(
             admin,
             disabled,
         } => change_status(snapshot, user_id, *admin, *disabled),
-        DeleteUser { user_id } => delete_user(snapshot, context, user_id),
+        DeleteUser { user_id } => delete_user(snapshot, user_id),
         ResetPassword { user_id, .. } => reset_password(snapshot, context, user_id),
         ResetMfa { user_id } => reset_mfa(snapshot, context, user_id),
         ChangePassword { .. } => change_password(snapshot, context),
@@ -121,13 +120,9 @@ fn change_status(
     Ok(result)
 }
 
-fn delete_user(
-    snapshot: &mut AuthenticationSnapshot,
-    context: CommandContext,
-    user_id: &str,
-) -> AuthResult<Value> {
+fn delete_user(snapshot: &mut AuthenticationSnapshot, user_id: &str) -> AuthResult<Value> {
     let Some(account) = snapshot.accounts.get(user_id) else {
-        return Ok(applied(context.request_id, true));
+        return Ok(applied(true));
     };
     if account.enabled && account.admin && snapshot.enabled_administrator_count() == 1 {
         return Err(AuthError::new(409, "last_enabled_administrator"));
@@ -152,10 +147,7 @@ fn delete_user(
     snapshot
         .accepted_totp_steps
         .retain(|_, row| row.user_id != user_id);
-    snapshot
-        .idempotency_records
-        .retain(|_, row| row.actor_id != user_id);
-    Ok(applied(context.request_id, false))
+    Ok(applied(false))
 }
 
 fn reset_password(
@@ -333,7 +325,7 @@ fn cancel_totp(
     }
     let already_cancelled = enrollment.state == Enrollment::CANCELLED;
     enrollment.state = Enrollment::CANCELLED.into();
-    Ok(applied(context.request_id, already_cancelled))
+    Ok(applied(already_cancelled))
 }
 
 fn replace_recovery_codes(
@@ -363,16 +355,16 @@ fn revoke_session(
         .ok_or_else(|| AuthError::new(404, "session_unknown"))?;
     let already_revoked = session.revoked;
     session.revoked = true;
-    Ok(applied(context.request_id, already_revoked))
+    Ok(applied(already_revoked))
 }
 
-fn applied(request_id: &str, already_applied: bool) -> Value {
+fn applied(already_applied: bool) -> Value {
     let status = if already_applied {
         "already_applied"
     } else {
         "applied"
     };
-    json!({"request_id": request_id, "status": status})
+    json!({"status": status})
 }
 
 /// Administrators use self-service commands for their own password and MFA.

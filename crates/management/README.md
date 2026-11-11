@@ -16,7 +16,7 @@ The HTTP router serves `/web`, authenticated only by the `waymark_dashboard` coo
 
 - `Core` is a façade. Each `application` module adds the `impl Core` methods for one area of the spec.
 - `application::hub::InterconnectHub` (Hub): the registrations Core serves and each client's live Interconnect session. Its mutex also orders every write with the notifications that write causes.
-- `application::accounts` (Command pattern): an `AccountRequest` carries an idempotency key (`request_id`), an optional `Proof`, and one `AccountCommand`. `execute_account_command` runs every command through the same pipeline: admit the actor or replay a stored result, verify the password proof, hash any new password, then commit. `accounts/commands.rs` holds one handler per command.
-- `application::authentication`: the encryption key, password hashing, TOTP and recovery codes, and idempotency records shared by account commands and installation decisions.
+- `application::accounts`: an `AccountRequest` carries an optional `Proof` and one `AccountCommand`. `execute_account_command` checks the actor's authority, verifies the password proof, hashes any new password, then commits. `accounts/commands.rs` holds one handler per command.
+- `application::authentication`: the encryption key, password hashing, TOTP and recovery codes.
 - `persistence::authentication` (Unit of Work): `Store::transact_authentication` loads an `AuthenticationSnapshot` in one SQLite write transaction, lets the caller change it, then writes back only the rows that changed. An error rolls the whole transaction back.
 - `http`: axum handlers that parse a request, call `Core`, and shape the response.

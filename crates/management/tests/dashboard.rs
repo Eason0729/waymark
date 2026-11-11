@@ -11,15 +11,8 @@ use waymark_protocol::{
     AddRouteRequest, CallContext, ClientEvent, Interconnect, Open, Tunnel, client_event,
 };
 
-async fn execute(
-    core: &Core,
-    session: &str,
-    command: AccountCommand,
-    request_id: &str,
-    password: &str,
-) -> Value {
+async fn execute(core: &Core, session: &str, command: AccountCommand, password: &str) -> Value {
     let request = AccountRequest {
-        request_id: request_id.into(),
         proof: Some(Proof {
             password: password.into(),
             totp: None,
@@ -95,14 +88,7 @@ async fn serve_dashboard() {
             password: user_password.clone(),
             admin,
         };
-        execute(
-            &core,
-            &session,
-            command,
-            &format!("create-{name}"),
-            &password,
-        )
-        .await;
+        execute(&core, &session, command, &password).await;
     }
     let mfa_session = core
         .sign_in("mfa-admin", &user_password, None)
@@ -114,7 +100,6 @@ async fn serve_dashboard() {
         &core,
         &mfa_session,
         AccountCommand::EnrollTotp,
-        "enroll",
         &user_password,
     )
     .await;
@@ -123,21 +108,15 @@ async fn serve_dashboard() {
         enrollment_id: enrollment["id"].as_str().unwrap().into(),
         totp: totp(secret),
     };
-    let codes = execute(&core, &mfa_session, command, "confirm", &user_password).await;
+    let codes = execute(&core, &mfa_session, command, &user_password).await;
     let approval = core.install().await.unwrap();
     let denial = core.install().await.unwrap();
     let forbidden = core.install().await.unwrap();
     let revoked = core.install().await.unwrap();
     let revoked_id = revoked["id"].as_str().unwrap();
-    core.decide_installation(
-        &session,
-        revoked_id,
-        true,
-        Some("Retired workstation"),
-        "approve-retired",
-    )
-    .await
-    .unwrap();
+    core.decide_installation(&session, revoked_id, true, Some("Retired workstation"))
+        .await
+        .unwrap();
     core.confirm_installation(revoked["installation_token"].as_str().unwrap())
         .await
         .unwrap();
@@ -152,7 +131,6 @@ async fn serve_dashboard() {
             installation["id"].as_str().unwrap(),
             true,
             Some(&format!("Development machine {:02}", number + 1)),
-            &format!("approve-{number}"),
         )
         .await
         .unwrap();

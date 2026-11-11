@@ -88,7 +88,6 @@ impl Fixture {
                 &self.admin,
                 AccountRequest {
                     command,
-                    request_id: uuid::Uuid::new_v4().to_string(),
                     proof: Some(Proof {
                         password: self.password.to_string(),
                         totp: None,

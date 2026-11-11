@@ -105,18 +105,6 @@ pub(crate) struct AcceptedStep {
     pub step: i64,
 }
 
-/// The sealed result of a completed dashboard write, kept for idempotent retries.
-#[derive(Clone, PartialEq)]
-pub(crate) struct IdempotencyRecord {
-    pub id: String,
-    pub actor_id: String,
-    pub input_hash: Vec<u8>,
-    pub result: Vec<u8>,
-    pub expires_at: i64,
-    pub enrollment_id: Option<String>,
-    pub recovery_set: Option<String>,
-}
-
 /// In-memory copy of the authentication tables, keyed by row ID.
 #[derive(Default, Clone)]
 pub(crate) struct AuthenticationSnapshot {
@@ -127,7 +115,6 @@ pub(crate) struct AuthenticationSnapshot {
     pub authentication_enrollments: BTreeMap<String, Enrollment>,
     pub recovery_codes: BTreeMap<String, RecoveryCode>,
     pub accepted_totp_steps: BTreeMap<String, AcceptedStep>,
-    pub idempotency_records: BTreeMap<String, IdempotencyRecord>,
     pub installation_requests: BTreeMap<String, InstallationRequest>,
     pub oauth_consents: BTreeMap<String, OAuthConsent>,
     pub oauth_approvals: BTreeMap<String, OAuthApproval>,
@@ -235,7 +222,6 @@ impl AuthenticationSnapshot {
                     .values()
                     .any(|token| token.code_id == *id)
         });
-        self.idempotency_records.retain(|_, v| v.expires_at > at);
         self.installation_requests.retain(|_, v| v.expires_at > at);
         self.login_challenges.retain(|_, v| v.expires_at > at);
         self.authentication_enrollments
@@ -291,7 +277,6 @@ async fn load_snapshot(tx: &DatabaseTransaction) -> AuthResult<AuthenticationSna
         authentication_enrollments: load_rows(tx).await?,
         recovery_codes: load_rows(tx).await?,
         accepted_totp_steps: load_rows(tx).await?,
-        idempotency_records: load_rows(tx).await?,
         installation_requests: load_rows(tx).await?,
         oauth_consents: load_rows(tx).await?,
         oauth_approvals: load_rows(tx).await?,
@@ -323,7 +308,6 @@ async fn save_snapshot(
     .await?;
     sync_rows(tx, &before.recovery_codes, &after.recovery_codes).await?;
     sync_rows(tx, &before.accepted_totp_steps, &after.accepted_totp_steps).await?;
-    sync_rows(tx, &before.idempotency_records, &after.idempotency_records).await?;
     sync_rows(tx, &before.oauth_approvals, &after.oauth_approvals).await?;
     sync_rows(tx, &before.oauth_consents, &after.oauth_consents).await?;
     sync_rows(
@@ -600,10 +584,6 @@ snapshot_row!(RecoveryCode, recovery_code, {
 });
 snapshot_row!(AcceptedStep, accepted_totp_step, {
     id <=> id, user_id <=> user_id, factor_id <=> configuration_id, step <=> step,
-});
-snapshot_row!(IdempotencyRecord, dashboard_mutation, {
-    id <=> id, actor_id <=> actor_id, input_hash <=> input_hash, result <=> result,
-    expires_at <=> expires_at, enrollment_id <=> enrollment_id, recovery_set <=> recovery_set,
 });
 snapshot_row!(InstallationRequest, installation_request, {
     id <=> id, name <=> name, token_hash <=> token_hash, created_at <=> created_at,

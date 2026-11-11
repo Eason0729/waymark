@@ -1,9 +1,6 @@
 //! Installation confirmation and administrator decisions in the account transaction.
 use super::super::{
-    authentication::{
-        Authentication, CompletedRequest, digest, now, remember, replay, timestamp, token,
-        validate_request_id,
-    },
+    authentication::{Authentication, digest, now, timestamp, token},
     new_id,
     sign_in::authenticate_dashboard,
 };
@@ -118,36 +115,20 @@ impl Core {
             .await
     }
 
-    /// An administrator approves (with a name) or denies an installation. Idempotent per
-    /// `request_id`; a different decision for a decided installation fails.
+    /// An administrator approves (with a name) or denies an installation. Repeating the same
+    /// decision succeeds; a different decision for a decided installation fails.
     pub async fn decide_installation(
         &self,
         dashboard_token: &str,
         installation_id: &str,
         approve: bool,
         name: Option<&str>,
-        request_id: &str,
     ) -> AuthResult<()> {
-        let authentication = self.authentication()?;
-        validate_request_id(request_id)?;
+        self.authentication()?;
         let name = installation_name(approve, name)?;
-        let decision = ("installation_decision", installation_id, approve, &name);
-        let encoded = serde_json::to_vec(&decision).map_err(|_| AuthError::unavailable())?;
-        let fingerprint = authentication.key.keyed_digest(&encoded);
         let (result, _) = self
             .transact_authentication(|snapshot, at| {
-                let actor = administrator(snapshot, dashboard_token, at)?.clone();
-                let stored = replay(
-                    snapshot,
-                    authentication,
-                    &actor,
-                    request_id,
-                    &fingerprint,
-                    at,
-                )?;
-                if stored.is_some() {
-                    return Ok(());
-                }
+                administrator(snapshot, dashboard_token, at)?;
                 let request = snapshot
                     .installation_requests
                     .get_mut(installation_id)
@@ -163,14 +144,7 @@ impl Core {
                     request.name = name.clone();
                     request.decided_at = Some(at);
                 }
-                let completed = CompletedRequest {
-                    actor_id: &actor.user_id,
-                    request_id,
-                    fingerprint: &fingerprint,
-                    enrollment_id: None,
-                    recovery_set: None,
-                };
-                remember(snapshot, authentication, completed, &Value::Null, at)
+                Ok(())
             })
             .await?;
         Ok(result)

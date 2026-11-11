@@ -41,7 +41,6 @@ impl MigrationTrait for Initial {
             authentication_enrollment::Entity,
             recovery_code::Entity,
             accepted_totp_step::Entity,
-            dashboard_mutation::Entity,
             installation_request::Entity,
             access_token::Entity,
             refresh_response::Entity,

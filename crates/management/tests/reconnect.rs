@@ -128,7 +128,7 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
     let mut installation = Installation::open(&origin, &state_path).unwrap();
     let url = installation.approval_url().await.unwrap().unwrap();
     let id = url.split("id=").nth(1).unwrap();
-    core.decide_installation(&session, id, true, Some("Edge reconnect test"), "approve")
+    core.decide_installation(&session, id, true, Some("Edge reconnect test"))
         .await
         .unwrap();
     assert!(installation.confirm().await.unwrap());

@@ -1,12 +1,9 @@
-//! Dashboard account commands (Command pattern). `execute_account_command` runs every command
-//! through the same pipeline; `commands` holds one handler per command.
+//! Dashboard account commands. `execute_account_command` checks authority and proof for every
+//! command; `commands` holds one handler per command.
 mod commands;
 
 use super::{
-    authentication::{
-        Authentication, CompletedRequest, remember, replay, validate_request_id,
-        verify_second_factor,
-    },
+    authentication::{Authentication, verify_second_factor},
     error,
     sign_in::authenticate_dashboard,
 };
@@ -62,29 +59,24 @@ impl AccountCommand {
     }
 }
 
-/// Outcome of the first transaction: a stored result, or the actor to continue with.
-enum Admission {
-    Replayed(Value),
-    Admitted(Account),
-}
-
 impl Core {
     /// Execute a dashboard account command for the user of `dashboard_token`:
-    /// 1. replay an identical completed request, or check the actor's authority;
+    /// 1. check the actor's authority;
     /// 2. verify the password proof and hash any new password, outside the transaction;
-    /// 3. commit the command and remember its result for retries.
+    /// 3. re-check the actor, consume the proof's second factor, and commit the command.
     pub async fn execute_account_command(
         &self,
         dashboard_token: &str,
         request: AccountRequest,
     ) -> AuthResult<Value> {
         let authentication = self.authentication()?;
-        validate_request_id(&request.request_id)?;
-        let fingerprint = request_fingerprint(authentication, &request)?;
-        let actor = match self.admit(dashboard_token, &request, &fingerprint).await? {
-            Admission::Replayed(result) => return Ok(result),
-            Admission::Admitted(actor) => actor,
-        };
+        let (actor, _) = self
+            .transact_authentication(|snapshot, at| {
+                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
+                require_authority(&actor, &request.command)?;
+                Ok(actor)
+            })
+            .await?;
         if request.command.requires_proof() {
             verify_password_proof(authentication, &actor, request.proof.as_ref()).await?;
         }
@@ -98,7 +90,6 @@ impl Core {
                     authentication,
                     dashboard_token,
                     request: &request,
-                    fingerprint: &fingerprint,
                     admitted: &actor,
                     password_hash,
                     at,
@@ -110,31 +101,6 @@ impl Core {
             hub.publish_authentication_version(version);
         }
         Ok(result)
-    }
-
-    async fn admit(
-        &self,
-        dashboard_token: &str,
-        request: &AccountRequest,
-        fingerprint: &[u8],
-    ) -> AuthResult<Admission> {
-        let authentication = self.authentication()?;
-        let (admission, _) = self
-            .transact_authentication(|snapshot, at| {
-                let actor = authenticate_dashboard(snapshot, dashboard_token, at)?.clone();
-                require_authority(&actor, &request.command)?;
-                let stored = replay(
-                    snapshot,
-                    authentication,
-                    &actor,
-                    &request.request_id,
-                    fingerprint,
-                    at,
-                )?;
-                Ok(stored.map_or(Admission::Admitted(actor), Admission::Replayed))
-            })
-            .await?;
-        Ok(admission)
     }
 
     pub(crate) async fn require_admin(&self, user_id: &str) -> Result<(), OperationError> {
@@ -153,17 +119,6 @@ impl Core {
             Err(error(ErrorCode::PermissionDenied, "administrator_required"))
         }
     }
-}
-
-/// Keyed digest of the whole request; a retry must match it to replay the stored result.
-fn request_fingerprint(
-    authentication: &Authentication,
-    request: &AccountRequest,
-) -> AuthResult<Vec<u8>> {
-    let encoded = Zeroizing::new(
-        serde_json::to_vec(request).map_err(|_| AuthError::new(400, "invalid_request"))?,
-    );
-    Ok(authentication.key.keyed_digest(&encoded))
 }
 
 fn require_authority(actor: &Account, command: &AccountCommand) -> AuthResult<()> {
@@ -215,7 +170,6 @@ struct Commit<'a> {
     authentication: &'a Authentication,
     dashboard_token: &'a str,
     request: &'a AccountRequest,
-    fingerprint: &'a [u8],
     /// The actor as admitted by the first transaction, whose proof was verified.
     admitted: &'a Account,
     password_hash: Option<String>,
@@ -228,43 +182,21 @@ impl Commit<'_> {
         let command = &self.request.command;
         let actor = authenticate_dashboard(snapshot, self.dashboard_token, self.at)?.clone();
         require_authority(&actor, command)?;
-        if let Some(stored) = self.replay(snapshot, &actor)? {
-            return Ok((stored, None));
-        }
         if command.requires_proof() {
             self.consume_proof_factor(snapshot, &actor)?;
         }
         let context = commands::CommandContext {
             authentication: self.authentication,
             actor: &actor,
-            request_id: &self.request.request_id,
             password_hash: self.password_hash.clone(),
             at: self.at,
         };
         let result = commands::apply(snapshot, command, context)?;
-        if snapshot.accounts.contains_key(&actor.user_id) {
-            self.remember(snapshot, &actor, &result)?;
-        }
         let version = command.changes_authentication().then(|| {
             snapshot.authentication_version += 1;
             snapshot.authentication_version as u64
         });
         Ok((result, version))
-    }
-
-    fn replay(
-        &self,
-        snapshot: &AuthenticationSnapshot,
-        actor: &Account,
-    ) -> AuthResult<Option<Value>> {
-        replay(
-            snapshot,
-            self.authentication,
-            actor,
-            &self.request.request_id,
-            self.fingerprint,
-            self.at,
-        )
     }
 
     /// The password proof was checked against the admitted account; it is void if the password
@@ -296,31 +228,5 @@ impl Commit<'_> {
                 error
             }
         })
-    }
-
-    fn remember(
-        &self,
-        snapshot: &mut AuthenticationSnapshot,
-        actor: &Account,
-        result: &Value,
-    ) -> AuthResult<()> {
-        let command = &self.request.command;
-        let enrollment_id = matches!(command, AccountCommand::EnrollTotp)
-            .then(|| result["id"].as_str().map(str::to_owned))
-            .flatten();
-        let recovery_set = matches!(
-            command,
-            AccountCommand::ConfirmTotp { .. } | AccountCommand::ReplaceRecoveryCodes
-        )
-        .then(|| snapshot.accounts[&actor.user_id].recovery_set.clone())
-        .flatten();
-        let completed = CompletedRequest {
-            actor_id: &actor.user_id,
-            request_id: &self.request.request_id,
-            fingerprint: self.fingerprint,
-            enrollment_id,
-            recovery_set,
-        };
-        remember(snapshot, self.authentication, completed, result, self.at)
     }
 }

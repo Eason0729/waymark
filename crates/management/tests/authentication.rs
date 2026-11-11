@@ -60,20 +60,14 @@ impl Fixture {
     async fn try_execute(
         &self,
         command: AccountCommand,
-        request_id: &str,
         proof: impl Into<Option<Proof>>,
     ) -> AuthResult<Value> {
         self.s
-            .execute_account_command(&self.token, account_request(command, request_id, proof))
+            .execute_account_command(&self.token, account_request(command, proof))
             .await
     }
-    async fn execute(
-        &self,
-        command: AccountCommand,
-        request_id: &str,
-        proof: impl Into<Option<Proof>>,
-    ) -> Value {
-        self.try_execute(command, request_id, proof).await.unwrap()
+    async fn execute(&self, command: AccountCommand, proof: impl Into<Option<Proof>>) -> Value {
+        self.try_execute(command, proof).await.unwrap()
     }
     /// The administrator's password proof.
     fn proof(&self) -> Proof {
@@ -86,30 +80,19 @@ impl Fixture {
         proof
     }
     async fn create(&self, name: &str, admin: bool) -> Value {
-        self.execute(
-            enroll_user(name, admin),
-            &format!("create-{name}"),
-            self.proof(),
-        )
-        .await
+        self.execute(enroll_user(name, admin), self.proof()).await
     }
     async fn enroll(&self) -> Value {
-        self.execute(AccountCommand::EnrollTotp, "enroll", self.proof())
-            .await
+        self.execute(AccountCommand::EnrollTotp, self.proof()).await
     }
     async fn enable_totp(&self) -> Value {
         let enrollment = self.enroll().await;
         let command = confirm_totp(&enrollment, &current_totp(&enrollment));
-        self.execute(command, "confirm", self.proof()).await
+        self.execute(command, self.proof()).await
     }
 }
-fn account_request(
-    command: AccountCommand,
-    request_id: &str,
-    proof: impl Into<Option<Proof>>,
-) -> AccountRequest {
+fn account_request(command: AccountCommand, proof: impl Into<Option<Proof>>) -> AccountRequest {
     AccountRequest {
-        request_id: request_id.into(),
         proof: proof.into(),
         command,
     }
@@ -210,18 +193,11 @@ async fn bootstrap_is_durable_and_never_replaces_an_existing_password() {
     );
 }
 #[tokio::test]
-async fn passwords_preserve_sessions_and_successful_retry_precedes_old_proof() {
+async fn passwords_preserve_sessions_and_void_the_old_proof() {
     let f = Fixture::new().await;
     let new_password = " new exact password ";
-    let first = f
-        .execute(change_password(new_password), "password", f.proof())
-        .await;
+    f.execute(change_password(new_password), f.proof()).await;
     assert!(f.s.current_user(&f.token).await.is_ok());
-    assert_eq!(
-        f.execute(change_password(new_password), "password", f.proof())
-            .await,
-        first
-    );
     assert_eq!(
         f.s.sign_in("admin", &f.password, None)
             .await
@@ -242,11 +218,11 @@ async fn passwords_preserve_sessions_and_successful_retry_precedes_old_proof() {
         "authentication_failed"
     );
     assert_eq!(
-        f.try_execute(change_password("another password"), "password", f.proof())
+        f.try_execute(change_password("another password"), f.proof())
             .await
             .unwrap_err()
             .code,
-        "request_id_reused"
+        "proof_failed"
     );
 }
 #[tokio::test]
@@ -255,8 +231,7 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
     let enrollment = f.enroll().await;
     let code = current_totp(&enrollment);
     let confirm = || confirm_totp(&enrollment, &code);
-    let codes = f.execute(confirm(), "confirm", f.proof()).await;
-    assert_eq!(f.execute(confirm(), "confirm", f.proof()).await, codes);
+    let codes = f.execute(confirm(), f.proof()).await;
     let pending = f.s.sign_in("admin", &f.password, None).await.unwrap();
     assert!(pending.dashboard_token.is_none());
     let wrong =
@@ -298,54 +273,22 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
         )
     );
     assert_ne!(a.is_ok(), b.is_ok());
-    let recovered = f.execute(confirm(), "confirm", f.proof()).await;
-    assert_eq!(recovered["codes"][0]["used"], true);
-    assert!(recovered["codes"][0].get("code").is_none());
 }
 #[tokio::test]
-async fn factor_changes_retire_secret_delivery_and_preserve_current_sessions() {
+async fn factor_changes_preserve_current_sessions() {
     let f = Fixture::new().await;
     let codes = f.enable_totp().await;
     let new = f
         .execute(
             AccountCommand::ReplaceRecoveryCodes,
-            "replace",
             f.recovery_proof(&codes),
         )
         .await;
-    // A retired code set cannot be revealed by an old issuance retry.
-    let id = match f
-        .try_execute(AccountCommand::EnrollTotp, "enroll", f.proof())
-        .await
-    {
-        Err(e) => e.code,
-        Ok(_) => panic!("retired enrollment exposed"),
-    };
-    assert_eq!(id, "security_result_unavailable");
-    // The old confirmation input still matches, but its returned codes are retired.
-    let repeated = f
-        .execute(
-            AccountCommand::ReplaceRecoveryCodes,
-            "replace",
-            f.recovery_proof(&codes),
-        )
-        .await;
-    assert_eq!(repeated, new);
     assert_eq!(
-        f.execute(
-            AccountCommand::DisableTotp,
-            "disable",
-            f.recovery_proof(&new)
-        )
-        .await["totp_enabled"],
+        f.execute(AccountCommand::DisableTotp, f.recovery_proof(&new))
+            .await["totp_enabled"],
         false
     );
-    f.execute(
-        AccountCommand::DisableTotp,
-        "disable",
-        f.recovery_proof(&new),
-    )
-    .await;
     assert!(f.s.current_user(&f.token).await.is_ok());
     f.s.sign_in("admin", &f.password, None).await.unwrap();
 }
@@ -360,18 +303,15 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
             .unwrap();
     let user_token = login.dashboard_token.unwrap();
     let user_proof = || proof("A private password!");
-    let enable = account_request(AccountCommand::EnrollTotp, "user-enroll", user_proof());
+    let enable = account_request(AccountCommand::EnrollTotp, user_proof());
     let enrollment =
         f.s.execute_account_command(&user_token, enable)
             .await
             .unwrap();
     let confirm = confirm_totp(&enrollment, &current_totp(&enrollment));
-    f.s.execute_account_command(
-        &user_token,
-        account_request(confirm, "user-confirm", user_proof()),
-    )
-    .await
-    .unwrap();
+    f.s.execute_account_command(&user_token, account_request(confirm, user_proof()))
+        .await
+        .unwrap();
     let challenge =
         f.s.sign_in("user", "A private password!", None)
             .await
@@ -381,9 +321,9 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
         admin: None,
         disabled: Some(disabled),
     };
-    f.execute(set_disabled(true), "disable-user", None).await;
+    f.execute(set_disabled(true), None).await;
     assert_eq!(f.s.current_user(&user_token).await.unwrap_err().status, 401);
-    f.execute(set_disabled(false), "enable-user", None).await;
+    f.execute(set_disabled(false), None).await;
     assert_eq!(f.s.current_user(&user_token).await.unwrap_err().status, 401);
     assert_eq!(
         f.s.complete_login_challenge(
@@ -416,8 +356,8 @@ async fn concurrent_changes_preserve_the_last_enabled_administrator() {
         disabled: None,
     };
     let (a, b) = tokio::join!(
-        f.try_execute(demote(&first.id), "demote-first", None),
-        f.s.execute_account_command(&token, account_request(demote(id), "demote-second", None))
+        f.try_execute(demote(&first.id), None),
+        f.s.execute_account_command(&token, account_request(demote(id), None))
     );
     assert_ne!(a.is_ok(), b.is_ok());
     assert_eq!(
@@ -662,17 +602,13 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     let db = Database::connect(format!("sqlite://{}", path.display()))
         .await
         .unwrap();
-    db.execute_unprepared("CREATE TRIGGER fail_auth_history BEFORE INSERT ON dashboard_mutations BEGIN SELECT RAISE(ABORT, 'injected'); END").await.unwrap();
+    db.execute_unprepared("CREATE TRIGGER fail_password_change BEFORE UPDATE ON account_authentication BEGIN SELECT RAISE(ABORT, 'injected'); END").await.unwrap();
     let new_password = || change_password("Another private password!");
     assert_eq!(
-        f.try_execute(
-            new_password(),
-            "password-rollback",
-            f.recovery_proof(&codes)
-        )
-        .await
-        .unwrap_err()
-        .status,
+        f.try_execute(new_password(), f.recovery_proof(&codes))
+            .await
+            .unwrap_err()
+            .status,
         503
     );
     assert_eq!(
@@ -682,15 +618,10 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
             .recovery_codes_remaining,
         10
     );
-    db.execute_unprepared("DROP TRIGGER fail_auth_history")
+    db.execute_unprepared("DROP TRIGGER fail_password_change")
         .await
         .unwrap();
-    f.execute(
-        new_password(),
-        "password-rollback",
-        f.recovery_proof(&codes),
-    )
-    .await;
+    f.execute(new_password(), f.recovery_proof(&codes)).await;
     f.s.shutdown().await.unwrap();
     drop(f.s);
     let restarted = service(Some(&path)).await;
@@ -720,25 +651,6 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
             .code,
         "authentication_failed"
     );
-    // SQL rows contain verifier material or encrypted delivery results, never raw proofs.
-    use sea_orm::{DbBackend, Statement};
-    let rows = db
-        .query_all_raw(Statement::from_string(
-            DbBackend::Sqlite,
-            "SELECT input_hash,result FROM dashboard_mutations".to_owned(),
-        ))
-        .await
-        .unwrap();
-    for row in rows {
-        let bytes: Vec<u8> = row.try_get("", "result").unwrap();
-        assert!(
-            !bytes
-                .windows(f.password.len())
-                .any(|w| w == f.password.as_bytes())
-        );
-        let hash: Vec<u8> = row.try_get("", "input_hash").unwrap();
-        assert_eq!(hash.len(), 32);
-    }
 }
 #[tokio::test]
 async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_login() {
@@ -752,20 +664,13 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
             .dashboard_token
             .unwrap();
     let recipient_proof = || proof("A private password!");
-    let enroll = account_request(
-        AccountCommand::EnrollTotp,
-        "recipient-enroll",
-        recipient_proof(),
-    );
+    let enroll = account_request(AccountCommand::EnrollTotp, recipient_proof());
     let enrolled = f.s.execute_account_command(&token, enroll).await.unwrap();
     let confirm = confirm_totp(&enrolled, &current_totp(&enrolled));
     let codes =
-        f.s.execute_account_command(
-            &token,
-            account_request(confirm, "recipient-confirm", recipient_proof()),
-        )
-        .await
-        .unwrap();
+        f.s.execute_account_command(&token, account_request(confirm, recipient_proof()))
+            .await
+            .unwrap();
     let pending =
         f.s.sign_in("recipient", "A private password!", None)
             .await
@@ -774,7 +679,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
         user_id: id.into(),
         password: "New recipient password!".into(),
     };
-    f.execute(reset, "reset-recipient", f.proof()).await;
+    f.execute(reset, f.proof()).await;
     assert!(f.s.current_user(&token).await.is_ok());
     assert!(f.s.account_security(&token).await.unwrap().totp_enabled);
     assert_eq!(
@@ -796,7 +701,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
             .unwrap();
     assert!(fresh.challenge_token.is_some());
     let reset = AccountCommand::ResetMfa { user_id: id.into() };
-    f.execute(reset, "reset-factor", f.proof()).await;
+    f.execute(reset, f.proof()).await;
     assert!(!f.s.account_security(&token).await.unwrap().totp_enabled);
     assert!(
         f.s.sign_in("recipient", "New recipient password!", None)
@@ -807,36 +712,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
     );
 }
 #[tokio::test]
-async fn retired_enrollments_and_recovery_sets_never_reappear_on_retry() {
-    let f = Fixture::new().await;
-    let enrollment = f.enroll().await;
-    let code = current_totp(&enrollment);
-    let confirm = || confirm_totp(&enrollment, &code);
-    let codes = f.execute(confirm(), "confirm", f.proof()).await;
-    let _replaced = f
-        .execute(
-            AccountCommand::ReplaceRecoveryCodes,
-            "replace",
-            f.recovery_proof(&codes),
-        )
-        .await;
-    assert_eq!(
-        f.try_execute(confirm(), "confirm", f.proof())
-            .await
-            .unwrap_err()
-            .code,
-        "security_result_unavailable"
-    );
-    assert_eq!(
-        f.try_execute(AccountCommand::EnrollTotp, "enroll", f.proof())
-            .await
-            .unwrap_err()
-            .code,
-        "security_result_unavailable"
-    );
-}
-#[tokio::test]
-async fn expired_session_and_retry_windows_do_not_extend_on_use() {
+async fn expired_session_does_not_extend_on_use() {
     let s = service(None).await;
     let mut policy = policy();
     policy.session_lifetime = Duration::from_secs(3 * 86400);
@@ -853,12 +729,7 @@ async fn expired_session_and_retry_windows_do_not_extend_on_use() {
         .dashboard_token
         .unwrap();
     let f = Fixture { s, password, token };
-    let user = f.create("once", false).await;
-    assert_eq!(
-        f.execute(enroll_user("once", false), "create-once", f.proof())
-            .await,
-        user
-    );
+    f.create("once", false).await;
     tokio::time::pause();
     // SQLite uses a worker thread. Keep the runtime runnable so paused time cannot
     // auto-advance through database timeouts while waiting for that worker.
@@ -869,7 +740,7 @@ async fn expired_session_and_retry_windows_do_not_extend_on_use() {
     });
     tokio::time::advance(Duration::from_secs(86401)).await;
     assert_eq!(
-        f.try_execute(enroll_user("once", false), "create-once", f.proof())
+        f.try_execute(enroll_user("once", false), f.proof())
             .await
             .unwrap_err()
             .code,
@@ -889,7 +760,7 @@ async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it(
         router.clone(),
         "POST",
         "/web/me/totp/enroll",
-        json!({"request_id":"http-enroll","proof":f.proof()}),
+        json!({"proof":f.proof()}),
         Some(&cookie),
         true,
     )
@@ -899,7 +770,15 @@ async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it(
         "/web/me/totp/{}/confirm",
         enrollment["id"].as_str().unwrap()
     );
-    let (status,_,codes)=request(router.clone(),"POST",&confirm,json!({"request_id":"http-confirm","totp":totp(enrollment["secret"].as_str().unwrap(),epoch()),"proof":f.proof()}),Some(&cookie),true).await;
+    let (status, _, codes) = request(
+        router.clone(),
+        "POST",
+        &confirm,
+        json!({"totp":totp(enrollment["secret"].as_str().unwrap(),epoch()),"proof":f.proof()}),
+        Some(&cookie),
+        true,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let (status, headers, pending) = request(
         router.clone(),
@@ -971,7 +850,15 @@ async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it(
         .0,
         StatusCode::CONFLICT
     );
-    let (status,_,body)=request(router,"POST","/web/me/password",json!({"request_id":"missing-factor","new_password":"A replacement password","proof":f.proof()}),Some(&cookie),true).await;
+    let (status, _, body) = request(
+        router,
+        "POST",
+        "/web/me/password",
+        json!({"new_password":"A replacement password","proof":f.proof()}),
+        Some(&cookie),
+        true,
+    )
+    .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"]["code"], "proof_failed");
 }
@@ -989,11 +876,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
     let enrollment =
         f.s.execute_account_command(
             &token,
-            account_request(
-                AccountCommand::EnrollTotp,
-                "target-enroll",
-                proof("A private password!"),
-            ),
+            account_request(AccountCommand::EnrollTotp, proof("A private password!")),
         )
         .await
         .unwrap();
@@ -1001,7 +884,6 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         &token,
         account_request(
             confirm_totp(&enrollment, &current_totp(&enrollment)),
-            "target-confirm",
             proof("A private password!"),
         ),
     )
@@ -1015,7 +897,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         user_id: user_id.into(),
     };
     let denied =
-        f.s.execute_account_command(&token, account_request(command(), "denied", None))
+        f.s.execute_account_command(&token, account_request(command(), None))
             .await
             .unwrap_err();
     assert_eq!(denied.code, "administrator_required");
@@ -1074,9 +956,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         )
         .await;
     assert!(outcome.is_err());
-    let replacement = f
-        .execute(enroll_user("departing-user", false), "re-enroll", None)
-        .await;
+    let replacement = f.execute(enroll_user("departing-user", false), None).await;
     assert_ne!(replacement["id"], user["id"]);
     f.s.shutdown().await.unwrap();
 }
@@ -1097,14 +977,12 @@ async fn concurrent_deletions_keep_an_enabled_administrator() {
         AccountCommand::DeleteUser {
             user_id: second_id.into(),
         },
-        "delete-second",
         None,
     );
     let b = account_request(
         AccountCommand::DeleteUser {
             user_id: first.id.clone(),
         },
-        "delete-first",
         None,
     );
     let (a, b) = tokio::join!(
@@ -1123,11 +1001,7 @@ async fn concurrent_deletions_keep_an_enabled_administrator() {
         1
     );
     let self_id = f.s.current_user(remaining).await.unwrap().id;
-    let request = account_request(
-        AccountCommand::DeleteUser { user_id: self_id },
-        "last",
-        None,
-    );
+    let request = account_request(AccountCommand::DeleteUser { user_id: self_id }, None);
     assert_eq!(
         f.s.execute_account_command(remaining, request)
             .await
@@ -1143,12 +1017,8 @@ async fn administrator_can_delete_their_own_account_when_another_remains() {
     let f = Fixture::new().await;
     let own_id = f.s.current_user(&f.token).await.unwrap().id;
     f.create("remaining-administrator", true).await;
-    f.execute(
-        AccountCommand::DeleteUser { user_id: own_id },
-        "delete-self",
-        None,
-    )
-    .await;
+    f.execute(AccountCommand::DeleteUser { user_id: own_id }, None)
+        .await;
     assert_eq!(
         f.s.current_user(&f.token).await.unwrap_err().code,
         "session_invalid"

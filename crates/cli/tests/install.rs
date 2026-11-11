@@ -126,15 +126,9 @@ async fn both_programs_install_through_core_and_resume_without_a_second_approval
                 .unwrap();
             let url = line.strip_prefix("Approve this installation: ").unwrap();
             let id = url.split("id=").nth(1).unwrap();
-            core.decide_installation(
-                &session,
-                id,
-                true,
-                Some(name),
-                &format!("approve-{name}-{kind}"),
-            )
-            .await
-            .unwrap();
+            core.decide_installation(&session, id, true, Some(name))
+                .await
+                .unwrap();
             let result = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
                 .await
                 .unwrap()

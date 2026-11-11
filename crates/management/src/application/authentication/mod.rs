@@ -1,9 +1,7 @@
 //! Authentication runtime shared by sign-in, account commands and installations.
 mod encryption;
-mod idempotency;
 mod passwords;
 mod second_factor;
-pub(crate) use idempotency::*;
 pub(crate) use passwords::Passwords;
 pub(crate) use second_factor::*;
 
