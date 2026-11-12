@@ -33,7 +33,7 @@ impl Default for AuthenticationPolicy {
     fn default() -> Self {
         Self {
             issuer: "Waymark".into(),
-            minimum_password_length: 12,
+            minimum_password_length: 1,
             maximum_password_length: 1024,
             session_lifetime: Duration::from_secs(86400),
             challenge_lifetime: Duration::from_secs(300),

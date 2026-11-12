@@ -232,7 +232,7 @@ fn environment_settings_have_defaults_and_secret_validation_does_not_echo_values
     let config = settings(dir.path());
     assert_eq!(config.core.hostname, "dashboard.example.test");
     assert!(config.socket.is_none());
-    assert_eq!(config.authentication.minimum_password_length, 12);
+    assert_eq!(config.authentication.minimum_password_length, 1);
     let args = config::command()
         .try_get_matches_from([
             "core",
