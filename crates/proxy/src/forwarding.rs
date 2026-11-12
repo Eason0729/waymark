@@ -215,7 +215,7 @@ pub(crate) async fn forward(
     forwarding: Arc<Forwarding>,
     mut request: Request<Body>,
     tasks: &tokio_util::task::TaskTracker,
-    upload: waymark_http::Upload,
+    permit: waymark_http::RequestPermit,
     authorization: Option<StreamAuthorization>,
 ) -> Response<Body> {
     let Some(backend) = forwarding.select_backend() else {
@@ -233,21 +233,18 @@ pub(crate) async fn forward(
     rewrite_for_backend(&mut request, &forwarding, upgrade);
     let request = request.map(|body| {
         Body::new(GuardedBody::new(
-            upload.body(body),
+            permit.request_body(body),
             backend.cancel.clone(),
             gate.clone(),
             None,
         ))
     });
-    let mut upstream = match send_to_backend(&backend, request, gate.as_ref(), &upload).await {
+    let mut upstream = match send_to_backend(&backend, request, gate.as_ref()).await {
         Ok(upstream) => upstream,
         Err(response) => return response,
     };
     if let Err(response) = wait_for_authorization(gate.as_ref()).await {
         return response;
-    }
-    if let Some(error) = upload.rejection() {
-        return error.response();
     }
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
         let Some(downstream) = downstream else {
@@ -256,7 +253,7 @@ pub(crate) async fn forward(
         let transfer = WebSocketTransfer {
             downstream,
             cancel: backend.cancel.clone(),
-            upload,
+            permit,
             authorization,
         };
         return transfer.spawn(tasks, upstream);
@@ -264,7 +261,7 @@ pub(crate) async fn forward(
     hop_headers(upstream.headers_mut(), false);
     upstream.map(|body| {
         Body::new(GuardedBody::new(
-            body,
+            waymark_http::ScheduledBody::egress(body, permit.clone()),
             backend.cancel.clone(),
             gate,
             authorization,
@@ -329,7 +326,6 @@ async fn send_to_backend(
     backend: &Backend,
     request: Request<Body>,
     gate: Option<&Arc<StreamGate>>,
-    upload: &waymark_http::Upload,
 ) -> Result<Response<Incoming>, Response<Body>> {
     let result = tokio::select! {
         biased;
@@ -342,7 +338,7 @@ async fn send_to_backend(
         result = backend.client.request(request) => result,
     };
     result.map_err(|error| {
-        let response = backend_failure(gate, upload);
+        let response = backend_failure(gate);
         if response.status() == StatusCode::BAD_GATEWAY {
             tracing::warn!(
                 instance = backend.instance_id,
@@ -366,14 +362,8 @@ fn error_chain(error: &dyn std::error::Error) -> String {
     message
 }
 
-/// Report why the upstream call failed, preferring limits and authorization over the backend.
-fn backend_failure(
-    gate: Option<&Arc<StreamGate>>,
-    upload: &waymark_http::Upload,
-) -> Response<Body> {
-    if let Some(error) = upload.rejection() {
-        return error.response();
-    }
+/// Report authorization failure before the backend connection error.
+fn backend_failure(gate: Option<&Arc<StreamGate>>) -> Response<Body> {
     if let Some(error) = gate.and_then(|g| g.failure()) {
         return authorization_error(error);
     }
@@ -384,7 +374,7 @@ fn backend_failure(
 struct WebSocketTransfer {
     downstream: OnUpgrade,
     cancel: CancellationToken,
-    upload: waymark_http::Upload,
+    permit: waymark_http::RequestPermit,
     authorization: Option<StreamAuthorization>,
 }
 
@@ -411,14 +401,14 @@ impl WebSocketTransfer {
     async fn copy(self, upgraded: OnUpgrade) -> std::io::Result<()> {
         let Self {
             downstream,
-            upload,
+            permit,
             authorization,
             ..
         } = self;
         let gate = authorization.as_ref().map(|a| a.gate.clone());
         let (downstream, upstream) =
             tokio::try_join!(downstream, upgraded).map_err(std::io::Error::other)?;
-        let downstream = waymark_http::LimitedIo::new(TokioIo::new(downstream), upload);
+        let downstream = waymark_http::ScheduledIo::new(TokioIo::new(downstream), permit);
         let mut downstream = AuthorizedIo::new(downstream, gate.clone());
         let mut upstream = AuthorizedIo::new(TokioIo::new(upstream), gate);
         tokio::io::copy_bidirectional(&mut downstream, &mut upstream).await?;

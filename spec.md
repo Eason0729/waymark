@@ -192,11 +192,13 @@ Follow normal OAuth with core being Authorization Server that do authentication.
 
 ## Rate Limit
 
-| Traffic | Requests per 1-second window | Request burst | Upload per 1-second window | Upload burst |
-|---|---:|---:|---:|---:|
-| Global | 512 | 1,024 | 32 MiB | 64 MiB |
-| Per IP, authenticated | 128 | 256 | 8 MiB | 16 MiB |
-| Per IP, unauthenticated | 64 | 128 | 2 MiB | 4 MiB |
+| Traffic | Requests per 1-second window | Request burst |
+|---|---:|---:|
+| Global | 512 | 1,024 |
+| Per IP, authenticated | 128 | 256 |
+| Per IP, unauthenticated | 64 | 128 |
+
+Ingress and egress use byte-based fair scheduling per IP, with stream rotation within each IP. No fixed bandwidth ceiling or installation-specific configuration.
 
 ## Devkit
 

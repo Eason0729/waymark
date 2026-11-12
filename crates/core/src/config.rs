@@ -151,14 +151,11 @@ fn rate_limit_arguments(mut start: Command) -> Command {
     }
     start
 }
-fn budgets(config: &RateLimitConfig) -> [(&'static str, Budget); 8] {
+fn budgets(config: &RateLimitConfig) -> [(&'static str, Budget); 5] {
     [
-        ("global-requests", config.global.requests),
-        ("global-upload", config.global.upload),
-        ("authenticated-requests", config.authenticated.requests),
-        ("authenticated-upload", config.authenticated.upload),
-        ("unauthenticated-requests", config.unauthenticated.requests),
-        ("unauthenticated-upload", config.unauthenticated.upload),
+        ("global-requests", config.global),
+        ("authenticated-requests", config.authenticated),
+        ("unauthenticated-requests", config.unauthenticated),
         ("sso-global", config.sso_global),
         ("sso-ip", config.sso_ip),
     ]
@@ -267,15 +264,9 @@ fn authentication_policy(args: &ArgMatches) -> io::Result<AuthenticationPolicy> 
 fn rate_limits(args: &ArgMatches) -> RateLimitConfig {
     let mut limits = RateLimitConfig::default();
     let budgets = [
-        ("global-requests", &mut limits.global.requests),
-        ("global-upload", &mut limits.global.upload),
-        ("authenticated-requests", &mut limits.authenticated.requests),
-        ("authenticated-upload", &mut limits.authenticated.upload),
-        (
-            "unauthenticated-requests",
-            &mut limits.unauthenticated.requests,
-        ),
-        ("unauthenticated-upload", &mut limits.unauthenticated.upload),
+        ("global-requests", &mut limits.global),
+        ("authenticated-requests", &mut limits.authenticated),
+        ("unauthenticated-requests", &mut limits.unauthenticated),
         ("sso-global", &mut limits.sso_global),
         ("sso-ip", &mut limits.sso_ip),
     ];

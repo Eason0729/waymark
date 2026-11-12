@@ -153,7 +153,7 @@ pub(super) async fn limited(
     let Some(ip) = waymark_http::client_ip(&request) else {
         return AuthError::new(400, "peer_address_missing").into_response();
     };
-    let mut upload = match service.0.limiter.request(ip) {
+    let mut permit = match service.0.limiter.request(ip) {
         Ok(u) => u,
         Err(e) => return e.response().into_response(),
     };
@@ -165,14 +165,13 @@ pub(super) async fn limited(
     } else {
         false
     };
-    if let Err(e) = upload.classify(authenticated) {
+    if let Err(e) = permit.classify(authenticated) {
         return e.response().into_response();
     }
-    let result = next.run(request.map(|body| upload.body(body))).await;
-    upload
-        .rejection()
-        .map(|e| e.response().into_response())
-        .unwrap_or(result)
+    let result = next
+        .run(request.map(|body| permit.request_body(body)))
+        .await;
+    result.map(|body| permit.response_body(body))
 }
 /// Dashboard and Interconnect installation HTTP APIs. Configure authentication before serving requests.
 pub fn router(service: Core) -> Router {

@@ -3,7 +3,13 @@ use crate::{
     ApplicationInstance, ApplicationSource, Authorization, ProxyConfig, Service, ServiceRoute,
     forwarding_tests::Upstream,
 };
-use axum::{Router, body::Body, response::IntoResponse, routing::any};
+use axum::{
+    Router,
+    body::Body,
+    extract::{FromRequestParts, ws::WebSocketUpgrade},
+    response::IntoResponse,
+    routing::any,
+};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::StatusCode;
@@ -36,6 +42,19 @@ impl Fixture {
         let access_token = core.bootstrap_local("client", tunnel).await.unwrap();
         let upstream = Upstream::start(Router::new().fallback(any(
             |request: http::Request<Body>| async move {
+                if request.uri().path() == "/socket" {
+                    let (mut parts, _) = request.into_parts();
+                    let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
+                        .await
+                        .unwrap();
+                    return upgrade.on_upgrade(|mut socket| async move {
+                        while let Some(Ok(message)) = socket.recv().await {
+                            if socket.send(message).await.is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
                 if request.uri().path() == "/chat" {
                     // Model output: one event now, the next after the model "thinks".
                     let events =
@@ -51,7 +70,12 @@ impl Fixture {
                     )
                         .into_response();
                 }
-                if request.uri().path() == "/events" {
+                if request.uri().path() == "/upload" {
+                    let received = axum::body::to_bytes(request.into_body(), usize::MAX)
+                        .await
+                        .unwrap();
+                    Body::from(received.len().to_string()).into_response()
+                } else if request.uri().path() == "/events" {
                     Body::from_stream(
                         stream::once(async {
                             Ok::<_, std::convert::Infallible>(Bytes::from_static(b"first\n"))
@@ -231,11 +255,13 @@ async fn observation_loss_cancels_a_pending_registration() {
 
 #[tokio::test]
 async fn tunnel_requests_charge_the_cloudflare_client_ip_instead_of_the_connector_ip() {
-    let mut config = crate::RateLimitConfig::default();
-    config.unauthenticated.requests = waymark_http::Budget {
-        amount: 1,
-        window: Duration::from_secs(3600),
-        burst: 1,
+    let config = crate::RateLimitConfig {
+        unauthenticated: waymark_http::Budget {
+            amount: 1,
+            window: Duration::from_secs(3600),
+            burst: 1,
+        },
+        ..Default::default()
     };
     let mut f = Fixture::with_limiter(tunnel("connector-only"), RateLimiter::new(config)).await;
     let client = f.client.take().unwrap();
@@ -277,6 +303,70 @@ async fn tunnel_requests_charge_the_cloudflare_client_ip_instead_of_the_connecto
     f.shutdown().await;
 }
 
+/// A stalled upload must not hold back other requests from the same IP.
+#[tokio::test]
+async fn a_stalled_upload_completes_while_other_requests_from_the_ip_proceed() {
+    const CHUNK: usize = 16 * 1024;
+    let mut f = Fixture::new(tunnel("connector-only")).await;
+    let client = f.client.take().unwrap();
+    let stop = CancellationToken::new();
+    let (started, ready) = oneshot::channel();
+    let running = tokio::spawn(
+        client.run_with_connector(stop.clone(), move |config, cancel| {
+            started.send(config.service).unwrap();
+            let cancel = cancel.clone();
+            Ok(Box::pin(async move {
+                cancel.cancelled().await;
+                Ok(())
+            }))
+        }),
+    );
+    let service = ready.await.unwrap();
+    f.ready().await;
+    let http = reqwest::Client::new();
+    let send = |method, path: &str, body: reqwest::Body| {
+        http.request(method, format!("{service}{path}"))
+            .header("host", "app.example.test")
+            .header("cf-connecting-ip", "192.0.2.1")
+            .body(body)
+            .send()
+    };
+    let (chunks, receiver) = tokio::sync::mpsc::channel(1);
+    let body = tokio_stream::wrappers::ReceiverStream::new(receiver);
+    let upload = tokio::spawn(send(
+        http::Method::POST,
+        "/upload",
+        reqwest::Body::wrap_stream(body),
+    ));
+    chunks
+        .send(Ok::<_, std::io::Error>(Bytes::from(vec![0; CHUNK])))
+        .await
+        .unwrap();
+    let page = send(http::Method::GET, "/", reqwest::Body::from(""))
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let small = send(http::Method::POST, "/upload", reqwest::Body::from("x"))
+        .await
+        .unwrap();
+    assert_eq!(small.text().await.unwrap(), "1");
+    assert!(
+        !upload.is_finished(),
+        "requests waited for the whole upload"
+    );
+    chunks.send(Ok(Bytes::from(vec![0; CHUNK]))).await.unwrap();
+    drop(chunks);
+    let upload = upload.await.unwrap().unwrap();
+    assert_eq!(upload.status(), StatusCode::OK);
+    assert_eq!(upload.text().await.unwrap(), (2 * CHUNK).to_string());
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(3), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    f.shutdown().await;
+}
 /// Start the public listener with a connector that only waits for cancellation.
 async fn listen(
     f: &mut Fixture,
@@ -324,6 +414,39 @@ async fn event_streams_reach_the_client_event_by_event_and_unbuffered_by_cloudfl
     assert_eq!(events.chunk().await.unwrap().unwrap(), "data: two\n\n");
     assert!(started.elapsed() >= Duration::from_millis(500));
     assert!(events.chunk().await.unwrap().is_none());
+    stop.cancel();
+    running.await.unwrap().unwrap();
+    f.shutdown().await;
+}
+#[tokio::test]
+async fn websocket_messages_pass_through_the_public_listener() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+    let mut f = Fixture::new(tunnel("connector-only")).await;
+    let (service, stop, running) = listen(&mut f).await;
+    let mut request = format!("{}/socket", service.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    for (name, value) in [
+        ("host", "app.example.test"),
+        ("cf-connecting-ip", "192.0.2.1"),
+    ] {
+        request
+            .headers_mut()
+            .insert(name, http::HeaderValue::from_static(value));
+    }
+    let (mut socket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    for text in ["hello", "again"] {
+        socket.send(Message::Text(text.into())).await.unwrap();
+        let echoed = tokio::time::timeout(Duration::from_secs(1), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(echoed.into_text().unwrap(), text);
+    }
+    socket.close(None).await.unwrap();
     stop.cancel();
     running.await.unwrap().unwrap();
     f.shutdown().await;

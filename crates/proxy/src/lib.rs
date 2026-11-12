@@ -220,20 +220,20 @@ impl Proxy {
         let Some(ip) = waymark_http::client_ip(&request) else {
             return forwarding::response(StatusCode::BAD_REQUEST, "Missing peer address");
         };
-        let mut upload = match self.inner.limiter.request(ip) {
-            Ok(upload) => upload,
+        let mut permit = match self.inner.limiter.request(ip) {
+            Ok(permit) => permit,
             Err(error) => return error.response(),
         };
         let (hostname, path) = match request_address(&request) {
             Ok(address) => address,
             Err(message) => {
                 let response = forwarding::response(StatusCode::BAD_REQUEST, message);
-                return respond_unauthenticated(&mut upload, response);
+                return respond_unauthenticated(&mut permit, response);
             }
         };
         let Some(label) = self.inner.config.label(&hostname) else {
             let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
-            return respond_unauthenticated(&mut upload, response);
+            return respond_unauthenticated(&mut permit, response);
         };
         let (route, metadata_resource) = {
             let routing = self.inner.routing.read().expect("routing");
@@ -244,14 +244,14 @@ impl Proxy {
         };
         if let Some(resource) = metadata_resource {
             let response = self.protected_resource_metadata(&request, &hostname, &resource);
-            return respond_unauthenticated(&mut upload, response);
+            return respond_unauthenticated(&mut permit, response);
         }
         let Some(route) = route else {
             let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
-            return respond_unauthenticated(&mut upload, response);
+            return respond_unauthenticated(&mut permit, response);
         };
         let authorization = match self
-            .authorize(request.headers(), request.uri(), &route, &mut upload)
+            .authorize(request.headers(), request.uri(), &route, &mut permit)
             .await
         {
             Ok(authorization) => authorization,
@@ -263,7 +263,7 @@ impl Proxy {
             route.forwarding.clone(),
             request,
             &self.inner.tasks,
-            upload,
+            permit,
             authorization,
         )
         .await;
@@ -316,15 +316,15 @@ impl Proxy {
         headers: &http::HeaderMap,
         request_uri: &http::Uri,
         route: &MatchedRoute,
-        upload: &mut waymark_http::Upload,
+        permit: &mut waymark_http::RequestPermit,
     ) -> Result<Option<StreamAuthorization>, Response<Body>> {
         let Ok(identification) = self.identify(headers, route.rule()).await else {
             let response =
                 forwarding::response(StatusCode::BAD_REQUEST, "Ambiguous or malformed credential");
-            return Err(respond_unauthenticated(upload, response));
+            return Err(respond_unauthenticated(permit, response));
         };
         let authenticated = matches!(identification, Identification::Authenticated { .. });
-        upload.classify(authenticated).map_err(|e| e.response())?;
+        permit.classify(authenticated).map_err(|e| e.response())?;
         let (token, authentication) = match identification {
             Identification::Anonymous => return Ok(None),
             Identification::Failed(error) => return Err(self.denied(route, request_uri, error)),
@@ -350,7 +350,6 @@ impl Proxy {
             &self.inner,
             reauthentication,
             *authentication,
-            upload.clone(),
         )))
     }
 
@@ -438,10 +437,10 @@ fn request_address(request: &Request<Body>) -> Result<(String, String), &'static
 
 /// Count the request against the unauthenticated rate limit, then answer it.
 fn respond_unauthenticated(
-    upload: &mut waymark_http::Upload,
+    permit: &mut waymark_http::RequestPermit,
     response: Response<Body>,
 ) -> Response<Body> {
-    match upload.classify(false) {
+    match permit.classify(false) {
         Ok(()) => response,
         Err(error) => error.response(),
     }

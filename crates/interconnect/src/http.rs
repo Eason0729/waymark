@@ -7,7 +7,7 @@ use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use std::io;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
-use waymark_http::{LimitedIo, RateLimiter, Upload};
+use waymark_http::{RateLimiter, RequestPermit, ScheduledIo};
 use waymark_protocol::interconnect_server::InterconnectServer;
 use waymark_protocol::{CallContext, ClientAuthentication, Interconnect, OperationError};
 pub fn router<T: Interconnect + ClientAuthentication + Clone>(
@@ -36,15 +36,15 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     let Some(ip) = waymark_http::client_ip(&request) else {
         return rejected(StatusCode::BAD_REQUEST);
     };
-    let mut upload = match limiter.request(ip) {
+    let mut permit = match limiter.request(ip) {
         Ok(u) => u,
         Err(e) => return e.response(),
     };
     if !is_interconnect_upgrade(&request) {
-        return reject_unauthenticated(upload, StatusCode::BAD_REQUEST);
+        return reject_unauthenticated(permit, StatusCode::BAD_REQUEST);
     }
     let Some(token) = access_token(&request) else {
-        return reject_unauthenticated(upload, StatusCode::UNAUTHORIZED);
+        return reject_unauthenticated(permit, StatusCode::UNAUTHORIZED);
     };
     let context = match service
         .authenticate_connection(CallContext::with_access_token(token))
@@ -53,11 +53,11 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
         Ok(c) => c,
         Err(error) => {
             tracing::info!(reason = %error.reason, "Interconnect connection rejected");
-            return reject_unauthenticated(upload, authentication_failure_status(&error));
+            return reject_unauthenticated(permit, authentication_failure_status(&error));
         }
     };
     let guard = context.cancellation.clone().drop_guard();
-    if let Err(e) = upload.classify(true) {
+    if let Err(e) = permit.classify(true) {
         return e.response();
     }
     let upgraded = hyper::upgrade::on(&mut request);
@@ -67,7 +67,7 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     tokio::spawn(async move {
         let cancel = context.cancellation.clone();
         let _guard = guard;
-        let session = serve_session(service, context, upgraded, upload);
+        let session = serve_session(service, context, upgraded, permit);
         tokio::select! {
             biased;
             _ = cancel.cancelled() => (),
@@ -112,9 +112,9 @@ fn authentication_failure_status(error: &OperationError) -> StatusCode {
     }
 }
 
-/// Count the request against the unauthenticated upload budget, then reject it.
-fn reject_unauthenticated(mut upload: Upload, status: StatusCode) -> Response<Body> {
-    if let Err(e) = upload.classify(false) {
+/// Count the request against the unauthenticated request budget, then reject it.
+fn reject_unauthenticated(mut permit: RequestPermit, status: StatusCode) -> Response<Body> {
+    if let Err(e) = permit.classify(false) {
         return e.response();
     }
     rejected(status)
@@ -140,11 +140,11 @@ async fn serve_session<T: Interconnect>(
     service: T,
     context: CallContext,
     upgraded: OnUpgrade,
-    upload: Upload,
+    permit: RequestPermit,
 ) -> io::Result<()> {
-    let io = LimitedIo::new(
+    let io = ScheduledIo::new(
         TokioIo::new(upgraded.await.map_err(io::Error::other)?),
-        upload,
+        permit,
     );
     let socket = WebSocketStream::from_raw_socket(
         io,

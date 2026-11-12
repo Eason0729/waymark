@@ -1134,11 +1134,13 @@ async fn installation_http_validates_inputs_and_uses_shared_public_limits() {
     }
     f.core.shutdown().await.unwrap();
 
-    let mut limits = waymark_http::RateLimitConfig::default();
-    limits.unauthenticated.requests = waymark_http::Budget {
-        amount: 1,
-        window: Duration::from_secs(3600),
-        burst: 1,
+    let limits = waymark_http::RateLimitConfig {
+        unauthenticated: waymark_http::Budget {
+            amount: 1,
+            window: Duration::from_secs(3600),
+            burst: 1,
+        },
+        ..Default::default()
     };
     let core = Core::in_memory_with_limiter(config(), waymark_http::RateLimiter::new(limits))
         .await

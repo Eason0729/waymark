@@ -62,7 +62,6 @@ pub(crate) struct Reauthentication {
 /// connection version, and closes them when authorization ends.
 pub(crate) struct StreamGate {
     cache: Arc<AuthenticationCache>,
-    upload: waymark_http::Upload,
     current: Mutex<CurrentAuthorization>,
     changed: watch::Sender<u64>,
     closed: CancellationToken,
@@ -86,7 +85,6 @@ impl StreamGate {
                 return false;
             }
             let mut current = self.current.lock().expect("stream authorization");
-            self.upload.set_authenticated(true);
             current.version = authentication.version;
             current.connection_id = authentication.connection_id;
             current.expires = current.expires.min(authentication.expires);
@@ -101,7 +99,6 @@ impl StreamGate {
                 return false;
             }
             let mut current = self.current.lock().expect("stream authorization");
-            self.upload.set_authenticated(false);
             current.version = connection.version;
             current.connection_id = connection.id;
             current.reusable_until = current.expires;
@@ -199,12 +196,10 @@ impl StreamAuthorization {
         inner: &Arc<Inner>,
         reauthentication: Reauthentication,
         initial: CachedAuthentication,
-        upload: waymark_http::Upload,
     ) -> Self {
         let (changed, _) = watch::channel(0);
         let gate = Arc::new(StreamGate {
             cache: inner.authentication.clone(),
-            upload,
             current: Mutex::new(CurrentAuthorization {
                 version: initial.version,
                 connection_id: initial.connection_id,
