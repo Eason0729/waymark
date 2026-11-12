@@ -13,7 +13,7 @@ use std::{
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use waymark_management::{CloudflareConfig, Core};
+use waymark_management::{CloudflareConfig, Core, authentication::EncryptionKey};
 
 struct StateDirectory {
     _lock: File,
@@ -104,9 +104,37 @@ fn private_directory(path: &std::path::Path) -> io::Result<()> {
     }
     Ok(())
 }
+/// Read `encryption.key`, creating it before the first `core.db`. A database without its key
+/// would hold secrets that no generated key can decrypt.
+fn stored_key(state_dir: &std::path::Path) -> io::Result<EncryptionKey> {
+    let path = state_dir.join("encryption.key");
+    match std::fs::read_to_string(&path) {
+        Ok(encoded) => {
+            return crate::config::decode_key(&encoded, &path.display().to_string());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
+    if std::fs::exists(state_dir.join("core.db"))? {
+        return Err(io::Error::other(format!(
+            "{} is missing but core.db exists; restore it or set WAYMARK_ENCRYPTION_KEY",
+            path.display()
+        )));
+    }
+    let encoded = crate::config::generate_key()?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)?;
+    file.write_all(encoded.as_bytes())?;
+    file.sync_all()?;
+    crate::config::decode_key(&encoded, &path.display().to_string())
+}
 
 pub(crate) async fn start<F>(
-    config: Config,
+    mut config: Config,
     cloudflare: cloudflare_api::Cloudflare,
     stop: CancellationToken,
     start_connector: F,
@@ -117,6 +145,9 @@ where
         + 'static,
 {
     let (directory, listener) = StateDirectory::open(&config)?;
+    if config.encryption_key.is_none() {
+        config.encryption_key = Some(stored_key(&config.state_dir)?);
+    }
     let core = Core::open_with_limiter(
         config.core.clone(),
         config.state_dir.join("core.db"),
@@ -218,7 +249,10 @@ where
 
 async fn print_bootstrap_account(config: &Config, core: &Core) -> io::Result<()> {
     let account = core
-        .initialize_authentication(config.encryption_key.clone(), config.authentication.clone())
+        .initialize_authentication(
+            config.encryption_key.clone().expect("resolved at start"),
+            config.authentication.clone(),
+        )
         .await
         .map_err(io::Error::other)?;
     if let Some(account) = account {

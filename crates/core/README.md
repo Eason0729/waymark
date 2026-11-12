@@ -9,17 +9,16 @@ Build the image from the project root:
 ```sh
 just image-build
 cp .env.example .env
-docker compose run --rm --no-deps core keygen
 ```
 
-Fill the required values in `.env`, including the generated encryption key. The Cloudflare API token needs tunnel management for the account and DNS record management for the zone. The management hostname defaults to `dashboard.<zone>`.
+Fill the four required values in `.env`. The Cloudflare API token needs tunnel management for the account and DNS record management for the zone. The management hostname defaults to `dashboard.<zone>`.
 
 ```sh
 docker compose up -d
 docker compose logs -f core
 ```
 
-On first initialization, the logs contain the generated administrator password. Open the dashboard URL printed during startup. SQLite persists in the `core-state` volume; keep the same encryption key when restarting or moving that volume.
+On first initialization, the logs contain the generated administrator password. Open the dashboard URL printed during startup. SQLite persists in the `core-state` volume. Without `WAYMARK_ENCRYPTION_KEY`, Core creates `encryption.key` in the state directory before the first database; a copy of the volume then includes the key to its secrets. Core refuses to start when the database exists but the key file is missing.
 
 Compose uses host networking so Core can reach the Docker backends it discovers, including applications using host networking. Management traffic enters through the tunnel and Unix socket. Docker observation failures suspend local services and retry while the dashboard remains available.
 
@@ -40,7 +39,6 @@ Approve installation in the dashboard before proxying. Stopping one command keep
 
 ```sh
 just core-build
-target/debug/core keygen
 # Set the required WAYMARK_* environment variables from .env.example in your shell.
 target/debug/core start
 ```

@@ -334,3 +334,26 @@ async fn management_and_docker_services_share_the_unix_listener_and_assigned_tun
     backend_task.abort();
     let _ = tokio::join!(docker_task, backend_task);
 }
+
+#[test]
+fn missing_key_is_created_once_and_never_beside_an_existing_database() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = directory();
+    let state = directory.path().join("state");
+    super::private_directory(&state).unwrap();
+    super::stored_key(&state).unwrap();
+    let path = state.join("encryption.key");
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    super::stored_key(&state).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
+
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(state.join("core.db"), b"").unwrap();
+    let error = super::stored_key(&state).err().unwrap();
+    assert!(error.to_string().contains("WAYMARK_ENCRYPTION_KEY"));
+    assert!(!std::fs::exists(&path).unwrap());
+}

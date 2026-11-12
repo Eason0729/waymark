@@ -16,7 +16,8 @@ pub(crate) struct Config {
     pub state_dir: PathBuf,
     pub socket: Option<PathBuf>,
     pub docker: waymark_docker::DockerConfig,
-    pub encryption_key: EncryptionKey,
+    /// `None` reads or creates `encryption.key` in the state directory.
+    pub encryption_key: Option<EncryptionKey>,
     pub authentication: AuthenticationPolicy,
     pub rate_limits: RateLimitConfig,
     pub retry: Duration,
@@ -44,7 +45,7 @@ pub(crate) fn command() -> Command {
         .arg(setting("account-id", "WAYMARK_CLOUDFLARE_ACCOUNT_ID", "Cloudflare account ID").required(true))
         .arg(setting("zone-id", "WAYMARK_CLOUDFLARE_ZONE_ID", "Cloudflare zone ID").required(true))
         .arg(setting("api-token", "WAYMARK_CLOUDFLARE_API_TOKEN", "Cloudflare API token").required(true))
-        .arg(setting("encryption-key", "WAYMARK_ENCRYPTION_KEY", "Base64-encoded 32-byte encryption key; generate with core keygen").required(true))
+        .arg(setting("encryption-key", "WAYMARK_ENCRYPTION_KEY", "Base64-encoded 32-byte encryption key (default: <state-dir>/encryption.key, created on first start)"))
         .arg(setting("state-dir", "WAYMARK_STATE_DIR", "Persistent directory (default: $XDG_STATE_HOME/waymark/core or ~/.local/state/waymark/core)").value_parser(value_parser!(PathBuf)))
         .arg(setting("socket", "WAYMARK_SOCKET", "Private Unix socket (default: <state-dir>/core.sock)").value_parser(value_parser!(PathBuf)))
         .arg(setting("docker-socket", "WAYMARK_DOCKER_SOCKET", "Docker socket").default_value("/var/run/docker.sock").value_parser(value_parser!(PathBuf)))
@@ -230,17 +231,34 @@ fn cloudflare_ids(args: &ArgMatches) -> io::Result<(String, String)> {
     }
     Ok((account_id, zone_id))
 }
-fn encryption_key(args: &ArgMatches) -> io::Result<EncryptionKey> {
-    let invalid =
-        || io::Error::other("WAYMARK_ENCRYPTION_KEY must contain a Base64-encoded 32-byte key");
-    let encoded = Zeroizing::new(text(args, "encryption-key"));
+fn encryption_key(args: &ArgMatches) -> io::Result<Option<EncryptionKey>> {
+    args.get_one::<String>("encryption-key")
+        .map(|encoded| decode_key(encoded, "WAYMARK_ENCRYPTION_KEY"))
+        .transpose()
+}
+/// Decode a Base64 32-byte key; `source` names it in the error.
+pub(crate) fn decode_key(encoded: &str, source: &str) -> io::Result<EncryptionKey> {
+    let invalid = || {
+        io::Error::other(format!(
+            "{source} must contain a Base64-encoded 32-byte key"
+        ))
+    };
     let decoded = Zeroizing::new(
         data_encoding::BASE64
-            .decode(encoded.as_bytes())
+            .decode(encoded.trim().as_bytes())
             .map_err(|_| invalid())?,
     );
     let key = decoded.as_slice().try_into().map_err(|_| invalid())?;
     Ok(EncryptionKey::new(key))
+}
+/// A random Base64 32-byte key.
+pub(crate) fn generate_key() -> io::Result<Zeroizing<String>> {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    rustls::crypto::ring::default_provider()
+        .secure_random
+        .fill(bytes.as_mut())
+        .map_err(|_| io::Error::other("could not generate encryption key"))?;
+    Ok(Zeroizing::new(data_encoding::BASE64.encode(bytes.as_ref())))
 }
 fn authentication_policy(args: &ArgMatches) -> io::Result<AuthenticationPolicy> {
     let challenge_attempts = integer(args, "challenge-attempts")

@@ -7,12 +7,7 @@ use std::io;
 pub async fn run() -> io::Result<()> {
     let arguments = config::command().get_matches();
     if arguments.subcommand_name() == Some("keygen") {
-        let mut bytes = zeroize::Zeroizing::new([0u8; 32]);
-        rustls::crypto::ring::default_provider()
-            .secure_random
-            .fill(bytes.as_mut())
-            .map_err(|_| io::Error::other("could not generate encryption key"))?;
-        println!("{}", data_encoding::BASE64.encode(bytes.as_ref()));
+        println!("{}", config::generate_key()?.as_str());
         return Ok(());
     }
     let arguments = arguments.subcommand_matches("start").expect("required");
