@@ -2,7 +2,7 @@
 use crate::{forwarding::response, streaming::AuthorizationError};
 use http::{HeaderMap, StatusCode, header};
 use std::sync::Arc;
-use waymark_protocol::{Authentication, authentication::Identity};
+use waymark_protocol::{Authentication, User, authentication::Identity};
 
 const SESSION_COOKIE: &str = "waymark_session";
 
@@ -62,6 +62,20 @@ impl Authorization {
             Self::McpUser(n) => mcp
                 .and_then(|a| a.user.as_ref())
                 .is_some_and(|u| u.name == *n),
+        }
+    }
+
+    /// The signed-in user a cookie rule forwards to the application; MCP rules forward none.
+    pub(crate) fn forwarded_user<'a>(
+        &self,
+        authentication: &'a Authentication,
+    ) -> Option<&'a User> {
+        if self.uses_bearer() || *self == Self::Public {
+            return None;
+        }
+        match authentication.identity.as_ref() {
+            Some(Identity::User(u)) => Some(u),
+            _ => None,
         }
     }
 

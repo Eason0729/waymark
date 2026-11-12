@@ -185,6 +185,14 @@ enum Identification {
     },
     Failed(AuthorizationError),
 }
+/// A request the route's rule admits.
+#[derive(Default)]
+struct Authorized {
+    /// Reauthenticates a private exchange while it streams.
+    stream: Option<StreamAuthorization>,
+    /// Signed-in user forwarded to the application.
+    user: Option<waymark_protocol::User>,
+}
 /// The request carries an ambiguous or malformed credential.
 struct MalformedCredential;
 
@@ -250,11 +258,11 @@ impl Proxy {
             let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
             return respond_unauthenticated(&mut permit, response);
         };
-        let authorization = match self
+        let Authorized { stream, user } = match self
             .authorize(request.headers(), request.uri(), &route, &mut permit)
             .await
         {
-            Ok(authorization) => authorization,
+            Ok(authorized) => authorized,
             Err(response) => return response,
         };
         let request_uri = request.uri().clone();
@@ -264,7 +272,8 @@ impl Proxy {
             request,
             &self.inner.tasks,
             permit,
-            authorization,
+            stream,
+            user.as_ref(),
         )
         .await;
         if *route.rule() != Authorization::Public {
@@ -317,7 +326,7 @@ impl Proxy {
         request_uri: &http::Uri,
         route: &MatchedRoute,
         permit: &mut waymark_http::RequestPermit,
-    ) -> Result<Option<StreamAuthorization>, Response<Body>> {
+    ) -> Result<Authorized, Response<Body>> {
         let Ok(identification) = self.identify(headers, route.rule()).await else {
             let response =
                 forwarding::response(StatusCode::BAD_REQUEST, "Ambiguous or malformed credential");
@@ -326,7 +335,7 @@ impl Proxy {
         let authenticated = matches!(identification, Identification::Authenticated { .. });
         permit.classify(authenticated).map_err(|e| e.response())?;
         let (token, authentication) = match identification {
-            Identification::Anonymous => return Ok(None),
+            Identification::Anonymous => return Ok(Authorized::default()),
             Identification::Failed(error) => return Err(self.denied(route, request_uri, error)),
             Identification::Authenticated {
                 token,
@@ -339,6 +348,10 @@ impl Proxy {
         {
             return Err(self.denied(route, request_uri, AuthorizationError::Denied));
         }
+        let user = route
+            .rule()
+            .forwarded_user(&authentication.authentication)
+            .cloned();
         let reauthentication = Reauthentication {
             service: self.client.clone(),
             access_token: self.inner.installation_access_token.access_token.clone(),
@@ -346,11 +359,14 @@ impl Proxy {
             label: route.label.clone(),
             token,
         };
-        Ok(Some(StreamAuthorization::start(
-            &self.inner,
-            reauthentication,
-            *authentication,
-        )))
+        Ok(Authorized {
+            stream: Some(StreamAuthorization::start(
+                &self.inner,
+                reauthentication,
+                *authentication,
+            )),
+            user,
+        })
     }
 
     /// Authenticate the request credential through the Interconnect session.

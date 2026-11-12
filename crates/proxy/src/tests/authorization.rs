@@ -229,6 +229,77 @@ async fn human_rules_use_current_identity_and_named_users_have_no_admin_bypass()
     upstream.shutdown().await;
 }
 #[tokio::test]
+async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
+    let upstream = Upstream::start(Router::new().fallback(any(
+        |request: Request<Body>| async move {
+            let header = |name| {
+                request
+                    .headers()
+                    .get(name)
+                    .map_or("-", |v: &http::HeaderValue| v.to_str().unwrap())
+                    .to_owned()
+            };
+            format!("{}|{}", header("remote-user"), header("x-waymark-admin"))
+        },
+    )))
+    .await;
+    let forged = |credential: Option<(&str, &str)>| {
+        let mut request = request("/", credential);
+        let headers = request.headers_mut();
+        headers.insert("remote-user", "mallory".parse().unwrap());
+        headers.insert("x-waymark-admin", "true".parse().unwrap());
+        request
+    };
+    for (rule, identity, credential, expected) in [
+        (
+            Authorization::User,
+            user("alice", false),
+            COOKIE,
+            "alice|false",
+        ),
+        (
+            Authorization::Admin,
+            user("root", true),
+            COOKIE,
+            "root|true",
+        ),
+        (
+            Authorization::NamedUser("bob".into()),
+            user("bob", false),
+            COOKIE,
+            "bob|false",
+        ),
+        (
+            Authorization::OptionalUser,
+            user("alice", false),
+            COOKIE,
+            "alice|false",
+        ),
+        (
+            Authorization::OptionalUser,
+            user("alice", false),
+            None,
+            "-|-",
+        ),
+        (Authorization::Public, user("alice", false), COOKIE, "-|-"),
+        (
+            Authorization::Mcp,
+            mcp(Some("alice"), true, "app"),
+            BEARER,
+            "-|-",
+        ),
+        (Authorization::User, user("bad\nname", false), COOKIE, "-|-"),
+    ] {
+        let f = Fixture::new(Api::new(identity), upstream.backend(), rule, "/");
+        let response = f.proxy.handle(forged(credential)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(body, expected);
+        f.shutdown().await;
+    }
+    upstream.shutdown().await;
+}
+#[tokio::test]
 async fn optional_cookie_distinguishes_invalid_identity_from_unavailable_lookup() {
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
     let f = Fixture::new(

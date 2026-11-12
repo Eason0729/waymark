@@ -19,7 +19,7 @@ use hyper_util::{
     rt::{TokioExecutor, TokioIo},
 };
 use tokio_util::sync::CancellationToken;
-use waymark_protocol::{ErrorCode, OperationError, validation};
+use waymark_protocol::{ErrorCode, OperationError, User, validation};
 
 use crate::{
     Authorization, BackendRef,
@@ -179,10 +179,16 @@ fn hop_headers(headers: &mut HeaderMap, upgrade: bool) {
     }
 }
 
+/// Signed-in user name, set by the proxy only.
+const REMOTE_USER: &str = "remote-user";
+/// `true` or `false` beside `Remote-User`.
+const WAYMARK_ADMIN: &str = "x-waymark-admin";
+
+/// Remove identity headers and Waymark credentials the client sent.
 fn strip_waymark_credentials(headers: &mut HeaderMap) {
     let names: Vec<_> = headers
         .keys()
-        .filter(|n| n.as_str().starts_with("x-waymark-"))
+        .filter(|n| n.as_str().starts_with("x-waymark-") || n.as_str() == REMOTE_USER)
         .cloned()
         .collect();
     for name in names {
@@ -209,6 +215,22 @@ fn strip_waymark_credentials(headers: &mut HeaderMap) {
     }
 }
 
+/// Tell the application who signed in. A name that is not a valid header value is not
+/// forwarded, so the application sees an anonymous request.
+fn set_forwarded_user(headers: &mut HeaderMap, user: Option<&User>) {
+    let Some(user) = user else {
+        return;
+    };
+    let Ok(name) = http::HeaderValue::from_str(&user.name) else {
+        return;
+    };
+    headers.insert(REMOTE_USER, name);
+    headers.insert(
+        WAYMARK_ADMIN,
+        http::HeaderValue::from_static(if user.admin { "true" } else { "false" }),
+    );
+}
+
 /// Forward one exchange to a backend of this registration.
 /// Private exchanges wait for authorization before and after the upstream call.
 pub(crate) async fn forward(
@@ -217,6 +239,7 @@ pub(crate) async fn forward(
     tasks: &tokio_util::task::TaskTracker,
     permit: waymark_http::RequestPermit,
     authorization: Option<StreamAuthorization>,
+    user: Option<&User>,
 ) -> Response<Body> {
     let Some(backend) = forwarding.select_backend() else {
         return response(
@@ -230,7 +253,7 @@ pub(crate) async fn forward(
     }
     let upgrade = is_websocket_upgrade(request.headers());
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut request));
-    rewrite_for_backend(&mut request, &forwarding, upgrade);
+    rewrite_for_backend(&mut request, &forwarding, upgrade, user);
     let request = request.map(|body| {
         Body::new(GuardedBody::new(
             permit.request_body(body),
@@ -292,7 +315,12 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
 
 /// Keep the public Host, drop proxy credentials and hop-by-hop headers,
 /// and send an origin-form HTTP/1.1 request to the selected backend.
-fn rewrite_for_backend(request: &mut Request<Body>, forwarding: &Forwarding, upgrade: bool) {
+fn rewrite_for_backend(
+    request: &mut Request<Body>,
+    forwarding: &Forwarding,
+    upgrade: bool,
+    user: Option<&User>,
+) {
     let upstream_host = request
         .headers()
         .get(header::HOST)
@@ -308,6 +336,7 @@ fn rewrite_for_backend(request: &mut Request<Body>, forwarding: &Forwarding, upg
         request.headers_mut().remove(header::AUTHORIZATION);
     }
     strip_waymark_credentials(request.headers_mut());
+    set_forwarded_user(request.headers_mut(), user);
     hop_headers(request.headers_mut(), upgrade);
     request.headers_mut().insert(header::HOST, upstream_host);
     let target = format!(
