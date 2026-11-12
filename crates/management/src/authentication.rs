@@ -176,7 +176,10 @@ pub enum AccountCommand {
     ChangePassword {
         new_password: String,
     },
-    EnrollTotp,
+    /// Start TOTP enrollment with 6- or 8-digit codes.
+    EnrollTotp {
+        digits: u32,
+    },
     ConfirmTotp {
         enrollment_id: String,
         totp: String,

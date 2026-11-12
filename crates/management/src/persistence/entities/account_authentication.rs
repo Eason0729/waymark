@@ -9,6 +9,7 @@ pub struct Model {
     pub revision: i64,
     pub configuration: i64,
     pub totp_secret: Option<Vec<u8>>,
+    pub totp_digits: u32,
     pub recovery_set: Option<String>,
 }
 impl std::fmt::Debug for Model {

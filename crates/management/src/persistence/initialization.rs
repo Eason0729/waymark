@@ -61,6 +61,7 @@ impl Store {
             revision: Set(1),
             configuration: Set(1),
             totp_secret: Set(None),
+            totp_digits: Set(6),
             recovery_set: Set(None),
         }
         .insert(&tx)

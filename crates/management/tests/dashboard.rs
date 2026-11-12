@@ -97,7 +97,7 @@ async fn serve_dashboard() {
     let enrollment = execute(
         &core,
         &mfa_session,
-        AccountCommand::EnrollTotp,
+        AccountCommand::EnrollTotp { digits: 6 },
         &user_password,
     )
     .await;

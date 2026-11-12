@@ -83,7 +83,8 @@ impl Fixture {
         self.execute(enroll_user(name, admin), self.proof()).await
     }
     async fn enroll(&self) -> Value {
-        self.execute(AccountCommand::EnrollTotp, self.proof()).await
+        self.execute(AccountCommand::EnrollTotp { digits: 6 }, self.proof())
+            .await
     }
     async fn enable_totp(&self) -> Value {
         let enrollment = self.enroll().await;
@@ -303,7 +304,7 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
             .unwrap();
     let user_token = login.dashboard_token.unwrap();
     let user_proof = || proof("A private password!");
-    let enable = account_request(AccountCommand::EnrollTotp, user_proof());
+    let enable = account_request(AccountCommand::EnrollTotp { digits: 6 }, user_proof());
     let enrollment =
         f.s.execute_account_command(&user_token, enable)
             .await
@@ -664,7 +665,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
             .dashboard_token
             .unwrap();
     let recipient_proof = || proof("A private password!");
-    let enroll = account_request(AccountCommand::EnrollTotp, recipient_proof());
+    let enroll = account_request(AccountCommand::EnrollTotp { digits: 6 }, recipient_proof());
     let enrolled = f.s.execute_account_command(&token, enroll).await.unwrap();
     let confirm = confirm_totp(&enrolled, &current_totp(&enrolled));
     let codes =
@@ -876,7 +877,10 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
     let enrollment =
         f.s.execute_account_command(
             &token,
-            account_request(AccountCommand::EnrollTotp, proof("A private password!")),
+            account_request(
+                AccountCommand::EnrollTotp { digits: 6 },
+                proof("A private password!"),
+            ),
         )
         .await
         .unwrap();

@@ -7,6 +7,7 @@ pub struct Model {
     pub id: String,
     pub user_id: String,
     pub secret: Vec<u8>,
+    pub digits: u32,
     pub configuration: i64,
     pub expires_at: i64,
     pub state: String,

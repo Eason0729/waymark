@@ -153,6 +153,17 @@ pub(super) struct ChangePasswordBody {
 }
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct EnrollTotpBody {
+    proof: Option<Proof>,
+    /// Code length: 6 (default) or 8.
+    #[serde(default = "six_digits")]
+    digits: u32,
+}
+fn six_digits() -> u32 {
+    6
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ConfirmTotpBody {
     proof: Option<Proof>,
     totp: String,
@@ -264,7 +275,7 @@ pub(super) async fn replace(
 #[utoipa::path(
     post, path = "/web/me/totp/enroll",
     params(("X-Waymark-CSRF" = String, Header)),
-    request_body = ProofBody,
+    request_body = EnrollTotpBody,
     responses((status = 201, body = TotpEnrollment), (status = "default", body = super::ErrorResponse))
 )]
 pub(super) async fn enroll(
@@ -272,7 +283,13 @@ pub(super) async fn enroll(
     headers: HeaderMap,
     input: JsonBody,
 ) -> AuthResult<Response> {
-    let request = proof_request(account_command_body(input)?, AccountCommand::EnrollTotp);
+    let body: EnrollTotpBody = account_command_body(input)?;
+    let request = AccountRequest {
+        proof: body.proof,
+        command: AccountCommand::EnrollTotp {
+            digits: body.digits,
+        },
+    };
     let result = execute(&core, &headers, request).await?;
     Ok((StatusCode::CREATED, Json(result)).into_response())
 }

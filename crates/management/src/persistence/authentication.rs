@@ -29,6 +29,8 @@ pub(crate) struct Account {
     /// generation (login challenges, TOTP enrollments) stop working.
     pub credential_generation: i64,
     pub totp_secret: Option<Vec<u8>>,
+    /// Code length of the confirmed TOTP factor: 6 or 8.
+    pub totp_digits: u32,
     pub recovery_set: Option<String>,
 }
 impl Account {
@@ -73,6 +75,7 @@ pub(crate) struct Enrollment {
     pub id: String,
     pub user_id: String,
     pub secret: Vec<u8>,
+    pub digits: u32,
     pub credential_generation: i64,
     pub expires_at: i64,
     pub state: String,
@@ -334,6 +337,7 @@ async fn load_accounts(tx: &DatabaseTransaction) -> AuthResult<BTreeMap<String, 
                 revision: credential.revision,
                 credential_generation: credential.configuration,
                 totp_secret: credential.totp_secret,
+                totp_digits: credential.totp_digits,
                 recovery_set: credential.recovery_set,
             };
             Ok((account.user_id.clone(), account))
@@ -386,6 +390,7 @@ async fn save_accounts(
             revision: Set(account.revision),
             configuration: Set(account.credential_generation),
             totp_secret: Set(account.totp_secret.clone()),
+            totp_digits: Set(account.totp_digits),
             recovery_set: Set(account.recovery_set.clone()),
         };
         upsert(tx, credential, exists).await?;
@@ -562,7 +567,7 @@ snapshot_row!(LoginChallengeRecord, login_challenge, {
     attempts <=> attempts, consumed <=> consumed, return_url <=> return_url,
 });
 snapshot_row!(Enrollment, authentication_enrollment, {
-    id <=> id, user_id <=> user_id, secret <=> secret,
+    id <=> id, user_id <=> user_id, secret <=> secret, digits <=> digits,
     credential_generation <=> configuration, expires_at <=> expires_at, state <=> state,
 });
 snapshot_row!(RecoveryCode, recovery_code, {

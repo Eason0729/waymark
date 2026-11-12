@@ -3,7 +3,7 @@
 use crate::{
     application::{
         authentication::{
-            Authentication, accept_totp_step, account_security, cancel_pending_proofs,
+            Authentication, TOTP_DIGITS, accept_totp_step, account_security, cancel_pending_proofs,
             issue_recovery_codes, timestamp, totp_context,
         },
         new_id,
@@ -40,7 +40,7 @@ pub(super) fn apply(
         ResetPassword { user_id, .. } => reset_password(snapshot, context, user_id),
         ResetMfa { user_id } => reset_mfa(snapshot, context, user_id),
         ChangePassword { .. } => change_password(snapshot, context),
-        EnrollTotp => enroll_totp(snapshot, context),
+        EnrollTotp { digits } => enroll_totp(snapshot, context, *digits),
         ConfirmTotp {
             enrollment_id,
             totp,
@@ -82,6 +82,7 @@ fn enroll_user(
         revision: 1,
         credential_generation: 1,
         totp_secret: None,
+        totp_digits: 6,
         recovery_set: None,
     };
     let result = json!(User::from(&account));
@@ -228,7 +229,11 @@ fn remove_second_factor(snapshot: &mut AuthenticationSnapshot, account: &mut Acc
 fn enroll_totp(
     snapshot: &mut AuthenticationSnapshot,
     context: CommandContext,
+    digits: u32,
 ) -> AuthResult<Value> {
+    if !TOTP_DIGITS.contains(&digits) {
+        return Err(AuthError::new(400, "totp_digits_invalid"));
+    }
     let account = snapshot.account(&context.actor.user_id)?;
     if account.totp_secret.is_some() {
         return Err(AuthError::new(409, "totp_already_enabled"));
@@ -244,6 +249,7 @@ fn enroll_totp(
             .authentication
             .key
             .seal(&totp_context(&account.user_id), &secret)?,
+        digits,
         credential_generation: account.credential_generation,
         expires_at: context.at + policy.enrollment_lifetime.as_secs() as i64,
         state: Enrollment::PENDING.into(),
@@ -252,7 +258,7 @@ fn enroll_totp(
     let result = json!(TotpEnrollment {
         id: enrollment.id.clone(),
         expires_at: timestamp(enrollment.expires_at),
-        uri: otpauth_uri(&policy.issuer, &account.name, &secret),
+        uri: otpauth_uri(&policy.issuer, &account.name, &secret, digits),
         secret,
     });
     snapshot
@@ -261,14 +267,14 @@ fn enroll_totp(
     Ok(result)
 }
 
-fn otpauth_uri(issuer: &str, account_name: &str, secret: &str) -> String {
+fn otpauth_uri(issuer: &str, account_name: &str, secret: &str, digits: u32) -> String {
     let mut uri = reqwest::Url::parse("otpauth://totp/").expect("constant URL");
     uri.set_path(&format!("{issuer}:{account_name}"));
     uri.query_pairs_mut()
         .append_pair("secret", secret)
         .append_pair("issuer", issuer)
         .append_pair("algorithm", "SHA1")
-        .append_pair("digits", "6")
+        .append_pair("digits", &digits.to_string())
         .append_pair("period", "30");
     uri.into()
 }
@@ -294,8 +300,16 @@ fn confirm_totp(
     }
     let key = &context.authentication.key;
     let secret = key.unseal(&totp_context(&account.user_id), &enrollment.secret)?;
-    accept_totp_step(snapshot, &account, &secret, totp, context.at)?;
+    accept_totp_step(
+        snapshot,
+        &account,
+        &secret,
+        enrollment.digits,
+        totp,
+        context.at,
+    )?;
     account.totp_secret = Some(enrollment.secret);
+    account.totp_digits = enrollment.digits;
     account.revision += 1;
     // Cancels every pending enrollment, including this one, before confirming this one.
     cancel_pending_proofs(snapshot, &mut account);
