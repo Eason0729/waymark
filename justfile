@@ -26,6 +26,16 @@ dashboard-check:
 dashboard-test: dashboard-build
     pnpm --dir dashboard test
 
+# Live-reloading dashboard on an in-memory backend with seeded accounts.
+dashboard-dev:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    pnpm --dir dashboard generate
+    cargo build --package waymark-management --example dashboard_dev --locked
+    trap 'kill 0' EXIT
+    cargo run --quiet --package waymark-management --example dashboard_dev --locked &
+    pnpm --dir dashboard dev
+
 core-build: dashboard-build
     cargo build --package waymark-core --bin core --features development --locked
 
