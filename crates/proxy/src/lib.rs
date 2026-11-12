@@ -5,6 +5,7 @@ mod backend;
 mod client;
 mod forwarding;
 mod local_backends;
+mod response_headers;
 mod streaming;
 pub use authorization::Authorization;
 use axum::body::Body;
@@ -257,6 +258,7 @@ impl Proxy {
             Err(response) => return response,
         };
         let request_uri = request.uri().clone();
+        let page_load = response_headers::is_page_load(request.headers());
         let mut response = forwarding::forward(
             route.forwarding.clone(),
             request,
@@ -266,8 +268,9 @@ impl Proxy {
         )
         .await;
         if *route.rule() != Authorization::Public {
-            disable_caching(response.headers_mut());
+            response_headers::set_private_cache_control(response.headers_mut(), page_load);
         }
+        response_headers::prevent_stream_transformation(response.headers_mut());
         if let Some(error) = response.extensions_mut().remove::<AuthorizationError>() {
             return self.denied(&route, &request_uri, error);
         }
@@ -442,16 +445,6 @@ fn respond_unauthenticated(
         Ok(()) => response,
         Err(error) => error.response(),
     }
-}
-
-/// Private responses must not be stored by browsers or Cloudflare.
-fn disable_caching(headers: &mut http::HeaderMap) {
-    headers.insert(
-        http::header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
-    );
-    headers.remove("cdn-cache-control");
-    headers.remove("cloudflare-cdn-cache-control");
 }
 
 fn proxy_stopped() -> OperationError {

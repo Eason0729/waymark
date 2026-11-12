@@ -3,7 +3,7 @@ use crate::{
     ApplicationInstance, ApplicationSource, Authorization, ProxyConfig, Service, ServiceRoute,
     forwarding_tests::Upstream,
 };
-use axum::{Router, body::Body, routing::any};
+use axum::{Router, body::Body, response::IntoResponse, routing::any};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::StatusCode;
@@ -36,6 +36,21 @@ impl Fixture {
         let access_token = core.bootstrap_local("client", tunnel).await.unwrap();
         let upstream = Upstream::start(Router::new().fallback(any(
             |request: http::Request<Body>| async move {
+                if request.uri().path() == "/chat" {
+                    // Model output: one event now, the next after the model "thinks".
+                    let events =
+                        stream::iter(["data: one\n\n", "data: two\n\n"]).then(|event| async move {
+                            if event.contains("two") {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                            Ok::<_, std::convert::Infallible>(Bytes::from_static(event.as_bytes()))
+                        });
+                    return (
+                        [(http::header::CONTENT_TYPE, "text/event-stream")],
+                        Body::from_stream(events),
+                    )
+                        .into_response();
+                }
                 if request.uri().path() == "/events" {
                     Body::from_stream(
                         stream::once(async {
@@ -43,12 +58,14 @@ impl Fixture {
                         })
                         .chain(stream::pending()),
                     )
+                    .into_response()
                 } else {
                     Body::from(format!(
                         "{}|{}",
                         request.headers()["host"].to_str().unwrap(),
                         request.uri().path_and_query().unwrap()
                     ))
+                    .into_response()
                 }
             },
         )))
@@ -260,6 +277,57 @@ async fn tunnel_requests_charge_the_cloudflare_client_ip_instead_of_the_connecto
     f.shutdown().await;
 }
 
+/// Start the public listener with a connector that only waits for cancellation.
+async fn listen(
+    f: &mut Fixture,
+) -> (
+    String,
+    CancellationToken,
+    tokio::task::JoinHandle<Result<(), OperationError>>,
+) {
+    let client = f.client.take().unwrap();
+    let stop = CancellationToken::new();
+    let (started, ready) = oneshot::channel();
+    let running = tokio::spawn(
+        client.run_with_connector(stop.clone(), move |config, cancel| {
+            started.send(config.service).unwrap();
+            let cancel = cancel.clone();
+            Ok(Box::pin(async move {
+                cancel.cancelled().await;
+                Ok(())
+            }))
+        }),
+    );
+    let service = ready.await.unwrap();
+    f.ready().await;
+    (service, stop, running)
+}
+/// A chat UI shows model output as it is generated, so each event must arrive on its own.
+#[tokio::test]
+async fn event_streams_reach_the_client_event_by_event_and_unbuffered_by_cloudflare() {
+    let mut f = Fixture::new(tunnel("connector-only")).await;
+    let (service, stop, running) = listen(&mut f).await;
+    let started = std::time::Instant::now();
+    let mut events = reqwest::Client::new()
+        .get(format!("{service}/chat"))
+        .header("host", "app.example.test")
+        .header("cf-connecting-ip", "192.0.2.1")
+        .send()
+        .await
+        .unwrap();
+    // cloudflared flushes every write of a response without a length.
+    assert!(!events.headers().contains_key("content-length"));
+    // Cloudflare does not compress, and so does not hold back, a no-transform response.
+    assert_eq!(events.headers()["cache-control"], "no-transform");
+    assert_eq!(events.chunk().await.unwrap().unwrap(), "data: one\n\n");
+    assert!(started.elapsed() < Duration::from_millis(400));
+    assert_eq!(events.chunk().await.unwrap().unwrap(), "data: two\n\n");
+    assert!(started.elapsed() >= Duration::from_millis(500));
+    assert!(events.chunk().await.unwrap().is_none());
+    stop.cancel();
+    running.await.unwrap().unwrap();
+    f.shutdown().await;
+}
 #[tokio::test]
 async fn assigned_token_starts_the_proxy_and_cancellation_closes_streams_and_connector() {
     let mut f = Fixture::new(tunnel("connector-only")).await;

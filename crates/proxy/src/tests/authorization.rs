@@ -1082,6 +1082,75 @@ async fn private_responses_cannot_inherit_upstream_public_cache_directives() {
     f.shutdown().await;
     upstream.shutdown().await;
 }
+/// A cached private page would load without reaching the proxy, so an expired session
+/// could not redirect to sign-in and the page's API requests would fail instead.
+#[tokio::test]
+async fn only_private_page_loads_bypass_the_browser_cache() {
+    let upstream = Upstream::start(Router::new().fallback(any(|| async {
+        (
+            [
+                ("cache-control", "public, max-age=3600, s-maxage=60"),
+                ("cdn-cache-control", "public, max-age=3600"),
+            ],
+            "page",
+        )
+    })))
+    .await;
+    let f = Fixture::new(
+        Api::user("alice", false),
+        upstream.backend(),
+        Authorization::User,
+        "/",
+    );
+    let fetch = |credential, mode| {
+        let mut request = request("/", credential);
+        request
+            .headers_mut()
+            .insert("sec-fetch-mode", http::HeaderValue::from_static(mode));
+        request
+    };
+    let response = f.proxy.handle(fetch(COOKIE, "navigate")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    drop(response);
+    let response = f.proxy.handle(fetch(None, "navigate")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    for mode in ["no-cors", "cors"] {
+        let response = f.proxy.handle(fetch(COOKIE, mode)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "private, max-age=3600");
+        assert!(!response.headers().contains_key("cdn-cache-control"));
+    }
+    f.shutdown().await;
+    upstream.shutdown().await;
+}
+#[tokio::test]
+async fn private_event_streams_stay_private_and_untransformed() {
+    let (upstream, sender) = sse().await;
+    let f = Fixture::new(
+        Api::user("alice", false),
+        upstream.backend(),
+        Authorization::User,
+        "/",
+    );
+    let mut request = request("/events", COOKIE);
+    request
+        .headers_mut()
+        .insert("sec-fetch-mode", http::HeaderValue::from_static("cors"));
+    let response = f.proxy.handle(request).await;
+    let directives: Vec<_> = response
+        .headers()
+        .get_all("cache-control")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert_eq!(directives, ["private", "no-transform"]);
+    drop(response);
+    drop(sender);
+    f.shutdown().await;
+    upstream.shutdown().await;
+}
 #[tokio::test(start_paused = true)]
 async fn optional_user_stream_can_continue_anonymously_after_cookie_revocation() {
     let (upstream, sender) = sse().await;
