@@ -1,10 +1,13 @@
-## HackMD
+## Spec
 
 The contract is the user-approved Waymark specification: ./spec.md
 
+- When conflict with spec, follow spec.
+- When ambiguous, ask user.
+
 ### Technical writing
 
-- keep common sense out.
+- keep common sense out of writing.
 - Use few word and technical term on spec.md:
   - waymark is a centralized distributed system: few word hint the reader that we don't solve "Byzantine Generals Problem".
   - don't write exact step of how to do token rotation, just write token rotation.
