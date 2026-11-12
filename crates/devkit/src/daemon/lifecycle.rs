@@ -10,7 +10,7 @@ use std::{
 use waymark_interconnect::installation::Installation;
 
 #[derive(Clone)]
-pub(super) struct RuntimeDirectory(pub PathBuf);
+pub(crate) struct RuntimeDirectory(pub PathBuf);
 impl RuntimeDirectory {
     pub fn for_installation(state: &Path) -> io::Result<Self> {
         let (core, client_id) = Installation::identity(state).map_err(io::Error::other)?;
@@ -27,16 +27,22 @@ impl RuntimeDirectory {
         let directory = root.join(&format!("{key:x}")[..24]);
         private_directory(&directory, true)?;
         let result = Self(directory);
-        // sockaddr_un includes a trailing NUL; report the path problem before spawning.
-        if result.socket().as_os_str().as_encoded_bytes().len() >= 104 {
-            return Err(io::Error::other(
-                "XDG_RUNTIME_DIR is too long for a Unix socket path",
-            ));
-        }
+        result.unix_socket("control.sock")?;
         Ok(result)
     }
     pub fn socket(&self) -> PathBuf {
         self.0.join("control.sock")
+    }
+    /// The path of Unix socket `name` in this private directory.
+    pub fn unix_socket(&self, name: &str) -> io::Result<PathBuf> {
+        let path = self.0.join(name);
+        // sockaddr_un includes a trailing NUL; report the path problem before spawning.
+        if path.as_os_str().as_encoded_bytes().len() >= 104 {
+            return Err(io::Error::other(
+                "XDG_RUNTIME_DIR is too long for a Unix socket path",
+            ));
+        }
+        Ok(path)
     }
     pub fn open_lock(&self, name: &str) -> io::Result<File> {
         OpenOptions::new()

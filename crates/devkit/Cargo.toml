@@ -26,6 +26,11 @@ serde_json.workspace = true
 sha2.workspace = true
 futures-util.workspace = true
 rustix.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 
 [lints]
 workspace = true
@@ -33,7 +38,6 @@ workspace = true
 [dev-dependencies]
 time.workspace = true
 axum.workspace = true
-http.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 waymark-management.workspace = true

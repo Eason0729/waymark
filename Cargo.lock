@@ -4443,9 +4443,13 @@ name = "waymark-devkit"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "clap",
  "futures-util",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "rustix",
  "serde",
  "serde_json",

@@ -207,6 +207,7 @@ Ingress and egress use byte-based fair scheduling per IP, with stream rotation w
 
 - t3 code is patched to open folders in code-server.
 - Both programs and their state live in the installation's state directory.
+- Both programs listen on Unix sockets. Devkit forwards only t3 code's MCP endpoint, which has its own token, on loopback for its agents.
 
 Both commands share a background daemon per installation. The first command starts it; the daemon stops when the last command ends. The background daemon owns the proxy, Interconnect connection, and Cloudflare tunnel connector.
 

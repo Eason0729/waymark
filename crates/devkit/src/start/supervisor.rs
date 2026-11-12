@@ -27,7 +27,8 @@ const DESCENDANT_SCAN: Duration = Duration::from_secs(1);
 
 pub(super) struct Program {
     pub name: &'static str,
-    pub port: u16,
+    /// The Unix socket the program listens on; a stale one is removed before each start.
+    pub socket: PathBuf,
     /// Installed program files; processes running an executable from here keep their OOM score.
     pub directory: PathBuf,
     pub command: Vec<OsString>,
@@ -140,6 +141,11 @@ pub(super) async fn supervise(program: Program, launcher: Launcher, stop: Cancel
 }
 
 fn spawn(program: &Program, launcher: Launcher) -> io::Result<Child> {
+    // A killed program leaves its socket behind, and binding over it fails.
+    match std::fs::remove_file(&program.socket) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => (),
+    }
     let line = launcher.command_line(program);
     let (executable, arguments) = line
         .split_first()

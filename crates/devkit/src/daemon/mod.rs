@@ -3,7 +3,7 @@
 pub(crate) mod commands;
 pub(crate) mod config;
 mod ipc;
-mod lifecycle;
+pub(crate) mod lifecycle;
 mod server;
 
 use config::ServiceConfig;

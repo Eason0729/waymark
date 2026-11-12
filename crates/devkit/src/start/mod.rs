@@ -1,16 +1,20 @@
 //! `devkit start`: run T3 Code and code-server behind Waymark and keep them running.
 //! `just devkit-install` places both programs in `<state-dir>/programs`.
+//! Both listen on Unix sockets in the installation's private runtime directory, because
+//! their own authentication is off and loopback is open to every local user.
+mod mcp_forwarder;
 mod process_tree;
 mod supervisor;
 
 use crate::daemon::{
     commands,
     config::{Backend, ServiceConfig},
+    lifecycle::RuntimeDirectory,
 };
+use mcp_forwarder::McpForwarder;
 use std::{
     ffi::OsString,
     io,
-    net::{Ipv4Addr, TcpListener},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
 };
@@ -29,13 +33,17 @@ pub(crate) async fn start(
         .expect("state file inside its directory")
         .to_owned();
     let authorization = format!("user:{user}");
-    let t3_code = t3_code(&state, free_port()?)?;
-    let code_server = code_server(&state, free_port()?)?;
+    let runtime = RuntimeDirectory::for_installation(state_file)?;
+    let _only_start = lock_start(&runtime)?;
+    let t3_code_socket = runtime.unix_socket("t3-code.sock")?;
+    let mcp_forwarder = McpForwarder::bind(&t3_code_socket).await?;
+    let t3_code = t3_code(&state, t3_code_socket, &mcp_forwarder.endpoint()?)?;
+    let code_server = code_server(&state, runtime.unix_socket("code-server.sock")?)?;
     let services: Vec<_> = [("t3", &t3_code), ("code", &code_server)]
         .into_iter()
         .map(|(label, program)| ServiceConfig {
             label: label.into(),
-            backend: Backend::Port(program.port),
+            backend: Backend::Socket(program.socket.clone()),
             path: "/".into(),
             authorization: authorization.clone(),
         })
@@ -45,8 +53,8 @@ pub(crate) async fn start(
     }
 
     let launcher = Launcher::detect().await;
-    // Core accepts the labels before the programs start, so a rejected second `start`
-    // never runs beside the first one on the same state.
+    // Core accepts the labels before the programs start, so a `start` of another
+    // installation in the zone fails before it runs anything.
     let Some(command) = commands::attach(state_file, log_filter, &services, &stop).await? else {
         return Ok(());
     };
@@ -55,6 +63,7 @@ pub(crate) async fn start(
         let programs = programs.clone();
         async move {
             tokio::join!(
+                mcp_forwarder.run(programs.clone()),
                 supervisor::supervise(t3_code, launcher, programs.clone()),
                 supervisor::supervise(code_server, launcher, programs),
             );
@@ -66,27 +75,26 @@ pub(crate) async fn start(
     result
 }
 
-fn t3_code(state: &Path, port: u16) -> io::Result<Program> {
+fn t3_code(state: &Path, socket: PathBuf, mcp_endpoint: &str) -> io::Result<Program> {
     let program = installed(state, "t3-code", "node")?;
     let home = private_directory(&state.join("t3-code"))?;
     Ok(Program {
         name: "t3-code",
-        port,
+        socket: socket.clone(),
         directory: program.clone(),
         command: vec![
             program.join("node").into(),
             program.join("dist/bin.mjs").into(),
             "serve".into(),
-            "--host".into(),
-            Ipv4Addr::LOCALHOST.to_string().into(),
-            "--port".into(),
-            port.to_string().into(),
             "--base-dir".into(),
             home.into(),
         ],
         environment: vec![
             // Waymark authenticates every request; see programs/t3-code/0001-unsafe-no-auth.patch.
             ("T3CODE_UNSAFE_NO_AUTH".into(), "1".into()),
+            // See programs/t3-code/0003-unix-socket.patch.
+            ("T3CODE_SOCKET".into(), socket.into()),
+            ("T3CODE_MCP_ENDPOINT".into(), mcp_endpoint.into()),
             ("T3CODE_TELEMETRY_ENABLED".into(), "false".into()),
             ("T3CODE_NO_BROWSER".into(), "1".into()),
         ],
@@ -94,25 +102,26 @@ fn t3_code(state: &Path, port: u16) -> io::Result<Program> {
     })
 }
 
-fn code_server(state: &Path, port: u16) -> io::Result<Program> {
+fn code_server(state: &Path, socket: PathBuf) -> io::Result<Program> {
     let program = installed(state, "code-server", "bin/code-server")?;
     let home = private_directory(&state.join("code-server"))?;
     let argument = |name: &str, path: PathBuf| -> [OsString; 2] { [name.into(), path.into()] };
     let mut command = vec![
         program.join("bin/code-server").into(),
-        "--bind-addr".into(),
-        format!("{}:{port}", Ipv4Addr::LOCALHOST).into(),
+        "--socket-mode".into(),
+        "600".into(),
         "--auth".into(),
         "none".into(),
         "--disable-telemetry".into(),
         "--disable-update-check".into(),
     ];
+    command.extend(argument("--socket", socket.clone()));
     command.extend(argument("--config", home.join("config.yaml")));
     command.extend(argument("--user-data-dir", home.join("data")));
     command.extend(argument("--extensions-dir", home.join("extensions")));
     Ok(Program {
         name: "code-server",
-        port,
+        socket,
         directory: program.clone(),
         command,
         environment: Vec::new(),
@@ -145,9 +154,29 @@ fn private_directory(path: &Path) -> io::Result<PathBuf> {
     Ok(path.to_owned())
 }
 
-/// A loopback port free now; a later conflict fails that program's start and is retried.
-fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()?
-        .port())
+/// Hold the installation's single `start`: a second one would take over the program sockets.
+fn lock_start(runtime: &RuntimeDirectory) -> io::Result<std::fs::File> {
+    let lock = runtime.open_lock("start.lock")?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(std::fs::TryLockError::WouldBlock) => Err(io::Error::other(
+            "`devkit start` is already running for this installation",
+        )),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_start_per_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let runtime = RuntimeDirectory(directory.path().to_owned());
+        let first = lock_start(&runtime).unwrap();
+        assert!(lock_start(&runtime).is_err());
+        drop(first);
+        lock_start(&runtime).unwrap();
+    }
 }

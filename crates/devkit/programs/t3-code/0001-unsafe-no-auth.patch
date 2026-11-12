@@ -47,17 +47,17 @@ index 78083705..eed78198 100644
        return Effect.fail(new ServerAuthMissingCredentialError({}));
      }
 diff --git a/apps/server/src/auth/EnvironmentAuthPolicy.ts b/apps/server/src/auth/EnvironmentAuthPolicy.ts
-index 1a5ad39c..97fffc5a 100644
+index 1a5ad39c..ce054a7b 100644
 --- a/apps/server/src/auth/EnvironmentAuthPolicy.ts
 +++ b/apps/server/src/auth/EnvironmentAuthPolicy.ts
 @@ -22,6 +22,13 @@ export class EnvironmentAuthPolicy extends Context.Service<
  export function resolveServerAuthPolicy(
    config: Pick<ServerConfig.ServerConfig["Service"], "mode" | "host">,
  ): ServerAuthPolicy {
-+  // Waymark Devkit: a reverse proxy in front of a loopback-bound server authenticates every request.
++  // Waymark Devkit: a reverse proxy in front of the Unix socket authenticates every request.
 +  if (process.env.T3CODE_UNSAFE_NO_AUTH === "1") {
-+    if (isRemoteReachableHost(config.host)) {
-+      throw new Error("T3CODE_UNSAFE_NO_AUTH requires a loopback host.");
++    if (!process.env.T3CODE_SOCKET) {
++      throw new Error("T3CODE_UNSAFE_NO_AUTH requires T3CODE_SOCKET.");
 +    }
 +    return "unsafe-no-auth";
 +  }

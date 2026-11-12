@@ -4,7 +4,7 @@ use std::{fs, path::Path};
 fn shell(directory: &Path, script: &str) -> Program {
     Program {
         name: "test-program",
-        port: 1,
+        socket: directory.join("program.sock"),
         directory: directory.join("program"),
         command: vec!["sh".into(), "-c".into(), script.into()],
         environment: vec![("DIRECTORY".into(), directory.into())],

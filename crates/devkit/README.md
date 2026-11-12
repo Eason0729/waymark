@@ -29,6 +29,6 @@ devkit start --user alice
 
 Their state lives in `<state>/t3-code` and `<state>/code-server`, and their output in `<state>/logs`. Each program runs in its own systemd user scope when one is available, so systemd-oomd kills only that program. Descendants that do not run the program's own executables, such as an agent's build, get the highest OOM score. A program that stops is restarted after 1 s, doubling up to a minute. Programs start once Core accepts both labels, and util-linux `setpriv` stops them if `start` itself dies.
 
-Both programs listen on loopback ports without authentication, so any local user can reach them; run `start` only on a machine you do not share.
+Both programs listen on Unix sockets in the private `$XDG_RUNTIME_DIR` directory, so only Waymark and processes of the same local user reach them. Agents in T3 Code call its MCP endpoint over HTTP; `start` forwards only `/mcp`, which checks its own per-session token, from a loopback port to T3 Code's socket.
 
 Licences: T3 Code and code-server are MIT. The installed T3 Code includes npm dependencies under other terms, such as `@anthropic-ai/claude-agent-sdk`; install it on each machine rather than redistributing the build.
