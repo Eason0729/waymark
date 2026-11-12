@@ -22,7 +22,7 @@ struct StateDirectory {
 }
 impl StateDirectory {
     fn open(config: &Config) -> io::Result<(Self, UnixListener)> {
-        private_directory(&config.state_dir)?;
+        private_directory(&config.state_dir, true)?;
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -46,6 +46,7 @@ impl StateDirectory {
             socket
                 .parent()
                 .ok_or_else(|| io::Error::other("invalid socket parent"))?,
+            false,
         )?;
         let mut socket_lock_name = socket.as_os_str().to_owned();
         socket_lock_name.push(".lock");
@@ -87,7 +88,9 @@ impl Drop for StateDirectory {
         let _ = std::fs::remove_file(&self.socket);
     }
 }
-fn private_directory(path: &std::path::Path) -> io::Result<()> {
+/// Create `path` with mode 0700. With `tighten`, an existing directory of Core's user that no
+/// other user could write, such as a bind mount Docker created with mode 0755, becomes 0700.
+fn private_directory(path: &std::path::Path, tighten: bool) -> io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -95,12 +98,15 @@ fn private_directory(path: &std::path::Path) -> io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     if !metadata.is_dir()
         || metadata.uid() != rustix::process::getuid().as_raw()
-        || metadata.mode() & 0o077 != 0
+        || metadata.mode() & if tighten { 0o022 } else { 0o077 } != 0
     {
         return Err(io::Error::other(format!(
             "{} must be a private directory owned by Core's user",
             path.display()
         )));
+    }
+    if metadata.mode() & 0o077 != 0 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
 }

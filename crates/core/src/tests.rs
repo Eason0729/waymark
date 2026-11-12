@@ -340,7 +340,14 @@ fn missing_key_is_created_once_and_never_beside_an_existing_database() {
     use std::os::unix::fs::PermissionsExt;
     let directory = directory();
     let state = directory.path().join("state");
-    super::private_directory(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(super::private_directory(&state, false).is_err());
+    super::private_directory(&state, true).unwrap();
+    assert_eq!(
+        std::fs::metadata(&state).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     super::stored_key(&state).unwrap();
     let path = state.join("encryption.key");
     let saved = std::fs::read(&path).unwrap();
@@ -356,4 +363,7 @@ fn missing_key_is_created_once_and_never_beside_an_existing_database() {
     let error = super::stored_key(&state).err().unwrap();
     assert!(error.to_string().contains("WAYMARK_ENCRYPTION_KEY"));
     assert!(!std::fs::exists(&path).unwrap());
+
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(super::private_directory(&state, true).is_err());
 }

@@ -22,6 +22,10 @@ pub(crate) struct Config {
     pub rate_limits: RateLimitConfig,
     pub retry: Duration,
 }
+#[cfg(feature = "development")]
+const STATE_DIR_HELP: &str = "Persistent directory (default: <workspace>/target/waymark/core)";
+#[cfg(not(feature = "development"))]
+const STATE_DIR_HELP: &str = "Persistent directory";
 fn setting(name: &str, env: &str, help: &str) -> Arg {
     Arg::new(name.to_owned())
         .long(name.to_owned())
@@ -46,7 +50,7 @@ pub(crate) fn command() -> Command {
         .arg(setting("zone-id", "WAYMARK_CLOUDFLARE_ZONE_ID", "Cloudflare zone ID").required(true))
         .arg(setting("api-token", "WAYMARK_CLOUDFLARE_API_TOKEN", "Cloudflare API token").required(true))
         .arg(setting("encryption-key", "WAYMARK_ENCRYPTION_KEY", "Base64-encoded 32-byte encryption key (default: <state-dir>/encryption.key, created on first start)"))
-        .arg(setting("state-dir", "WAYMARK_STATE_DIR", "Persistent directory (default: $XDG_STATE_HOME/waymark/core or ~/.local/state/waymark/core)").value_parser(value_parser!(PathBuf)))
+        .arg(setting("state-dir", "WAYMARK_STATE_DIR", STATE_DIR_HELP).value_parser(value_parser!(PathBuf)))
         .arg(setting("socket", "WAYMARK_SOCKET", "Private Unix socket (default: <state-dir>/core.sock)").value_parser(value_parser!(PathBuf)))
         .arg(setting("docker-socket", "WAYMARK_DOCKER_SOCKET", "Docker socket").default_value("/var/run/docker.sock").value_parser(value_parser!(PathBuf)))
         .arg(number("docker-timeout", "WAYMARK_DOCKER_TIMEOUT_SECONDS", 30))
@@ -301,23 +305,20 @@ fn state_dir(args: &ArgMatches) -> io::Result<PathBuf> {
     let state_dir = args
         .get_one::<PathBuf>("state-dir")
         .cloned()
-        .map(Ok)
-        .unwrap_or_else(default_state)?;
+        .or_else(development_state_dir)
+        .ok_or_else(|| io::Error::other("set WAYMARK_STATE_DIR to locate persistent state"))?;
     if !state_dir.is_absolute() {
         return Err(io::Error::other("WAYMARK_STATE_DIR must be absolute"));
     }
     Ok(state_dir)
 }
-fn default_state() -> io::Result<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/state"))
-        })
-        .map(|base| base.join("waymark/core"))
-        .ok_or_else(|| io::Error::other("set WAYMARK_STATE_DIR to locate persistent state"))
+/// Development builds keep state in the workspace's build directory.
+fn development_state_dir() -> Option<PathBuf> {
+    #[cfg(feature = "development")]
+    return waymark_interconnect::installation::development_state_dir(
+        env!("CARGO_MANIFEST_DIR"),
+        "core",
+    );
+    #[cfg(not(feature = "development"))]
+    None
 }

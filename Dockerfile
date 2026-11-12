@@ -1,13 +1,15 @@
 # syntax=docker/dockerfile:1
+# Targets: `core` and `edge`. Both keep their state in /data.
 FROM golang:1.27.3-bookworm AS go
 FROM node:24.18.0-bookworm AS node
-FROM rust:1.97.1-bookworm AS build
 
+FROM rust:1.97.1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates clang libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
-COPY --from=node /usr/local/bin/node /usr/local/bin/node
-COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 WORKDIR /build
-RUN mkdir -p /build/target/scratch
+# TMPDIR lives in the target cache, so each build step creates it first.
 ENV PATH="/usr/local/go/bin:${PATH}" \
     TMPDIR=/build/target/scratch \
     CARGO_BUILD_JOBS=2 \
@@ -16,12 +18,14 @@ ENV PATH="/usr/local/go/bin:${PATH}" \
     GOMAXPROCS=2 \
     GOFLAGS=-p=2 \
     GOMODCACHE=/build/target/go-modules
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates clang libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && npm install -g pnpm@11.1.2
 COPY . .
+
+# The dashboard build exports its OpenAPI schema with Cargo, so it runs here.
+FROM build AS core-build
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && npm install -g pnpm@11.1.2
 RUN --mount=type=cache,target=/build/target,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir -p /build/target/scratch \
@@ -31,11 +35,25 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
     && cargo build --release --locked --package waymark-core --bin core \
     && cp /build/target/release/core /build/core
 
-FROM debian:bookworm-slim
-ENV WAYMARK_STATE_DIR=/var/lib/waymark TMPDIR=/var/lib/waymark/scratch
-RUN mkdir -p /var/lib/waymark/scratch && chmod 700 /var/lib/waymark /var/lib/waymark/scratch \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=build /build/core /usr/local/bin/core
+FROM build AS edge-build
+RUN --mount=type=cache,target=/build/target,sharing=locked \
+    --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    mkdir -p /build/target/scratch \
+    && cargo build --release --locked --package waymark-edge --bin edge \
+    && cp /build/target/release/edge /build/edge
+
+FROM debian:bookworm-slim AS runtime
+ENV WAYMARK_STATE_DIR=/data
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -m 700 /data
+
+FROM runtime AS edge
+COPY --from=edge-build /build/edge /usr/local/bin/edge
+ENTRYPOINT ["/usr/local/bin/edge"]
+CMD ["start"]
+
+FROM runtime AS core
+COPY --from=core-build /build/core /usr/local/bin/core
 ENTRYPOINT ["/usr/local/bin/core"]
 CMD ["start"]

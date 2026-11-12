@@ -1,7 +1,7 @@
 check: dashboard-check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo clippy --package waymark-edge --package waymark-devkit --all-targets --features development --locked -- -D warnings
+    cargo clippy --package waymark-core --package waymark-edge --package waymark-devkit --all-targets --features development --locked -- -D warnings
     cargo test --workspace --locked
     just test-go
 
@@ -27,10 +27,11 @@ dashboard-test: dashboard-build
     pnpm --dir dashboard test
 
 core-build: dashboard-build
-    cargo build --package waymark-core --bin core --locked
+    cargo build --package waymark-core --bin core --features development --locked
 
+# State lives in target/waymark/<program> with the development feature.
 core-start: core-build
-    cargo run --package waymark-core --bin core --locked -- start
+    cargo run --package waymark-core --bin core --features development --locked -- start
 
 edge *args:
     cargo run --package waymark-edge --bin edge --features development --locked -- {{args}}
@@ -43,5 +44,6 @@ devkit-install:
     cargo install --path crates/devkit --locked
 
 image-build:
-    docker build --tag waymark-core:local .
+    docker build --target core --tag waymark-core:local .
+    docker build --target edge --tag waymark-edge:local .
 

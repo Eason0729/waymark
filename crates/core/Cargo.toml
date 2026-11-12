@@ -9,6 +9,10 @@ publish.workspace = true
 name = "core"
 path = "src/main.rs"
 
+[features]
+# Keep state under <workspace>/target/waymark/core instead of the deployed location.
+development = []
+
 [dependencies]
 axum.workspace = true
 clap = { workspace = true, features = ["env", "string"] }

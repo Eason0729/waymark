@@ -1,5 +1,15 @@
 # Edge
 
+## Docker Compose
+
+```sh
+just image-build
+docker compose --profile edge run --rm edge install --core https://dashboard.example.com
+docker compose --profile edge up -d
+```
+
+State lives in `/data`, bind-mounted from `./data/edge` (`WAYMARK_EDGE_DATA`).
+
 ## Native development
 
 ```sh
@@ -7,7 +17,7 @@ just edge install --core https://dashboard.example.com
 just edge start
 ```
 
-The `development` feature keeps state in `target/waymark/edge`. Without it, `--state-dir DIR` (`WAYMARK_STATE_DIR`) is required.
+The `development` feature keeps state in `target/waymark/edge`. Without it, `--state-dir DIR` (`WAYMARK_STATE_DIR`) is required; the image sets `/data`.
 
 ## Commands
 

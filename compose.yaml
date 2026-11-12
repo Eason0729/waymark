@@ -1,19 +1,25 @@
+# Core and Edge run on different machines: `docker compose --profile core up -d` or
+# `docker compose --profile edge up -d`. State lives in the /data bind mount.
 services:
   core:
-    image: ${WAYMARK_IMAGE:-waymark-core:local}
+    profiles: [core]
+    image: ${WAYMARK_CORE_IMAGE:-waymark-core:local}
     env_file: ${WAYMARK_ENV_FILE:-.env}
-    environment:
-      WAYMARK_STATE_DIR: ${WAYMARK_STATE_DIR:-/var/lib/waymark}
     network_mode: host
     init: true
     restart: unless-stopped
     stop_grace_period: 30s
     volumes:
-      - core-state:${WAYMARK_STATE_DIR:-/var/lib/waymark}
-      - type: bind
-        source: ${WAYMARK_DOCKER_SOCKET:-/var/run/docker.sock}
-        target: ${WAYMARK_DOCKER_SOCKET:-/var/run/docker.sock}
-        read_only: true
+      - ${WAYMARK_CORE_DATA:-./data/core}:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
 
-volumes:
-  core-state:
+  edge:
+    profiles: [edge]
+    image: ${WAYMARK_EDGE_IMAGE:-waymark-edge:local}
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ${WAYMARK_EDGE_DATA:-./data/edge}:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
