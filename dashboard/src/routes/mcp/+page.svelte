@@ -1,97 +1,81 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { api, csrf, ApiError, date, result, type OAuthConsentDetails } from '#lib/api.js';
-	import { accountError } from '#lib/accounts.js';
+	import { api, ApiError, csrf, result, type OAuthConsentDetails } from '#lib/api.js';
+	import { Action } from '#lib/action.svelte.js';
+	import { date } from '#lib/format.js';
 	import { currentUser, session } from '#lib/session.svelte.js';
+	import BusyButton from '#lib/BusyButton.svelte';
+	import DetailItem from '#lib/DetailItem.svelte';
+	import DetailList from '#lib/DetailList.svelte';
+	import ErrorMessage from '#lib/ErrorMessage.svelte';
+
 	let consent = $state<OAuthConsentDetails | null>(null);
-	let loading = $state(true);
-	let busy = $state(false);
-	let error = $state('');
 	// An uncertain response must be retried with the same decision.
 	let choice = $state<boolean | null>(null);
 	const id = $derived(page.url.searchParams.get('id'));
-	onMount(() => {
-		void (async () => {
-			try {
-				await currentUser();
-				if (!id) throw new ApiError(404, 'oauth_consent_unknown');
-				consent = result(await api.GET('/web/oauth/consents/{id}', { params: { path: { id } } }));
-				if (consent.redirect_url) window.location.assign(consent.redirect_url);
-			} catch (e) {
-				error = await accountError(e);
-			} finally {
-				loading = false;
-			}
-		})();
+	const load = new Action(async () => {
+		await currentUser();
+		if (!id) throw new ApiError(404, 'oauth_consent_unknown');
+		consent = result(await api.GET('/web/oauth/consents/{id}', { params: { path: { id } } }));
+		if (consent.redirect_url) window.location.assign(consent.redirect_url);
 	});
-	async function decide(approve: boolean) {
+	const decide = new Action<boolean>(async (approve) => {
 		if (!id) return;
 		choice = approve;
-		busy = true;
-		error = '';
-		try {
-			const decision = result(
-				await api.POST('/web/oauth/consents/{id}/decision', {
-					params: { path: { id }, header: csrf },
-					body: { approve }
-				})
-			);
-			window.location.assign(decision.redirect_url);
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			busy = false;
-		}
-	}
+		const decision = result(
+			await api.POST('/web/oauth/consents/{id}/decision', {
+				params: { path: { id }, header: csrf },
+				body: { approve }
+			})
+		);
+		window.location.assign(decision.redirect_url);
+	});
+	const loading = $derived(load.busy || (!consent && !load.error));
+	const error = $derived(decide.error || load.error);
+	const approveLabel = $derived(choice === true ? 'Retry approval' : 'Approve');
+	const denyLabel = $derived(choice === false ? 'Retry denial' : 'Deny');
+	onMount(() => {
+		void load.run();
+	});
 </script>
 
 <svelte:head><title>Approve MCP access · Waymark</title></svelte:head>
 <section class="approval-shell">
 	<div class="panel approval-card" aria-busy={loading}>
-		<p class="eyebrow">MCP ACCESS</p>
 		<h1>Approve access</h1>
-		{#if loading}<p class="muted" role="status">Loading request…</p>
+		{#if loading}<p class="muted" role="status">Loading…</p>
 		{:else if consent}
 			<p>
 				<strong>{consent.client_name}</strong> is requesting MCP access as
 				<strong>{session.user?.name}</strong>.
 			</p>
-			<dl class="request-details">
-				<div>
-					<dt>Client ID</dt>
-					<dd class="mono">{consent.client_id}</dd>
-				</div>
-				<div>
-					<dt>Label</dt>
-					<dd class="mono">{consent.label}</dd>
-				</div>
-				<div>
-					<dt>Return address</dt>
-					<dd class="mono">{consent.redirect_uri}</dd>
-				</div>
-				<div>
-					<dt>Request expires</dt>
-					<dd>{date(consent.expires_at)}</dd>
-				</div>
-			</dl>
-			<p class="muted">
-				This approval covers all MCP operations under this label. The service decides which
-				operations your account may use. You can revoke approval in MCP access.
-			</p>
+			<DetailList>
+				<DetailItem label="Client ID" mono>{consent.client_id}</DetailItem>
+				<DetailItem label="Label" mono>{consent.label}</DetailItem>
+				<DetailItem label="Return address" mono>{consent.redirect_uri}</DetailItem>
+				<DetailItem label="Request expires">{date(consent.expires_at)}</DetailItem>
+			</DetailList>
+			<p class="muted">Covers all MCP operations under this label.</p>
 			<div class="actions">
-				<button class="primary" disabled={busy || choice === false} onclick={() => decide(true)}
-					>{busy && choice ? 'Saving…' : choice === true ? 'Retry approval' : 'Approve'}</button
-				>
-				<button class="secondary" disabled={busy || choice === true} onclick={() => decide(false)}
-					>{busy && choice === false
-						? 'Saving…'
-						: choice === false
-							? 'Retry denial'
-							: 'Deny'}</button
-				>
+				<BusyButton
+					class="primary"
+					busy={decide.busyWith(true)}
+					disabled={decide.busy || choice === false}
+					label={approveLabel}
+					busyLabel="Saving…"
+					onclick={() => decide.run(true)}
+				/>
+				<BusyButton
+					class="secondary"
+					busy={decide.busyWith(false)}
+					disabled={decide.busy || choice === true}
+					label={denyLabel}
+					busyLabel="Saving…"
+					onclick={() => decide.run(false)}
+				/>
 			</div>
 		{/if}
-		{#if error}<p class="form-error" role="alert">{error}</p>{/if}
+		<ErrorMessage {error} />
 	</div>
 </section>

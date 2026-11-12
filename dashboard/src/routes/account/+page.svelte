@@ -1,77 +1,78 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, csrf, result, type AccountSecurity } from '#lib/api.js';
-	import { accountError } from '#lib/accounts.js';
-	import { currentUser } from '#lib/session.svelte.js';
+	import { api, csrf, result, type AccountSecurity, type Proof } from '#lib/api.js';
+	import { Action } from '#lib/action.svelte.js';
+	import { currentUser, session } from '#lib/session.svelte.js';
 	import AccountForm from '#lib/AccountForm.svelte';
-	import TotpSettings from '#lib/TotpSettings.svelte';
+	import ApprovalsCard from '#lib/cards/ApprovalsCard.svelte';
+	import ErrorMessage from '#lib/ErrorMessage.svelte';
+	import NewPasswordField from '#lib/NewPasswordField.svelte';
 	import SessionList from '#lib/SessionList.svelte';
+	import TotpSettings from '#lib/TotpSettings.svelte';
+
 	let security = $state<AccountSecurity | null>(null);
-	let name = $state('');
-	let loading = $state(true);
-	let error = $state('');
 	let password = $state('');
+	// A changed password restarts the authenticator forms.
 	let credentialVersion = $state(0);
-	async function load() {
-		loading = true;
-		error = '';
-		try {
-			name = (await currentUser()).name;
-			security = result(await api.GET('/web/me/security'));
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			loading = false;
-		}
+	const load = new Action(async () => {
+		await currentUser();
+		security = result(await api.GET('/web/me/security'));
+	});
+	async function changePassword(input: { proof?: Proof }) {
+		result(
+			await api.POST('/web/me/password', {
+				params: { header: csrf },
+				body: { ...input, new_password: password }
+			})
+		);
+		password = '';
+		credentialVersion += 1;
 	}
 	onMount(() => {
-		void load();
+		void load.run();
 	});
 </script>
 
-<svelte:head><title>Account security · Waymark</title></svelte:head>
-<section class="workspace detail-page">
-	<div class="page-heading">
-		<div>
-			<p class="eyebrow">YOUR ACCOUNT</p>
-			<h1>Account security</h1>
-			<p class="muted">{name}</p>
-		</div>
-	</div>
-	{#if error}<div class="banner error" role="alert">
-			{error}<button class="quiet" onclick={load}>Try again</button>
-		</div>{/if}
-	{#if loading}<p class="muted" role="status">Loading account…</p>
-	{:else if security}<div class="settings-stack">
-			<AccountForm
-				id="password"
-				title="Password"
-				description="Choose a new password for your account."
-				label="Change password"
-				requiresProof
-				totpEnabled={security.totp_enabled}
-				success="Password changed. Existing sessions remain signed in."
-				submit={async (input) => {
-					result(
-						await api.POST('/web/me/password', {
-							params: { header: csrf },
-							body: { ...input, new_password: password }
-						})
-					);
-					password = '';
-					credentialVersion += 1;
-				}}
-			>
-				<label for="new-password">New password</label><input
-					id="new-password"
-					name="new-password"
-					type="password"
-					bind:value={password}
-					autocomplete="new-password"
-					required
-				/>
-			</AccountForm>
-			{#key credentialVersion}<TotpSettings bind:security />{/key}
+<svelte:head><title>Account · Waymark</title></svelte:head>
+<section class="workspace">
+	<h1>Account</h1>
+	<ErrorMessage error={load.error} variant="banner"
+		><button class="quiet" onclick={() => load.run()}>Try again</button></ErrorMessage
+	>
+	{#if load.busy}<p class="muted" role="status">Loading…</p>
+	{:else if security}<div class="fill">
+			<div class="settings-stack">
+				<AccountForm
+					id="password"
+					title="Password"
+					label="Change password"
+					requiresProof
+					totpEnabled={security.totp_enabled}
+					success="Password changed."
+					submit={changePassword}
+				>
+					<NewPasswordField id="new-password" bind:value={password} />
+				</AccountForm>
+				{#key credentialVersion}<TotpSettings bind:security />{/key}
+			</div>
+			{#if !session.user?.admin}<ApprovalsCard />{/if}
 			<SessionList />
 		</div>{/if}
 </section>
+
+<style>
+	h1 {
+		margin-bottom: 24px;
+		overflow-wrap: anywhere;
+	}
+	/* Fills the rest of the page; the last child takes the remaining height. */
+	.fill {
+		flex: 1;
+		display: flex;
+		flex-direction: column;
+		gap: 16px;
+	}
+	.fill > :global(:last-child) {
+		flex: 1;
+	}
+</style>

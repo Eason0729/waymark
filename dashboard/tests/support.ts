@@ -17,6 +17,8 @@ export const test = base.extend({
 		const errors: string[] = [];
 		page.on('pageerror', (error) => errors.push(error.message));
 		await use(page);
+		// Requests still in flight when a test ends must not fail it.
+		await context.unrouteAll({ behavior: 'ignoreErrors' });
 		expect(errors).toEqual([]);
 	}
 });
@@ -64,12 +66,14 @@ export async function api(page: Page, path: string, method = 'GET', body?: unkno
 	);
 }
 
-export function totp(secret: string) {
+/** The RFC 6238 code `offset` steps from now. */
+export function totp(secret: string, digits = 6, offset = 0) {
 	const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 	const bits = [...secret].map((c) => alphabet.indexOf(c).toString(2).padStart(5, '0')).join('');
 	const key = Buffer.from(bits.match(/.{8}/g)!.map((byte) => parseInt(byte, 2)));
 	const counter = Buffer.alloc(8);
-	counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+	counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + offset));
 	const hash = createHmac('sha1', key).update(counter).digest();
-	return String((hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+	const value = (hash.readUInt32BE(hash[19] & 15) & 0x7fffffff) % 10 ** digits;
+	return String(value).padStart(digits, '0');
 }

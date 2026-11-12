@@ -775,7 +775,7 @@ async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it(
         router.clone(),
         "POST",
         &confirm,
-        json!({"totp":totp(enrollment["secret"].as_str().unwrap(),epoch()),"proof":f.proof()}),
+        json!({"totp":totp(enrollment["secret"].as_str().unwrap(),epoch())}),
         Some(&cookie),
         true,
     )

@@ -2,25 +2,28 @@
 	import './app.css';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, csrf, message, result } from '#lib/api.js';
+	import { LayoutDashboard, LogOut, UserRound } from '@lucide/svelte';
+	import { api, csrf, result, signOut } from '#lib/api.js';
+	import { Action } from '#lib/action.svelte.js';
 	import { session } from '#lib/session.svelte.js';
+	import ErrorMessage from '#lib/ErrorMessage.svelte';
+	import Logo from '#lib/Logo.svelte';
 	import type { LayoutProps } from './$types';
+
 	let { children }: LayoutProps = $props();
-	let error = $state('');
-	let signingOut = $state(false);
-	async function logout() {
-		signingOut = true;
-		error = '';
+	const accountTab = $derived(page.url.pathname.startsWith('/account'));
+	const signInPage = $derived(page.url.pathname === '/login');
+	const logout = new Action(async () => {
+		signOut.started = true;
 		try {
 			result(await api.DELETE('/web/session', { params: { header: csrf } }));
-			session.user = null;
-			await goto('/login');
 		} catch (e) {
-			error = message(e);
-		} finally {
-			signingOut = false;
+			signOut.started = false;
+			throw e;
 		}
-	}
+		session.user = null;
+		await goto('/login');
+	});
 </script>
 
 <svelte:head
@@ -29,30 +32,92 @@
 		href="/favicon.svg"
 	/></svelte:head
 >
-<header class="topbar">
-	<a class="brand" href="/" aria-label="Waymark home"
-		><span class="brand-icon" aria-hidden="true">↗</span>waymark<span class="brand-label">CORE</span
-		></a
-	>
-	{#if session.user && page.url.pathname !== '/login'}
-		<nav aria-label="Main navigation">
-			<a href="/" class:active={page.url.pathname === '/'}>Installations</a>
-			<a href="/domains" class:active={page.url.pathname.startsWith('/domains')}>Domains</a>
-			{#if session.user.admin}<a href="/users" class:active={page.url.pathname.startsWith('/users')}
-					>Users</a
-				>{/if}
-			<a href="/access" class:active={page.url.pathname === '/access'}>MCP access</a>
-			<a href="/account" class:active={page.url.pathname === '/account'}>Account security</a>
-		</nav>
-		<div class="account">
-			<span>{session.user.name}</span><button class="quiet" onclick={logout} disabled={signingOut}
-				>{signingOut ? 'Signing out…' : 'Sign out'}</button
-			>
-		</div>
-	{:else}<span class="topbar-note">Your services. Connected.</span>{/if}
-</header>
-{#if error}<div class="banner error" role="alert">{error}</div>{/if}
+{#if !signInPage}<header class="topbar">
+		<a class="brand" href="/" aria-label="Waymark home"><Logo size={28} />waymark</a>
+		{#if session.user}
+			<nav aria-label="Main navigation">
+				{#if session.user.admin}<a href="/" class:active={!accountTab} aria-label="Dashboard"
+						><LayoutDashboard size={16} /><span class="label">Dashboard</span></a
+					>{/if}
+				<a href="/account" class:active={accountTab} aria-label="Account"
+					><UserRound size={16} /><span class="label">Account</span></a
+				>
+			</nav>
+			<div class="account">
+				<span>{session.user.name}</span><button
+					class="quiet"
+					onclick={() => logout.run()}
+					disabled={logout.busy}
+					aria-label="Sign out"><LogOut size={16} /><span class="label">Sign out</span></button
+				>
+			</div>
+		{/if}
+	</header>{/if}
+<ErrorMessage error={logout.error} variant="banner" />
 <main id="main">
-	{#key page.url.pathname + page.url.search}{@render children()}{/key}
+	{@render children()}
 </main>
-<footer><span>Waymark</span><span>Centralized control. Distributed services.</span></footer>
+
+<style>
+	.topbar {
+		position: sticky;
+		top: 0;
+		z-index: 40;
+		height: 56px;
+		display: flex;
+		align-items: center;
+		gap: 16px;
+		padding: 0 24px;
+		background: var(--card);
+		border-bottom: 1px solid var(--border);
+	}
+	nav {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		font-size: 14px;
+	}
+	nav a {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		padding: 6px 12px;
+		border-radius: 8px;
+		color: var(--muted-foreground);
+		transition: background 0.15s;
+	}
+	nav a:hover {
+		background: var(--interactive-hover);
+		color: var(--foreground);
+	}
+	nav .active,
+	nav .active:hover {
+		background: var(--primary-soft);
+		color: var(--primary);
+		font-weight: 500;
+	}
+	.account {
+		margin-left: auto;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: 13px;
+	}
+	.account > span {
+		font-family: ui-monospace, SFMono-Regular, monospace;
+		color: var(--muted-foreground);
+	}
+	@media (max-width: 760px) {
+		.topbar {
+			gap: 8px;
+			padding: 0 12px;
+		}
+		.label,
+		.account > span {
+			display: none;
+		}
+		nav a {
+			padding: 8px;
+		}
+	}
+</style>

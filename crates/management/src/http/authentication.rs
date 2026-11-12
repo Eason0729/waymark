@@ -165,7 +165,6 @@ fn six_digits() -> u32 {
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ConfirmTotpBody {
-    proof: Option<Proof>,
     totp: String,
 }
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -307,7 +306,7 @@ pub(super) async fn confirm(
 ) -> AuthResult<Response> {
     let body: ConfirmTotpBody = account_command_body(input)?;
     let request = AccountRequest {
-        proof: body.proof,
+        proof: None,
         command: AccountCommand::ConfirmTotp {
             enrollment_id,
             totp: body.totp,

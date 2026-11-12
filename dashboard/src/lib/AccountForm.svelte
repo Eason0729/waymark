@@ -1,7 +1,10 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import type { Proof } from './api';
-	import { accountError } from './accounts';
+	import { Action } from './action.svelte';
+	import BusyButton from './BusyButton.svelte';
+	import ErrorMessage from './ErrorMessage.svelte';
+	import VerificationCodeField from './VerificationCodeField.svelte';
 
 	let {
 		id,
@@ -11,6 +14,7 @@
 		requiresProof = false,
 		totpEnabled = false,
 		success = 'Change saved.',
+		embedded = false,
 		submit,
 		children
 	}: {
@@ -21,45 +25,48 @@
 		requiresProof?: boolean;
 		totpEnabled?: boolean;
 		success?: string;
+		/** Inside a dialog that already shows `title`: no card or heading of its own. */
+		embedded?: boolean;
 		submit: (input: { proof?: Proof }) => Promise<void>;
 		children?: Snippet;
 	} = $props();
 	let password = $state('');
 	let code = $state('');
 	let recovery = $state(false);
-	let busy = $state(false);
-	let error = $state('');
 	let saved = $state(false);
+	const titleId = $derived(`${id}-title`);
+	const formClass = $derived(embedded ? 'embedded' : 'panel settings-card');
+	// A dialog names the form by its own heading.
+	const naming = $derived(embedded ? { 'aria-label': title } : { 'aria-labelledby': titleId });
+	const proofMethod = $derived(recovery ? 'recovery_code' : 'totp');
 	// Credentials stay only in memory.
 	function authenticationProof(): Proof | undefined {
 		if (!requiresProof) return;
 		if (!totpEnabled) return { password };
-		return recovery ? { password, recovery_code: code.trim() } : { password, totp: code.trim() };
+		if (recovery) return { password, recovery_code: code.trim() };
+		return { password, totp: code.trim() };
 	}
-	async function save(event: SubmitEvent) {
-		event.preventDefault();
-		if (busy) return;
+	const save = new Action(async () => {
 		const proof = authenticationProof();
-		busy = true;
-		error = '';
 		saved = false;
-		try {
-			await submit(proof ? { proof } : {});
-			password = '';
-			code = '';
-			saved = true;
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			busy = false;
-		}
-	}
+		await submit(proof ? { proof } : {});
+		password = '';
+		code = '';
+		saved = true;
+	});
 </script>
 
-<form class="panel settings-card" aria-labelledby={`${id}-title`} onsubmit={save}>
-	<h2 id={`${id}-title`}>{title}</h2>
+<form
+	class={formClass}
+	{...naming}
+	onsubmit={(event) => {
+		event.preventDefault();
+		void save.run();
+	}}
+>
+	{#if !embedded}<h2 id={titleId}>{title}</h2>{/if}
 	{#if description}<p class="muted">{description}</p>{/if}
-	<fieldset disabled={busy}>
+	<fieldset disabled={save.busy}>
 		{@render children?.()}
 		{#if requiresProof}
 			<label for={`${id}-password`}>Your current password</label>
@@ -72,34 +79,38 @@
 				required
 			/>
 			{#if totpEnabled}
-				<label for={`${id}-code`}
-					>{recovery ? 'Your recovery code' : 'Your verification code'}</label
-				>
-				<input
+				<VerificationCodeField
 					id={`${id}-code`}
 					name="proof-code"
-					autocomplete="one-time-code"
-					inputmode={recovery ? 'text' : 'numeric'}
-					bind:value={code}
-					required
+					label="Your verification code"
+					recoveryLabel="Your recovery code"
+					bind:code
+					bind:recovery
 				/>
-				<input type="hidden" name="proof-method" value={recovery ? 'recovery_code' : 'totp'} />
-				<button
-					class="quiet"
-					type="button"
-					onclick={() => {
-						recovery = !recovery;
-						code = '';
-					}}
-				>
-					{recovery ? 'Use authenticator app' : 'Use a recovery code'}
-				</button>
+				<input type="hidden" name="proof-method" value={proofMethod} />
 			{/if}
 		{/if}
-		{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-		{#if saved && success}<p class="success-message" role="status">{success}</p>{/if}
+		<ErrorMessage error={save.error} />
+		{#if saved && success}<p class="success" role="status">{success}</p>{/if}
 		<div class="actions">
-			<button class="primary" type="submit">{busy ? 'Saving…' : label}</button>
+			<BusyButton class="primary" type="submit" busy={save.busy} {label} busyLabel="Saving…" />
 		</div>
 	</fieldset>
 </form>
+
+<style>
+	fieldset {
+		padding: 0;
+		margin: 0;
+		border: 0;
+		min-width: 0;
+	}
+	.embedded fieldset > :global(:first-child) {
+		margin-top: 0;
+	}
+	.success {
+		color: var(--success);
+		font-size: 13px;
+		line-height: 1.6;
+	}
+</style>

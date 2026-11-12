@@ -1,90 +1,119 @@
 <script lang="ts">
+	import { renderSVG } from 'uqr';
 	import {
 		api,
 		csrf,
-		date,
 		result,
 		type AccountSecurity,
+		type Proof,
 		type RecoveryCodes,
 		type TotpEnrollment
 	} from './api';
-	import { accountError } from './accounts';
+	import { Action } from './action.svelte';
+	import { date } from './format';
 	import AccountForm from './AccountForm.svelte';
+	import BusyButton from './BusyButton.svelte';
+	import ErrorMessage from './ErrorMessage.svelte';
+	import RecoveryCodeList from './RecoveryCodeList.svelte';
+
 	let { security = $bindable() }: { security: AccountSecurity } = $props();
 	let enrollment = $state<TotpEnrollment | null>(null);
 	let issued = $state<RecoveryCodes | null>(null);
 	let code = $state('');
-	let error = $state('');
-	let cancelling = $state(false);
-	async function cancel() {
+	let digits = $state(6);
+	const recoveryCodesRemaining = $derived(`${security.recovery_codes_remaining} remaining`);
+	const cancel = new Action(async () => {
 		if (!enrollment) return;
-		cancelling = true;
-		error = '';
-		try {
-			result(
-				await api.DELETE('/web/me/totp/{enrollment_id}', {
-					params: { path: { enrollment_id: enrollment.id }, header: csrf }
-				})
-			);
-			enrollment = null;
-			code = '';
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			cancelling = false;
-		}
+		result(
+			await api.DELETE('/web/me/totp/{enrollment_id}', {
+				params: { path: { enrollment_id: enrollment.id }, header: csrf }
+			})
+		);
+		enrollment = null;
+		code = '';
+	});
+	async function enroll(input: { proof?: Proof }) {
+		enrollment = result(
+			await api.POST('/web/me/totp/enroll', {
+				params: { header: csrf },
+				body: { ...input, digits }
+			})
+		);
+	}
+	async function confirm() {
+		if (!enrollment) return;
+		issued = result(
+			await api.POST('/web/me/totp/{enrollment_id}/confirm', {
+				params: { path: { enrollment_id: enrollment.id }, header: csrf },
+				body: { totp: code.trim() }
+			})
+		);
+		security = issued.security;
+		enrollment = null;
+		code = '';
+	}
+	async function disable(input: { proof?: Proof }) {
+		result(await api.POST('/web/me/totp/disable', { params: { header: csrf }, body: input }));
+		security = { totp_enabled: false, recovery_codes_remaining: 0 };
+		issued = null;
+	}
+	async function replaceRecoveryCodes(input: { proof?: Proof }) {
+		issued = result(
+			await api.POST('/web/me/recovery-codes', { params: { header: csrf }, body: input })
+		);
+		security = issued.security;
 	}
 </script>
 
-{#if issued}
-	<section class="panel settings-card" aria-labelledby="recovery-title">
-		<h2 id="recovery-title">Save your recovery codes</h2>
-		<p class="muted">
-			Keep these somewhere safe. Each code can be used once. They will be hidden when you leave this
-			page.
-		</p>
-		<ul class="recovery-codes">
-			{#each issued.codes as item}<li>
-					<code>{item.used ? 'Already used' : item.code}</code>
-				</li>{/each}
-		</ul>
-		<button class="secondary" onclick={() => (issued = null)}>I saved my codes</button>
-	</section>
-{/if}
-{#if !security.totp_enabled}
-	{#if enrollment}
-		<section class="panel settings-card" aria-labelledby="setup-title">
-			<h2 id="setup-title">Connect your authenticator</h2>
-			<p class="muted">
-				Add this setup key to your authenticator app, then enter its verification code below.
-			</p>
-			<p class="setup-key"><code data-testid="totp-secret">{enrollment.secret}</code></p>
-			<a class="button secondary" href={enrollment.uri}>Open in authenticator</a>
-			<p class="field-hint">Setup expires {date(enrollment.expires_at)}.</p>
-			{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-			<button class="quiet" disabled={cancelling} onclick={cancel}
-				>{cancelling ? 'Cancelling…' : 'Cancel setup'}</button
-			>
-		</section>
+<div class="column">
+	{#if issued}<RecoveryCodeList codes={issued.codes} onsaved={() => (issued = null)} />{/if}
+	{#if security.totp_enabled}
+		<AccountForm
+			id="disable-totp"
+			title="Authenticator"
+			description="Enabled"
+			label="Disable authenticator"
+			requiresProof
+			totpEnabled
+			submit={disable}
+		/>
+		{#if !issued}
+			<AccountForm
+				id="replace-codes"
+				title="Recovery codes"
+				description={recoveryCodesRemaining}
+				label="Replace recovery codes"
+				requiresProof
+				totpEnabled
+				success=""
+				submit={replaceRecoveryCodes}
+			/>
+		{/if}
+	{:else if enrollment}
 		<AccountForm
 			id="confirm-totp"
 			title="Confirm authenticator"
 			label="Confirm authenticator"
-			requiresProof
 			success=""
-			submit={async (input) => {
-				if (!enrollment) return;
-				issued = result(
-					await api.POST('/web/me/totp/{enrollment_id}/confirm', {
-						params: { path: { enrollment_id: enrollment.id }, header: csrf },
-						body: { ...input, totp: code.trim() }
-					})
-				);
-				security = issued.security;
-				enrollment = null;
-				code = '';
-			}}
+			submit={confirm}
 		>
+			<div class="qr" role="img" aria-label="Authenticator QR code">
+				{@html renderSVG(enrollment.uri, { border: 2 })}
+			</div>
+			<p class="setup-key"><code data-testid="totp-secret">{enrollment.secret}</code></p>
+			<div class="form-links">
+				<a class="button secondary small" href={enrollment.uri}>Open in authenticator</a>
+				<BusyButton
+					class="quiet"
+					type="button"
+					busy={cancel.busy}
+					label="Cancel setup"
+					busyLabel="Cancelling…"
+					onclick={() => cancel.run()}
+				/>
+			</div>
+			<p class="field-hint">Expires {date(enrollment.expires_at)}</p>
+			<ErrorMessage error={cancel.error} />
 			<label for="new-totp-code">New authenticator code</label>
 			<input
 				id="new-totp-code"
@@ -92,6 +121,7 @@
 				bind:value={code}
 				autocomplete="one-time-code"
 				inputmode="numeric"
+				maxlength={digits}
 				required
 			/>
 		</AccountForm>
@@ -99,46 +129,84 @@
 		<AccountForm
 			id="enroll-totp"
 			title="Authenticator"
-			description="Use an authenticator app as a second factor when signing in."
 			label="Set up authenticator"
 			requiresProof
 			success=""
-			submit={async (input) => {
-				enrollment = result(
-					await api.POST('/web/me/totp/enroll', { params: { header: csrf }, body: input })
-				);
-			}}
-		/>
+			submit={enroll}
+		>
+			<fieldset class="choice">
+				<legend>Code length</legend>
+				<div class="segmented">
+					{#each [6, 8] as option (option)}<label
+							><input type="radio" name="digits" value={option} bind:group={digits} />{option} digits</label
+						>{/each}
+				</div>
+			</fieldset>
+		</AccountForm>
 	{/if}
-{:else}
-	<AccountForm
-		id="disable-totp"
-		title="Authenticator"
-		description="Your authenticator is enabled. Disabling it also removes your recovery codes."
-		label="Disable authenticator"
-		requiresProof
-		totpEnabled={security.totp_enabled}
-		submit={async (input) => {
-			result(await api.POST('/web/me/totp/disable', { params: { header: csrf }, body: input }));
-			security = { totp_enabled: false, recovery_codes_remaining: 0 };
-			issued = null;
-		}}
-	/>
-	{#if !issued}
-		<AccountForm
-			id="replace-codes"
-			title="Recovery codes"
-			description={`${security.recovery_codes_remaining} unused codes remaining. Replacing them invalidates all previous codes.`}
-			label="Replace recovery codes"
-			requiresProof
-			totpEnabled={security.totp_enabled}
-			success=""
-			submit={async (input) => {
-				issued = result(
-					await api.POST('/web/me/recovery-codes', { params: { header: csrf }, body: input })
-				);
-				security = issued.security;
-			}}
-		/>
-	{/if}
-{/if}
+</div>
+
+<style>
+	/* Cards stacked in one grid cell. */
+	.column {
+		display: grid;
+		gap: 16px;
+		align-content: start;
+	}
+	.qr {
+		width: 200px;
+		margin: 8px 0 16px;
+		padding: 8px;
+		border-radius: 12px;
+		/* Scanners need dark modules on a light background in either theme. */
+		background: #ffffff;
+		color: #000000;
+	}
+	.qr :global(svg) {
+		display: block;
+		width: 100%;
+		height: auto;
+	}
+	.setup-key {
+		overflow-wrap: anywhere;
+	}
+	.choice {
+		margin: 16px 0 0;
+		padding: 0;
+		border: 0;
+	}
+	legend {
+		padding: 0;
+		margin-bottom: 6px;
+		font-size: 13px;
+		font-weight: 500;
+	}
+	.segmented {
+		display: inline-flex;
+		gap: 4px;
+		padding: 4px;
+		border: 1px solid var(--border);
+		border-radius: 10px;
+	}
+	.segmented label {
+		margin: 0;
+		padding: 6px 14px;
+		border-radius: 7px;
+		font-weight: 500;
+		color: var(--muted-foreground);
+		cursor: pointer;
+	}
+	.segmented label:has(input:checked) {
+		background: var(--primary-soft);
+		color: var(--primary);
+	}
+	.segmented label:has(input:focus-visible) {
+		box-shadow: 0 0 0 4px var(--ring);
+	}
+	.segmented input {
+		position: absolute;
+		opacity: 0;
+		width: 1px;
+		min-height: 0;
+	}
+</style>

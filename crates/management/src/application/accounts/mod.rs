@@ -28,13 +28,16 @@ impl AccountCommand {
         )
     }
 
-    /// Commands that change credentials or factors require the actor's proof.
+    /// Commands that change credentials or factors require the actor's proof. Confirming TOTP
+    /// relies on the proof given to enroll it: the enrollment is the actor's own, short-lived,
+    /// and void once the credentials change.
     fn requires_proof(&self) -> bool {
         !matches!(
             self,
             Self::EnrollUser { .. }
                 | Self::ChangeStatus { .. }
                 | Self::DeleteUser { .. }
+                | Self::ConfirmTotp { .. }
                 | Self::CancelTotp { .. }
                 | Self::RevokeSession { .. }
         )

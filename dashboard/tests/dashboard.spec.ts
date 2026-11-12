@@ -37,7 +37,7 @@ test('approval returns through login, names the installation, and survives reloa
 	);
 	await page.reload();
 	await expect(page.getByRole('heading', { name: 'Installation approved' })).toBeVisible();
-	await page.getByRole('link', { name: 'View installations' }).click();
+	await page.getByRole('main').getByRole('link', { name: 'Dashboard', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
 	const more = page.getByRole('button', { name: 'Load more' });
 	await expect(more).toBeVisible();
@@ -50,6 +50,10 @@ test('approval returns through login, names the installation, and survives reloa
 	await expect(page.getByRole('heading', { name: '家用 laptop' })).toBeVisible();
 	await page.reload();
 	await expect(page.getByRole('heading', { name: '家用 laptop' })).toBeVisible();
+	await page.screenshot({ path: `${output}installation-drawer.png`, animations: 'disabled' });
+	await page.keyboard.press('Escape');
+	await expect(page).toHaveURL(`${origin}/`);
+	await expect(page.getByRole('dialog')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
 	expect((await api(page, '/web/me')).status).toBe(401);
@@ -74,7 +78,7 @@ test('a member cannot approve; missing requests are reported', async ({ page }) 
 	await expect(page.getByRole('alert')).toContainText('administrator');
 	await expect(page.getByRole('button', { name: 'Approve installation' })).toHaveCount(0);
 	await page.goto('/');
-	await expect(page.getByRole('heading', { name: 'Administrator access required' })).toBeVisible();
+	await expect(page).toHaveURL(`${origin}/account`);
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
@@ -171,17 +175,16 @@ test('an approval retry after a lost response repeats the same decision', async 
 
 test('domain registrations enforce access and support inactive deletion', async ({ page }) => {
 	const [retained, running, removable] = fixture().registrations;
-	await page.goto('/domains');
+	await page.goto('/');
 	await expect(page).toHaveURL(new RegExp('/login\\?return_url='));
 	expect((await api(page, '/web/domains')).status).toBe(401);
 	await login(page, 'member', fixture().user_password);
-	await expect(page.getByRole('heading', { name: 'Administrator access required' })).toBeVisible();
+	await expect(page).toHaveURL(`${origin}/account`);
 	expect((await api(page, '/web/domains')).status).toBe(403);
 	expect((await api(page, `/web/domains/${retained.id}`)).status).toBe(403);
 	expect((await api(page, `/web/domains/${retained.id}`, 'DELETE')).status).toBe(403);
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
-	await page.getByRole('link', { name: 'Domains', exact: true }).click();
 	await expect(page.getByRole('link', { name: retained.hostname, exact: true })).toBeVisible();
 	const first = await api(page, '/web/domains?page_size=1');
 	expect(first.status).toBe(200);
@@ -202,7 +205,7 @@ test('domain registrations enforce access and support inactive deletion', async 
 	await expect(page.getByRole('button', { name: 'Delete registration' })).toBeEnabled();
 	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Delete registration' }).click();
-	await expect(page).toHaveURL(`${origin}/domains`);
+	await expect(page).toHaveURL(`${origin}/`);
 	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(404);
 	expect((await api(page, `/web/domains/${removable.id}`, 'DELETE')).status).toBe(204);
 	expect((await api(page, '/web/domains/missing')).status).toBe(404);
@@ -217,10 +220,48 @@ test('domain registrations enforce access and support inactive deletion', async 
 		true
 	);
 	await page.screenshot({ path: `${output}domain-mobile.png`, fullPage: true });
-	await page.goto('/domains');
+	await page.goto('/');
 	await expect(page.getByRole('link', { name: retained.hostname, exact: true })).toBeVisible();
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
 		true
 	);
 	await page.screenshot({ path: `${output}domains-mobile.png`, fullPage: true });
+});
+
+test('detail drawers open over the same dashboard without reloading it', async ({ page }) => {
+	await page.goto('/');
+	await login(page);
+	const users = page.getByRole('region', { name: 'Users', exact: true });
+	await expect(users.getByRole('link', { name: 'admin', exact: true })).toBeVisible();
+	// Record removals of the dashboard and header, and every list request, from now on.
+	await page.evaluate(() => {
+		const marks = window as unknown as { removed: string[] };
+		marks.removed = [];
+		const watched = [document.querySelector('.card-grid'), document.querySelector('.topbar nav')];
+		new MutationObserver(() => {
+			for (const node of watched) if (!node?.isConnected) marks.removed.push(node?.className ?? '');
+		}).observe(document.body, { childList: true, subtree: true });
+	});
+	const lists: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (/^\/web\/(installations|domains|users|oauth\/approvals)$/.test(url.pathname))
+			lists.push(url.pathname);
+	});
+	await users.getByRole('link', { name: 'admin', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: 'admin' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	await page
+		.getByRole('region', { name: 'Domains', exact: true })
+		.getByRole('link')
+		.first()
+		.click();
+	await expect(page.getByRole('dialog')).toBeVisible();
+	await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+	expect(await page.evaluate(() => (window as unknown as { removed: string[] }).removed)).toEqual(
+		[]
+	);
+	expect(lists).toEqual([]);
 });

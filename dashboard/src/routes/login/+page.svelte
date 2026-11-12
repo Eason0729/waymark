@@ -1,128 +1,169 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { api, csrf, message, result, type Challenge } from '#lib/api.js';
+	import { api, csrf, result, type Challenge } from '#lib/api.js';
+	import { Action } from '#lib/action.svelte.js';
+	import BusyButton from '#lib/BusyButton.svelte';
+	import ErrorMessage from '#lib/ErrorMessage.svelte';
+	import Logo from '#lib/Logo.svelte';
+	import VerificationCodeField from '#lib/VerificationCodeField.svelte';
+
 	let name = $state('');
 	let password = $state('');
 	let code = $state('');
+	/** Set when the password was accepted and a second factor is required. */
 	let challenge = $state<Challenge | null>(null);
 	let recovery = $state(false);
-	let busy = $state(false);
-	let error = $state('');
-	async function submit(event: SubmitEvent) {
-		event.preventDefault();
-		busy = true;
-		error = '';
-		try {
-			if (challenge) {
-				const value = result(
-					await api.POST('/web/session/challenge', {
-						params: { header: csrf },
-						body: {
-							challenge_id: challenge.challenge_id,
-							...(recovery ? { recovery_code: code.trim() } : { totp: code.trim() })
-						}
-					})
-				);
-				window.location.assign(value.redirect_url);
-			} else {
-				const returnUrl = page.url.searchParams.get('return_url');
-				const value = result(
-					await api.POST('/web/session', {
-						params: { header: csrf },
-						body: { name, password, ...(returnUrl ? { return_url: returnUrl } : {}) }
-					})
-				);
-				password = '';
-				if ('challenge_id' in value) {
-					challenge = value;
-					code = '';
-				} else window.location.assign(value.redirect_url);
-			}
-		} catch (e) {
-			error = message(e);
-		} finally {
-			busy = false;
-		}
+	const heading = $derived(challenge ? 'Verify your sign-in' : 'Sign in');
+	const submitLabel = $derived(challenge ? 'Verify and continue' : 'Sign in');
+	const allowRecovery = $derived(!!challenge?.methods.includes('recovery_code'));
+
+	async function verify(challenge: Challenge) {
+		const factor = recovery ? { recovery_code: code.trim() } : { totp: code.trim() };
+		const value = result(
+			await api.POST('/web/session/challenge', {
+				params: { header: csrf },
+				body: { challenge_id: challenge.challenge_id, ...factor }
+			})
+		);
+		window.location.assign(value.redirect_url);
+	}
+	async function signIn() {
+		const returnUrl = page.url.searchParams.get('return_url');
+		const value = result(
+			await api.POST('/web/session', {
+				params: { header: csrf },
+				body: { name, password, ...(returnUrl ? { return_url: returnUrl } : {}) }
+			})
+		);
+		password = '';
+		if ('challenge_id' in value) {
+			challenge = value;
+			code = '';
+		} else window.location.assign(value.redirect_url);
+	}
+	const submit = new Action(() => (challenge ? verify(challenge) : signIn()));
+	function backToSignIn() {
+		challenge = null;
+		code = '';
+		submit.error = '';
 	}
 </script>
 
 <svelte:head><title>Sign in · Waymark</title></svelte:head>
-<section class="auth-shell">
-	<div class="auth-intro">
-		<p class="eyebrow">WAYMARK SSO</p>
-		<h1>One place.<br />All your services.</h1>
-		<p class="muted">Sign in to your Waymark account to continue.</p>
-		<div class="connection-art" aria-hidden="true">
-			<span class="node">↗</span><span class="line"></span><span class="node small">↗</span><span
-				class="line"
-			></span><span class="node small">↗</span>
-		</div>
-	</div>
-	<div class="panel auth-card">
-		<p class="eyebrow">{challenge ? 'SECOND FACTOR' : 'WELCOME BACK'}</p>
-		<h2>{challenge ? 'Verify your sign-in' : 'Sign in'}</h2>
-		<p class="muted">
-			{challenge
-				? recovery
-					? 'Enter one of your unused recovery codes.'
-					: 'Enter the code from your authenticator app.'
-				: 'Use the account provided by your administrator.'}
-		</p>
-		<form onsubmit={submit}>
-			{#if challenge}
-				<label for="code">{recovery ? 'Recovery code' : 'Verification code'}</label><input
-					id="code"
-					name="code"
-					bind:value={code}
-					autocomplete="one-time-code"
-					inputmode={recovery ? 'text' : 'numeric'}
-					required
-					disabled={busy}
-				/>
-			{:else}
-				<label for="name">Account name</label><input
-					id="name"
-					name="username"
-					bind:value={name}
-					autocomplete="username"
-					required
-					disabled={busy}
-				/>
-				<label for="password">Password</label><input
-					id="password"
-					name="password"
-					type="password"
-					bind:value={password}
-					autocomplete="current-password"
-					required
-					disabled={busy}
-				/>
-			{/if}
-			{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-			<button class="primary full" type="submit" disabled={busy}
-				>{busy ? 'Signing in…' : challenge ? 'Verify and continue' : 'Sign in'}<span
-					aria-hidden="true">↗</span
-				></button
+<div class="backdrop">
+	<section class="shell">
+		<div class="panel card">
+			<p class="brand"><Logo size={32} />waymark</p>
+			<h2>{heading}</h2>
+			<form
+				onsubmit={(event) => {
+					event.preventDefault();
+					void submit.run();
+				}}
 			>
-		</form>
-		{#if challenge}<div class="form-links">
-				{#if challenge.methods.includes('recovery_code')}<button
-						class="quiet"
-						disabled={busy}
-						onclick={() => {
-							recovery = !recovery;
-							code = '';
-							error = '';
-						}}>{recovery ? 'Use authenticator app' : 'Use a recovery code'}</button
-					>{/if}<button
-					class="quiet"
-					disabled={busy}
-					onclick={() => {
-						challenge = null;
-						code = '';
-						error = '';
-					}}>Back to sign in</button
-				>
-			</div>{/if}
-	</div>
-</section>
+				{#if challenge}
+					<VerificationCodeField
+						id="code"
+						name="code"
+						{allowRecovery}
+						disabled={submit.busy}
+						bind:code
+						bind:recovery
+						onswitch={() => (submit.error = '')}
+					/>
+				{:else}
+					<label for="name">Account name</label><input
+						id="name"
+						name="username"
+						bind:value={name}
+						autocomplete="username"
+						required
+						disabled={submit.busy}
+					/>
+					<label for="password">Password</label><input
+						id="password"
+						name="password"
+						type="password"
+						bind:value={password}
+						autocomplete="current-password"
+						required
+						disabled={submit.busy}
+					/>
+				{/if}
+				<ErrorMessage error={submit.error} />
+				<BusyButton
+					class="primary"
+					type="submit"
+					busy={submit.busy}
+					label={submitLabel}
+					busyLabel="Signing in…"
+				/>
+			</form>
+			{#if challenge}<div class="form-links">
+					<button class="quiet" disabled={submit.busy} onclick={backToSignIn}
+						>Back to sign in</button
+					>
+				</div>{/if}
+		</div>
+	</section>
+</div>
+
+<style>
+	.backdrop {
+		position: relative;
+		isolation: isolate;
+		min-height: 100svh;
+		display: flex;
+		align-items: center;
+		overflow: hidden;
+		background:
+			radial-gradient(circle at 85% 50%, var(--primary-soft), transparent 60%), var(--background);
+	}
+	/* Honeycomb lines, fading out toward the card. */
+	.backdrop::before {
+		content: '';
+		position: absolute;
+		inset: 0;
+		z-index: -1;
+		background: var(--hexagon);
+		mask-image:
+			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='41.57' height='72' viewBox='0 0 41.57 72'%3E%3Cpath d='M20.79 0L41.57 12V36L20.79 48L0 36V12ZM20.79 48V72' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E"),
+			linear-gradient(to right, transparent 20%, black 75%);
+		mask-size:
+			41.57px 72px,
+			100% 100%;
+		mask-repeat: repeat, no-repeat;
+		mask-composite: intersect;
+	}
+	.shell {
+		width: 100%;
+		max-width: 420px;
+		margin: auto;
+		padding: 24px 16px;
+	}
+	.card {
+		padding: 32px;
+		border: 1px solid var(--border);
+		box-shadow: 0 16px 48px #0000001f;
+	}
+	.brand {
+		margin: 0 0 28px;
+	}
+	h2 {
+		font-size: 22px;
+	}
+	.card :global(.primary) {
+		width: 100%;
+		margin-top: 24px;
+	}
+	@media (min-width: 1024px) {
+		.shell {
+			margin: auto auto auto 8vw;
+		}
+	}
+	@media (max-width: 760px) {
+		.card {
+			padding: 24px 20px;
+		}
+	}
+</style>

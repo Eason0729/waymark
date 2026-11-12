@@ -40,7 +40,7 @@ test('SSO consent returns a code and lists a revocable approval', async ({ page,
 	expect(callback.searchParams.get('state')).toBe('approve');
 	expect(callback.searchParams.get('code')).toHaveLength(43);
 	expect(callback.searchParams.get('iss')).toBe(origin);
-	await page.goto('/access');
+	await page.goto('/account');
 	const approval = page.getByRole('article').filter({ hasText: 'Example approve' });
 	await expect(approval).toBeVisible();
 	const list = await api(page, '/web/oauth/approvals');
@@ -66,7 +66,7 @@ test('denial preserves state and creates no approval', async ({ page, context })
 	expect(url.searchParams.get('error')).toBe('access_denied');
 	expect(url.searchParams.get('state')).toBe('deny');
 	expect(url.searchParams.has('code')).toBe(false);
-	await page.goto('/access');
+	await page.goto('/account');
 	await expect(page.getByRole('heading', { name: 'MCP access', exact: true })).toBeVisible();
 	expect(
 		(await api(page, '/web/oauth/approvals')).data.items.some(

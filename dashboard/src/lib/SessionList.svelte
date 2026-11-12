@@ -1,91 +1,50 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { api, csrf, date, result, type Session } from './api';
-	import { accountError } from './accounts';
+	import { api, csrf, result, type Session } from './api';
+	import { Action } from './action.svelte';
+	import { date } from './format';
+	import { fetchSessions } from './lists';
+	import { PagedList } from './paged.svelte';
 	import { currentUser } from './session.svelte';
+	import BusyButton from './BusyButton.svelte';
+	import Card from './Card.svelte';
+	import ListRow from './ListRow.svelte';
+	import StatusBadge from './StatusBadge.svelte';
+
+	// The list belongs to one user; the caller creates a new instance for another user.
 	let { userId }: { userId?: string } = $props();
-	let items = $state<Session[]>([]);
-	let next = $state<string | null | undefined>();
-	let loading = $state(true);
-	let busy = $state<string | null>(null);
-	let error = $state('');
-	async function load(more = false) {
-		loading = true;
-		error = '';
-		try {
-			const value = result(
-				await api.GET('/web/sessions', {
-					params: {
-						query: {
-							page_size: 10,
-							revoked: false,
-							...(userId ? { user_id: userId } : {}),
-							...(more && next ? { page_token: next } : {})
-						}
-					}
-				})
-			);
-			items = more ? [...items, ...value.items] : value.items;
-			next = value.next_page_token;
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			loading = false;
-		}
-	}
-	async function revoke(id: string) {
+	// svelte-ignore state_referenced_locally
+	const list = new PagedList<Session>(fetchSessions(userId));
+	const revoke = new Action<string>(async (id) => {
 		if (!window.confirm('Revoke this session? If it is yours, you will need to sign in again.'))
 			return;
-		busy = id;
-		error = '';
-		try {
-			result(
-				await api.DELETE('/web/sessions/{session_id}', {
-					params: { path: { session_id: id }, header: csrf }
-				})
-			);
-			await currentUser();
-			await load();
-		} catch (e) {
-			error = await accountError(e);
-		} finally {
-			busy = null;
-		}
-	}
-	onMount(() => {
-		void load();
+		result(
+			await api.DELETE('/web/sessions/{session_id}', {
+				params: { path: { session_id: id }, header: csrf }
+			})
+		);
+		await currentUser();
+		await list.load();
 	});
+	function expired(item: Session): boolean {
+		return new Date(item.expires_at).getTime() <= Date.now();
+	}
 </script>
 
-<section class="panel settings-card" aria-labelledby="sessions-title" aria-busy={loading}>
-	<div class="section-heading">
-		<h2 id="sessions-title">Sessions</h2>
-		<button class="quiet" onclick={() => load()} disabled={loading || !!busy}
-			>Refresh sessions</button
-		>
-	</div>
-	<p class="muted">Revoking a session ends its access to Waymark and your services.</p>
-	{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-	{#if loading && !items.length}<p class="muted" role="status">Loading sessions…</p>
-	{:else if !items.length}<p class="muted">No sessions.</p>
-	{:else}<ul class="session-list">
-			{#each items as item (item.id)}<li>
-					<div>
-						<span class="identifier">{item.id}</span>
-						<p class="field-hint">
-							Created {date(item.created_at)}<br />Expires {date(item.expires_at)}
-						</p>
-					</div>
-					{#if new Date(item.expires_at).getTime() > Date.now()}<button
-							class="secondary"
-							disabled={!!busy || loading}
-							onclick={() => revoke(item.id)}
-							>{busy === item.id ? 'Revoking…' : 'Revoke session'}</button
-						>
-					{:else}<span class="status">Expired</span>{/if}
-				</li>{/each}
-		</ul>{/if}
-	{#if next}<button class="secondary" disabled={loading || !!busy} onclick={() => load(true)}
-			>Load more sessions</button
-		>{/if}
-</section>
+<Card title="Sessions" {list} empty="No sessions" error={revoke.error} busy={revoke.busy} wide>
+	{#snippet row(item)}
+		<ListRow title={item.id} mono detail={`${date(item.created_at)} → ${date(item.expires_at)}`}>
+			{#snippet trailing()}
+				{#if expired(item)}<StatusBadge label="Expired" />
+				{:else}<BusyButton
+						class="secondary small"
+						aria-label="Revoke session"
+						busy={revoke.busyWith(item.id)}
+						disabled={revoke.busy || list.loading}
+						label="Revoke"
+						busyLabel="Revoking…"
+						onclick={() => revoke.run(item.id)}
+					/>{/if}
+			{/snippet}
+		</ListRow>
+	{/snippet}
+</Card>

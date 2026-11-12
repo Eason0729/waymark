@@ -22,7 +22,7 @@ async function enroll(page: Page, name: string) {
 async function switchUser(page: Page, name: string, password = userPassword) {
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page, name, password);
-	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
 }
 
 async function proof(form: Locator, password: string, recoveryCode?: string) {
@@ -33,35 +33,63 @@ async function proof(form: Locator, password: string, recoveryCode?: string) {
 	}
 }
 
-async function enableTotp(page: Page) {
+async function enableTotp(page: Page, digits = 6) {
 	const setup = page.getByRole('form', { name: 'Authenticator', exact: true });
+	await setup.getByText(`${digits} digits`).click();
 	await proof(setup, userPassword);
 	await setup.getByRole('button', { name: 'Set up authenticator' }).click();
 	await expect(page.getByTestId('totp-secret')).toBeVisible();
 	const secret = (await page.getByTestId('totp-secret').textContent())!;
 	const confirm = page.getByRole('form', { name: 'Confirm authenticator', exact: true });
-	await confirm.getByLabel('New authenticator code').fill(totp(secret));
-	await proof(confirm, userPassword);
+	await confirm.getByLabel('New authenticator code').fill(totp(secret, digits));
 	await confirm.getByRole('button', { name: 'Confirm authenticator' }).click();
 	await expect(page.getByRole('heading', { name: 'Save your recovery codes' })).toBeVisible();
 	return { secret, codes: await page.locator('.recovery-codes code').allTextContents() };
 }
 
+test('authenticators can use 8-digit codes from a QR code', async ({ page }) => {
+	await enroll(page, 'eight-digit-user');
+	await switchUser(page, 'eight-digit-user');
+	const setup = page.getByRole('form', { name: 'Authenticator', exact: true });
+	await setup.getByText('8 digits').click();
+	await page.screenshot({ path: `${output}totp-choice.png` });
+	await proof(setup, userPassword);
+	await setup.getByRole('button', { name: 'Set up authenticator' }).click();
+	await expect(page.getByRole('img', { name: 'Authenticator QR code' })).toBeVisible();
+	await page.screenshot({ path: `${output}totp-setup.png`, fullPage: true });
+	const uri = await page.getByRole('link', { name: 'Open in authenticator' }).getAttribute('href');
+	expect(new URL(uri!).searchParams.get('digits')).toBe('8');
+	await page.getByRole('button', { name: 'Cancel setup', exact: true }).click();
+	const { secret } = await enableTotp(page, 8);
+	await page.getByRole('button', { name: 'I saved my codes' }).click();
+	await page.getByRole('button', { name: 'Sign out' }).click();
+	await login(page, 'eight-digit-user', userPassword);
+	await page.getByLabel('Verification code').fill(totp(secret, 6, 1));
+	await page.getByRole('button', { name: 'Verify and continue' }).click();
+	await expect(page.getByRole('alert')).toContainText('incorrect');
+	await page.getByLabel('Verification code').fill(totp(secret, 8, 1));
+	await page.getByRole('button', { name: 'Verify and continue' }).click();
+	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
+});
+
 test('administrators enroll users, manage access, and reset credentials', async ({ page }) => {
 	await adminLogin(page);
-	await page.getByRole('link', { name: 'Users', exact: true }).click();
+	await page.getByRole('button', { name: 'Enroll user' }).click();
 	const form = page.getByRole('form', { name: 'Enroll user', exact: true });
+	await expect(form.getByLabel('Account name')).toBeFocused();
+	await page.screenshot({ path: `${output}enroll-modal.png`, animations: 'disabled' });
 	await form.getByLabel('Account name').fill('dashboard-user');
 	await form.getByLabel('Initial password').fill('short');
-	await form.getByRole('button', { name: 'Enroll user', exact: true }).click();
-	await expect(form.getByRole('alert')).toContainText('12 and 1024');
+	await expect(form.getByText('Shorter than 12 characters.')).toBeVisible();
 	await form.getByLabel('Initial password').fill(userPassword);
 	await form.getByRole('button', { name: 'Enroll user', exact: true }).click();
 	await expect(page.getByRole('link', { name: 'dashboard-user', exact: true })).toBeVisible();
+	await page.getByRole('button', { name: 'Enroll user' }).click();
 	await form.getByLabel('Account name').fill('dashboard-user');
 	await form.getByLabel('Initial password').fill(userPassword);
 	await form.getByRole('button', { name: 'Enroll user', exact: true }).click();
 	await expect(form.getByRole('alert')).toContainText('already in use');
+	await page.goto('/');
 	await page.getByRole('link', { name: 'dashboard-user', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'dashboard-user', exact: true })).toBeVisible();
 	await page.reload();
@@ -93,23 +121,23 @@ test('administrators enroll users, manage access, and reset credentials', async 
 	await expect(access.getByRole('status')).toBeVisible();
 	await page.setViewportSize({ width: 390, height: 844 });
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-	await page.screenshot({ path: `${output}user-mobile.png`, fullPage: true });
-	await page.goto('/users');
+	await page.screenshot({ path: `${output}user-mobile.png`, animations: 'disabled' });
+	await page.goto('/');
 	await expect(page.getByRole('link', { name: 'dashboard-user', exact: true })).toBeVisible();
 	await page.setViewportSize({ width: 320, height: 740 });
 	expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 	await page.screenshot({ path: `${output}users-mobile.png`, fullPage: true });
 	await switchUser(page, 'dashboard-user', 'A replacement private password!');
-	await expect(page.getByRole('link', { name: 'Users', exact: true })).toHaveCount(0);
-	await page.goto('/users');
-	await expect(page.getByRole('heading', { name: 'Administrator access required' })).toBeVisible();
+	await expect(page.getByRole('link', { name: 'Dashboard', exact: true })).toHaveCount(0);
+	await page.goto('/');
+	await expect(page).toHaveURL(`${origin}/account`);
 	expect((await api(page, `/web/users/${user.id}`, 'DELETE')).status).toBe(403);
 });
 
 test('password changes clear the form and replace the sign-in password', async ({ page }) => {
 	await enroll(page, 'password-user');
 	await switchUser(page, 'password-user');
-	await page.getByRole('link', { name: 'Account security', exact: true }).click();
+	await page.getByRole('link', { name: 'Account', exact: true }).click();
 	const form = page.getByRole('form', { name: 'Password', exact: true });
 	await form.getByLabel('New password', { exact: true }).fill('The new private password!');
 	await proof(form, userPassword);
@@ -121,7 +149,7 @@ test('password changes clear the form and replace the sign-in password', async (
 	await login(page, 'password-user', userPassword);
 	await expect(page.getByRole('alert')).toContainText('incorrect');
 	await login(page, 'password-user', 'The new private password!');
-	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
 });
 
 test('authenticator enrollment, cancellation, recovery replacement, and disabling', async ({
@@ -176,7 +204,7 @@ test('administrators reset MFA and disabling or deletion ends existing sessions'
 	await context.clearCookies();
 	await page.goto('/login');
 	await login(page, 'reset-user', userPassword);
-	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
 	await page.goto('/account');
 	await enableTotp(page);
 	const userCookies = await context.cookies();
@@ -207,7 +235,7 @@ test('administrators reset MFA and disabling or deletion ends existing sessions'
 	await page.goto(`/users/${user.id}`);
 	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Delete user', exact: true }).click();
-	await expect(page).toHaveURL(`${origin}/users`);
+	await expect(page).toHaveURL(`${origin}/`);
 	expect((await api(page, `/web/users/${user.id}`)).status).toBe(404);
 });
 
@@ -220,7 +248,7 @@ test('users revoke sessions and expired sessions return to sign-in', async ({ pa
 	await page.getByRole('button', { name: 'Revoke session', exact: true }).click();
 	await expect(page).toHaveURL(new RegExp('/login\\?return_url='));
 	await login(page, 'sessions-user', userPassword);
-	await expect(page.getByRole('heading', { name: 'Account security', exact: true })).toBeVisible();
+	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
 	expect(
 		(await api(page, '/web/sessions')).data.items.filter((s: { revoked: boolean }) => s.revoked)
 	).toHaveLength(1);
@@ -265,6 +293,8 @@ test('administrator resets require the acting administrator’s second factor', 
 	await proof(form, fixture().user_password, fixture().admin_recovery_codes[2]);
 	await form.getByRole('button', { name: 'Reset password', exact: true }).click();
 	await expect(form.getByRole('status')).toHaveText('Password reset.');
+	await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+	await expect(page).toHaveURL(`${origin}/`);
 	await switchUser(page, 'mfa-proof-user', 'A password reset by an MFA administrator!');
 });
 
