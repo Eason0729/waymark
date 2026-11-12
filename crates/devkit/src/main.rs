@@ -97,7 +97,7 @@ async fn main() -> ExitCode {
             };
             let cancellation = tokio_util::sync::CancellationToken::new();
             let work =
-                daemon::commands::proxy(&path, &arguments.log, service, cancellation.clone());
+                daemon::commands::proxy(&path, &arguments.log, vec![service], cancellation.clone());
             installation::run_until_shutdown(
                 async { work.await.map_err(Into::into) },
                 &cancellation,

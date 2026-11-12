@@ -3,26 +3,46 @@ use super::{DaemonCommand, config::ServiceConfig};
 use std::{io, path::Path};
 use tokio_util::sync::CancellationToken;
 
-/// Expose `service` through the shared daemon until `stop` or the daemon ends.
+/// Expose `services` through the shared daemon until `stop` or the daemon ends.
 pub(crate) async fn proxy(
     state: &Path,
     log_filter: &str,
-    service: ServiceConfig,
+    services: Vec<ServiceConfig>,
     stop: CancellationToken,
 ) -> io::Result<()> {
-    let services = vec![service];
-    let mut command = tokio::select! {
+    match attach(state, log_filter, &services, &stop).await? {
+        Some(command) => serve(command, &services, &stop).await,
+        None => Ok(()),
+    }
+}
+
+/// Register `services` with the shared daemon; `None` once `stop` interrupts.
+pub(crate) async fn attach(
+    state: &Path,
+    log_filter: &str,
+    services: &[ServiceConfig],
+    stop: &CancellationToken,
+) -> io::Result<Option<DaemonCommand>> {
+    tokio::select! {
         biased;
-        _ = stop.cancelled() => return Ok(()),
-        command = DaemonCommand::start(state, log_filter, services.clone()) => command?,
-    };
+        _ = stop.cancelled() => Ok(None),
+        command = DaemonCommand::start(state, log_filter, services.to_vec()) => command.map(Some),
+    }
+}
+
+/// Run attached `services` until `stop` or the daemon ends.
+pub(crate) async fn serve(
+    mut command: DaemonCommand,
+    services: &[ServiceConfig],
+    stop: &CancellationToken,
+) -> io::Result<()> {
     eprintln!("Starting Devkit services...");
     let result = tokio::select! {
         biased;
         _ = stop.cancelled() => Ok(()),
         result = async {
             command.ready().await?;
-            for service in &services {
+            for service in services {
                 println!(
                     "Serving label {} path {} from http://{}",
                     service.label,
