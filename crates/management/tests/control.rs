@@ -354,6 +354,23 @@ async fn activity_follows_the_latest_report_of_the_current_session() {
 }
 
 #[tokio::test]
+async fn a_lost_transport_starts_the_offline_window() {
+    let f = Fixture::new().await;
+    let edge = f.edge("edge").await;
+    f.add(&edge, "app").await.unwrap();
+    let id = f.registration("app.example.test").await.unwrap().id;
+    let session = Session::open(waymark_interconnect::in_process(f.core.clone()), &edge);
+    session.report(&["app"]).await;
+    f.wait_active("app.example.test", true).await;
+    edge.cancellation.cancel();
+    assert!(session.call.await.unwrap().is_err());
+    f.wait_active("app.example.test", false).await;
+    tokio::time::sleep(Duration::from_millis(3100)).await;
+    f.core.delete_registration(&f.admin, &id).await.unwrap();
+    f.core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn deletion_requires_three_seconds_offline() {
     let f = Fixture::new().await;
     f.add(&f.context, "app").await.unwrap();

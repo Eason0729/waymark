@@ -99,10 +99,14 @@ impl Core {
         Ok(())
     }
 
-    /// Remove the session if it is still current; its routes go offline.
+    /// Remove the session unless a newer one replaced it; its routes go offline. A lost
+    /// transport has already cancelled the session, so cancellation does not matter here.
     async fn close_session(&self, client_id: &str, session_id: &str) {
         let mut hub = self.0.hub.lock().await;
-        if is_current(&hub, client_id, session_id)
+        if hub
+            .sessions
+            .get(client_id)
+            .is_some_and(|session| session.id == session_id)
             && let Some(session) = hub.end_session(client_id)
         {
             session.cancel.cancel();
