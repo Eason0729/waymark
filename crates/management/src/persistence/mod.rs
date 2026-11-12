@@ -65,6 +65,10 @@ impl Store {
         options
             .max_connections(1)
             .min_connections(1)
+            // The only connection is never recycled: replacing it would discard an in-memory
+            // database.
+            .max_lifetime(None)
+            .idle_timeout(None)
             .sqlx_logging(false)
             .map_sqlx_sqlite_opts(move |mut sqlite| {
                 if let Some(path) = &path {
