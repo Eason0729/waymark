@@ -3,16 +3,55 @@ name: waymark-devkit
 description: Use Waymark Devkit to expose a local development application through an existing Waymark installation.
 ---
 
-# Proxy a development application
+> If devkit is not installed, use `waymark-install` skill.
 
-Identify the development machine, local port, desired hostname label, path, and access policy. Use the Devkit documentation matching the user's Waymark version. Ensure the application listens on `127.0.0.1` at the requested port.
+## What's waymark
 
-If Devkit is not installed, use the installation method provided for that Waymark version. The source checkout provides `just devkit-install`. If it is not registered, run `devkit install --core https://<dashboard-host>` and provide the printed approval URL to an administrator. Devkit stores installation state under `$XDG_DATA_HOME/waymark`, or `~/.local/share/waymark`; `--state-dir` overrides it. Preserve that state.
+Waymark is a centralized distributed reverse proxy for Docker services and local processes.
 
-Run `devkit proxy --port <port> --domain <label>` to expose `http://127.0.0.1:<port>` at `https://<label>.<zone>`. The default path is `/`; set `--path /prefix` when needed. The default authorization is `public`; use `--authorization <policy>` for the requested Waymark authorization policy and make the public default clear when choosing it.
+It has three components:
+- core: system state, credentials, accounts, SSO and the dashboard; also proxies Docker services on its own host.
+- edge: proxies Docker services on another host, connected to core.
+- devkit: proxies local processes on a development machine, and serves T3 Code and code-server.
 
-Keep the proxy command running for as long as the application should be exposed. Verify the local backend and public address, including the intended authorization, where possible. Commands sharing an installation use a background daemon; the daemon stops after the last command ends. Devkit requires a private `$XDG_RUNTIME_DIR`, and a service registration remains in Core after the proxy stops.
+## What's devkit
 
-# Run T3 Code and code-server
+devkit is a Waymark client for a development machine. Its commands share a background daemon, which owns the proxy, the core connection and the Cloudflare tunnel connector; the daemon stops after the last command ends. Devkit needs a private `$XDG_RUNTIME_DIR`.
 
-Run `devkit start --user <waymark-user>` to serve T3 Code at `https://t3.<zone>` and code-server at `https://code.<zone>` to that Waymark user only. `just devkit-install` installs both programs into the state directory and needs Volta. Only one Devkit per zone can hold the `t3` and `code` labels. Program output is in `<state>/logs`; stopped programs restart with backoff.
+It can:
+1. serve `t3 code` and `code server` behind proxy.
+2. expose local http service temporary for development purpose.
+
+## Serve `t3 code` and `code server`
+
+> Usually, user should do this step themself.
+
+- `t3 code` is a web GUI for coding agents, served at `https://t3.<zone>`.
+- `code server` is VS Code in the browser, served at `https://code.<zone>`.
+
+1. Install both programs with `just devkit-install` from the Waymark source checkout; it needs Volta.
+2. Run `devkit start --user <waymark-user>` and keep it running.
+
+Only that Waymark user can access them; their own authentication is off. Only one devkit per zone can hold the `t3` and `code` labels. Program output is in `<state>/logs`; a stopped program restarts with backoff.
+
+## Expose local http service temporary
+
+1. Make the application listen on `127.0.0.1:<port>`.
+2. Run `devkit proxy --port <port> --domain <label>` to serve it at `https://<label>.<zone>`.
+3. Keep the command running while the application should be exposed; SIGINT or SIGTERM stops it.
+4. Verify the local backend and the public address with its authorization.
+
+The default authorization is `public`; confirm the policy with the user.
+
+full option:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--port <PORT>` | required | Local HTTP port, 1–65535. |
+| `--domain <LABEL>` | required | Most specific DNS label of the hostname under the zone. |
+| `--path <PREFIX>` | `/` | Public path prefix, forwarded without rewriting. |
+| `--authorization <POLICY>` | `public` | Same values as the `waymark.auth` Docker label. |
+| `--state-dir <DIR>` | `$XDG_DATA_HOME/waymark` or `~/.local/share/waymark` | Installation state. |
+| `--log <FILTER>` (`WAYMARK_LOG`) | `warn,waymark_proxy=info,waymark_interconnect=info,cloudflared=info` | Tracing filter; the daemon logs to `daemon.log` next to its socket. |
+
+Commands can share a service only when its settings match; a different port or authorization at a running address is rejected. The service registration stays in core after the proxy stops.

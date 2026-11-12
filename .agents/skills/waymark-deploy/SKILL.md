@@ -3,19 +3,62 @@ name: waymark-deploy
 description: Deploy or expose Docker applications through an existing Waymark Core or Edge using Waymark labels.
 ---
 
-# Deploy an application with Waymark
+1. Identify the application, deployment host, configured zone, desired hostname label, backend port, path, and authorization policy.
+2. Identify the SSH connection method.
+3. Write the Docker Compose file.
+4. SSH to the host and deploy.
 
-Identify the application, deployment host, configured zone, desired hostname label, backend port, path, and authorization policy. Inspect the existing deployment and preserve its conventions. Waymark Core or Edge must run on the Docker host where the application runs. Use the Waymark documentation matching the user's installation when details differ.
+## What's waymark
 
-Add labels to the application container or its Compose service:
+Waymark is a centralized distributed reverse proxy for Docker services and local processes.
+
+It has three components:
+- core: system state, credentials, accounts, SSO and the dashboard; also proxies Docker services on its own host.
+- edge: proxies Docker services on another host, connected to core.
+- devkit: proxies local processes on a development machine, and serves T3 Code and code-server.
+
+## How to interact with core/edge
+
+Core and edge scan running containers on their own Docker host for labels and connect to the container's current address and port. Deploy the application on a host that runs core or edge; if neither runs there, use the `waymark-install` skill.
+
+Add labels to the Compose service:
 
 ```yaml
-labels:
-  waymark.host: app
-  waymark.port: "80"
-  waymark.auth: user
+services:
+  app:
+    image: nginx
+    labels:
+      waymark.host: app
+      waymark.port: "80"
+      waymark.auth: user
 ```
 
-`waymark.host` is the most specific label under the configured zone, and `waymark.port` is the backend port from 1 to 65535. `waymark.path` is optional, defaults to `/`, and is forwarded without rewriting. `waymark.auth` is required: `public`, `user`, `admin`, `user:<name>`, `optional-user`, `mcp`, `mcp:admin`, and `mcp:user:<name>` are supported. Determine the intended access policy instead of assuming that public access is acceptable.
+With zone `example.com`, this serves `https://app.example.com`.
 
-Apply the change using the user's deployment workflow. Check the container and Waymark logs and verify the expected hostname, path, and access policy where possible. Report the resulting address and any verification that could not be performed.
+| Label | Value |
+|---|---|
+| `waymark.host` | Most specific DNS label of the hostname under the zone. |
+| `waymark.port` | Backend port, 1–65535. |
+| `waymark.path` | Public path prefix, default `/`; forwarded without rewriting. |
+| `waymark.auth` | Authorization policy; required. |
+
+| `waymark.auth` | Behavior |
+|---|---|
+| `public` | No Waymark authentication. |
+| `user` | Any enabled user. |
+| `admin` | An administrator. |
+| `user:<name>` | Only the named user. |
+| `optional-user` | Authenticate a presented cookie; anonymous access is allowed. |
+| `mcp` | MCP bearer token covering this service address. |
+| `mcp:admin` | MCP token approved by an administrator. |
+| `mcp:user:<name>` | MCP token approved by the named user. |
+
+Invalid labels reject the route. Ask for the authorization policy; do not assume `public`.
+
+After deployment, check the container logs and core/edge logs (`docker compose logs core` or `docker compose logs edge`), then verify the address and its authorization. Report the address and any check that could not be performed.
+
+## Connection method
+
+> If connection.md is missing or empty, ask user to fill it.
+
+@connection.md
