@@ -203,7 +203,11 @@ Ingress and egress use byte-based fair scheduling per IP, with stream rotation w
 ## Devkit
 
 `devkit proxy --port 1234 --domain <label>` exposes `http://127.0.0.1:1234` on `<label>.<zone>`.
-`devkit start` run `t3 code`(`t3.<zone>`) and `code-server`(`code.<zone>`).
+`devkit start --user <name>` runs t3 code(`t3.<zone>`) and code-server(`code.<zone>`) as `user:<name>`, with their own authentication disabled. t3 code is patched to open folders in code-server.
+
+t3 code is built from pinned upstream source and patches; code-server is a pinned upstream release. Both programs and their state live in the installation's state directory.
+
+`devkit start` owns both programs: each runs in its own systemd user scope when available, its descendants are preferred by the OOM killer, and it restarts with backoff.
 
 Both commands share a background daemon per installation. The first command starts it; the daemon stops when the last command ends. It owns the proxy, Interconnect connection, and Cloudflare tunnel connector.
 

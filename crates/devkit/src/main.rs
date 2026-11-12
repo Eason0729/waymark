@@ -1,6 +1,8 @@
 //! Devkit: a proxy for local processes, shared per installation through a background daemon.
 #[cfg(unix)]
 mod daemon;
+#[cfg(target_os = "linux")]
+mod start;
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use waymark_interconnect::installation;
@@ -57,6 +59,13 @@ enum Operation {
         #[arg(long, default_value = "public")]
         authorization: String,
     },
+    /// Serve T3 Code on t3.<zone> and code-server on code.<zone> to one Waymark user
+    #[cfg(target_os = "linux")]
+    Start {
+        /// The Waymark user allowed in; both programs run as the local user
+        #[arg(long, value_name = "NAME")]
+        user: String,
+    },
     /// Run the shared daemon; Devkit commands start it on demand
     #[cfg(unix)]
     #[command(name = "__daemon", hide = true)]
@@ -98,6 +107,16 @@ async fn main() -> ExitCode {
             let cancellation = tokio_util::sync::CancellationToken::new();
             let work =
                 daemon::commands::proxy(&path, &arguments.log, vec![service], cancellation.clone());
+            installation::run_until_shutdown(
+                async { work.await.map_err(Into::into) },
+                &cancellation,
+            )
+            .await
+        }
+        #[cfg(target_os = "linux")]
+        Operation::Start { user } => {
+            let cancellation = tokio_util::sync::CancellationToken::new();
+            let work = start::start(&path, &arguments.log, &user, cancellation.clone());
             installation::run_until_shutdown(
                 async { work.await.map_err(Into::into) },
                 &cancellation,

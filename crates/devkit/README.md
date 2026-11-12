@@ -15,3 +15,20 @@ While developing Waymark, `just devkit install --core …` and `just devkit prox
 Commands that use the same installation share one background daemon, which owns the proxy, the Interconnect connection, credential rotation and the Cloudflare tunnel connector. The first command starts it, and it stops after the last command ends. Commands can share a service when its settings match; a different port or authorization at an address that is already running is rejected. A service's registration stays in Core after the service stops.
 
 IPC and lifecycle locks live in the user's private `$XDG_RUNTIME_DIR`, and Devkit reports an error if that directory is unavailable. The daemon logs to `daemon.log` next to the socket, using the `--log` (`WAYMARK_LOG`) filter of the command that started it. A daemon failure ends every attached command; the next command recovers the socket and locks.
+
+## T3 Code and code-server
+
+```sh
+just devkit-install
+devkit start --user alice
+```
+
+`start` serves T3 Code at `t3.<zone>` and code-server at `code.<zone>`, both only to the Waymark user named by `--user`; their own authentication is off. T3 Code's "Open in" opens the project folder in code-server.
+
+`just devkit-install [STATE_DIR]` also installs both programs under `<state>/programs`: T3 Code v0.1.9 built from source with the patches in `programs/t3-code` (needs Volta, which fetches the pinned Node and pnpm), and the code-server v4.145.2 release, checked against its SHA-256. Rerun it after changing a pin or patch, then restart `start`. While developing Waymark, `just devkit-programs` installs them into `target/waymark/devkit`.
+
+Their state lives in `<state>/t3-code` and `<state>/code-server`, and their output in `<state>/logs`. Each program runs in its own systemd user scope when one is available, so systemd-oomd kills only that program. Descendants that do not run the program's own executables, such as an agent's build, get the highest OOM score. A program that stops is restarted after 1 s, doubling up to a minute. Programs start once Core accepts both labels, and util-linux `setpriv` stops them if `start` itself dies.
+
+Both programs listen on loopback ports without authentication, so any local user can reach them; run `start` only on a machine you do not share.
+
+Licences: T3 Code and code-server are MIT. The installed T3 Code includes npm dependencies under other terms, such as `@anthropic-ai/claude-agent-sdk`; install it on each machine rather than redistributing the build.
