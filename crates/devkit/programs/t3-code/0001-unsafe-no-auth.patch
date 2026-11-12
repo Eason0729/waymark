@@ -1,0 +1,66 @@
+diff --git a/apps/server/src/auth/EnvironmentAuth.ts b/apps/server/src/auth/EnvironmentAuth.ts
+index 78083705..eed78198 100644
+--- a/apps/server/src/auth/EnvironmentAuth.ts
++++ b/apps/server/src/auth/EnvironmentAuth.ts
+@@ -53,6 +53,7 @@ import { requestUrl } from "../requestUrl.ts";
+ 
+ const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
+ export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
++const UNAUTHENTICATED_OWNER_SUBJECT = "unauthenticated-owner";
+ 
+ export interface IssuedPairingLink {
+   readonly id: string;
+@@ -776,11 +777,35 @@ export const make = Effect.gen(function* () {
+     ...config.devAllowedOrigins,
+   ]);
+ 
++  // Waymark Devkit: without its own authentication, credential-less requests use one owner session.
++  const unauthenticatedOwnerToken =
++    descriptor.policy === "unsafe-no-auth"
++      ? (yield* sessions
++          .issue({
++            subject: UNAUTHENTICATED_OWNER_SUBJECT,
++            method: "browser-session-cookie",
++            ttl: Duration.days(3650),
++            replaceActiveForSubjectAndMethod: true,
++          })
++          .pipe(Effect.orDie)).token
++      : undefined;
++
+   const authenticateRequest = (
+     request: HttpServerRequest.HttpServerRequest,
+   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+     const dpopToken = parseDpopToken(request);
+     const credential = resolveRequestCredential(request);
++    if (!credential?.token && unauthenticatedOwnerToken !== undefined) {
++      // Sibling hosts under the proxy's cookie domain are same-site; admit only this origin.
++      if (!isBrowserOriginAllowed(request, trustedBrowserOrigins)) {
++        return Effect.fail(
++          new ServerAuthInvalidCredentialError({
++            diagnostic: "Requests are only accepted from the app's own origin.",
++          }),
++        );
++      }
++      return authenticateToken(unauthenticatedOwnerToken);
++    }
+     if (!credential?.token) {
+       return Effect.fail(new ServerAuthMissingCredentialError({}));
+     }
+diff --git a/apps/server/src/auth/EnvironmentAuthPolicy.ts b/apps/server/src/auth/EnvironmentAuthPolicy.ts
+index 1a5ad39c..97fffc5a 100644
+--- a/apps/server/src/auth/EnvironmentAuthPolicy.ts
++++ b/apps/server/src/auth/EnvironmentAuthPolicy.ts
+@@ -22,6 +22,13 @@ export class EnvironmentAuthPolicy extends Context.Service<
+ export function resolveServerAuthPolicy(
+   config: Pick<ServerConfig.ServerConfig["Service"], "mode" | "host">,
+ ): ServerAuthPolicy {
++  // Waymark Devkit: a reverse proxy in front of a loopback-bound server authenticates every request.
++  if (process.env.T3CODE_UNSAFE_NO_AUTH === "1") {
++    if (isRemoteReachableHost(config.host)) {
++      throw new Error("T3CODE_UNSAFE_NO_AUTH requires a loopback host.");
++    }
++    return "unsafe-no-auth";
++  }
+   if (isRemoteReachableHost(config.host)) return "remote-reachable";
+   return config.mode === "desktop" ? "desktop-managed-local" : "loopback-browser";
+ }

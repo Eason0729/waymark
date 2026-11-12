@@ -1,0 +1,201 @@
+diff --git a/apps/web/src/components/chat/OpenInPicker.tsx b/apps/web/src/components/chat/OpenInPicker.tsx
+index a19491ad..c860ff4b 100644
+--- a/apps/web/src/components/chat/OpenInPicker.tsx
++++ b/apps/web/src/components/chat/OpenInPicker.tsx
+@@ -1,7 +1,6 @@
+ import { ThreadDetailsControl } from "./ThreadDetailsControl";
+ import {
+   AuthOrchestrationOperateScope,
+-  buildRemoteOpenUrl,
+   EditorId,
+   type EnvironmentId,
+   type ResolvedKeybindingsConfig,
+@@ -13,6 +12,7 @@ import { OPEN_FAVORITE_EDITOR_ATTRIBUTE } from "./OpenInPickerShortcut";
+ import { usePreferredEditor } from "../../editorPreferences";
+ import { editorLabelForPlatform } from "../../editorLabels";
+ import {
++  buildRemoteEditorUrl,
+   openRemoteEditorUrl,
+   useRemoteCapableEditors,
+   useRemoteOpenHint,
+@@ -248,7 +248,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+     if (!editor) return false;
+     if (remote.mode === "remote-unavailable") return false;
+     if (remote.mode === "remote-links") {
+-      const url = buildRemoteOpenUrl({
++      const url = buildRemoteEditorUrl({
+         editor,
+         ...remote.host,
+         absolutePath: openInCwd,
+@@ -319,7 +319,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+               )}
+             </MenuItem>
+           ))}
+-          {remote.mode === "remote-links" && !remoteHintSeen && (
++          {remote.mode === "remote-links" && remote.host.kind !== "code-server" && !remoteHintSeen && (
+             <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
+               Opens over SSH. Needs your key on {environmentLabel}
+             </MenuItem>
+diff --git a/apps/web/src/components/chat/OpenInPickerShortcut.ts b/apps/web/src/components/chat/OpenInPickerShortcut.ts
+index 833c3f37..6b8d7d82 100644
+--- a/apps/web/src/components/chat/OpenInPickerShortcut.ts
++++ b/apps/web/src/components/chat/OpenInPickerShortcut.ts
+@@ -1,5 +1,4 @@
+ import {
+-  buildRemoteOpenUrl,
+   type EditorId,
+   type EnvironmentId,
+   type ResolvedKeybindingsConfig,
+@@ -10,7 +9,12 @@ import { usePreferredEditor } from "../../editorPreferences";
+ import { editorLabelForPlatform } from "../../editorLabels";
+ import { isOpenFavoriteEditorShortcut } from "../../keybindings";
+ import { announce } from "../../lib/announce";
+-import { openRemoteEditorUrl, useRemoteCapableEditors, useRemoteOpenState } from "../../remoteOpen";
++import {
++  buildRemoteEditorUrl,
++  openRemoteEditorUrl,
++  useRemoteCapableEditors,
++  useRemoteOpenState,
++} from "../../remoteOpen";
+ import { registerCommands } from "../../shortcuts/dispatcher";
+ import { shellEnvironment } from "../../state/shell";
+ import { useAtomCommand } from "../../state/use-atom-command";
+@@ -76,7 +80,7 @@ export function useOpenFavoriteEditorShortcut({
+       event.preventDefault();
+       const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+       if (remote.mode === "remote-links") {
+-        const url = buildRemoteOpenUrl({
++        const url = buildRemoteEditorUrl({
+           editor: preferredEditor,
+           ...remote.host,
+           absolutePath: openInCwd,
+diff --git a/apps/web/src/remoteOpen.test.ts b/apps/web/src/remoteOpen.test.ts
+index 365ec4a3..c9180cc8 100644
+--- a/apps/web/src/remoteOpen.test.ts
++++ b/apps/web/src/remoteOpen.test.ts
+@@ -6,7 +6,7 @@ import {
+ import { buildRemoteOpenUrl, EnvironmentId } from "@t3tools/contracts";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+-import { resolveRemoteOpenState } from "./remoteOpen";
++import { buildRemoteEditorUrl, resolveRemoteOpenState } from "./remoteOpen";
+ 
+ const environmentId = EnvironmentId.make("environment-1");
+ 
+@@ -49,6 +49,38 @@ describe("resolveRemoteOpenState", () => {
+     });
+   });
+ 
++  it("opens code-server beside a primary served at t3.<zone>", () => {
++    const state = (url: string) =>
++      resolveRemoteOpenState({
++        target: primaryTarget(url),
++        sshTarget: null,
++        isDesktopRenderer: false,
++        remoteOpenTargets: TAILSCALE_TARGETS,
++      });
++    expect(state("https://t3.example.com")).toEqual({
++      mode: "remote-links",
++      host: { kind: "code-server", host: "https://code.example.com" },
++    });
++    expect(state("http://t3.example.com")).toEqual({
++      mode: "remote-links",
++      host: { kind: "tailscale", host: "sol.tail1234.ts.net" },
++    });
++    const url = (absolutePath: string, isFile: boolean) =>
++      buildRemoteEditorUrl({
++        editor: "vscode",
++        kind: "code-server",
++        host: "https://code.example.com",
++        absolutePath,
++        isFile,
++      });
++    expect(url("/home/me/my project", false)).toBe(
++      "https://code.example.com/?folder=%2Fhome%2Fme%2Fmy%20project",
++    );
++    expect(url("/home/me/app/src/main.ts", true)).toBe(
++      "https://code.example.com/?folder=%2Fhome%2Fme%2Fapp%2Fsrc",
++    );
++  });
++
+   it("keeps exec behavior for the desktop app's own primary even on a NAT URL", () => {
+     // wsl-only binds the desktop-owned primary to its WSL2 NAT address.
+     expect(
+diff --git a/apps/web/src/remoteOpen.ts b/apps/web/src/remoteOpen.ts
+index 741f6f3c..f7c43b31 100644
+--- a/apps/web/src/remoteOpen.ts
++++ b/apps/web/src/remoteOpen.ts
+@@ -1,5 +1,6 @@
+ import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
+ import {
++  buildRemoteOpenUrl,
+   REMOTE_CAPABLE_EDITOR_IDS,
+   type EditorId,
+   type EnvironmentId,
+@@ -16,7 +17,7 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
+ import { environmentPresentations } from "~/state/presentation";
+ 
+ export interface RemoteOpenHost {
+-  readonly kind: "ssh-alias" | RemoteOpenTarget["kind"];
++  readonly kind: "ssh-alias" | "code-server" | RemoteOpenTarget["kind"];
+   readonly host: string;
+   readonly username?: string;
+ }
+@@ -40,6 +41,17 @@ const UNRESOLVED_REMOTE_OPEN: RemoteOpenResolution = {
+   isResolved: false,
+ };
+ 
++// Waymark Devkit serves t3.<zone> beside code-server at code.<zone>.
++function codeServerOrigin(url: string): string | null {
++  try {
++    const parsed = new URL(url);
++    if (parsed.protocol !== "https:" || !parsed.hostname.startsWith("t3.")) return null;
++    return `https://code.${parsed.hostname.slice("t3.".length)}`;
++  } catch {
++    return null;
++  }
++}
++
+ function parseHostname(url: string): string | null {
+   try {
+     return new URL(url).hostname;
+@@ -67,6 +79,10 @@ export function resolveRemoteOpenState(input: {
+     if (hostname !== null && isLoopbackHostname(hostname)) {
+       return LOCAL_EXEC;
+     }
++    const codeServer = codeServerOrigin(target.httpBaseUrl);
++    if (codeServer !== null) {
++      return { mode: "remote-links", host: { kind: "code-server", host: codeServer } };
++    }
+   } else if (isDesktopLocalConnectionTarget(target)) {
+     return LOCAL_EXEC;
+   }
+@@ -163,9 +179,28 @@ export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
+   return useAtomValue(remoteCapableEditorsAtom);
+ }
+ 
++export function buildRemoteEditorUrl(input: {
++  readonly editor: EditorId;
++  readonly kind: RemoteOpenHost["kind"];
++  readonly host: string;
++  readonly username?: string;
++  readonly absolutePath: string;
++  readonly isFile?: boolean;
++}): string | undefined {
++  if (input.kind !== "code-server") return buildRemoteOpenUrl(input);
++  // code-server opens folders by URL; a file opens its directory.
++  const path = input.absolutePath.replaceAll("\\", "/");
++  const folder = input.isFile ? path.slice(0, path.lastIndexOf("/")) || "/" : path;
++  return `${input.host}/?folder=${encodeURIComponent(folder)}`;
++}
++
+ /** Resolves false when the desktop refuses the URL, including unsupported editor schemes. */
+ export async function openRemoteEditorUrl(url: string): Promise<boolean> {
+   const bridge = window.desktopBridge;
++  if (bridge === undefined && url.startsWith("https:")) {
++    window.open(url, "_blank", "noopener");
++    return true;
++  }
+   if (bridge !== undefined) {
+     try {
+       return await bridge.openExternal(url);

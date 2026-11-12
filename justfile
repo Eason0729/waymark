@@ -49,9 +49,14 @@ edge *args:
 devkit *args:
     cargo run --package waymark-devkit --bin devkit --features development --locked -- {{args}}
 
-# Install Devkit on this machine, with state in ~/.local/share/waymark.
-devkit-install:
+# Install Devkit and the programs `devkit start` runs, with state in $XDG_DATA_HOME/waymark or ~/.local/share/waymark.
+devkit-install state_dir="":
     cargo install --path crates/devkit --locked
+    state='{{state_dir}}'; crates/devkit/programs/install.sh "${state:-${XDG_DATA_HOME:-$HOME/.local/share}/waymark}/programs" target/devkit-programs
+
+# Install the programs `just devkit start` runs into target/waymark/devkit.
+devkit-programs:
+    crates/devkit/programs/install.sh target/waymark/devkit/programs target/devkit-programs
 
 image-build:
     docker build --target core --tag waymark-core:local .
