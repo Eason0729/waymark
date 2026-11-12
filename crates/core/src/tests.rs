@@ -28,7 +28,11 @@ mod docker_support;
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/core-start/tests");
     std::fs::create_dir_all(&root).unwrap();
-    tempfile::tempdir_in(root.canonicalize().unwrap()).unwrap()
+    // Core requires a private state directory; tempfile otherwise follows the umask.
+    tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .tempdir_in(root.canonicalize().unwrap())
+        .unwrap()
 }
 fn settings(path: &Path) -> Config {
     let args = config::command()
