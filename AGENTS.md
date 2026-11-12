@@ -1,9 +1,10 @@
 ## Spec
 
-The contract is the user-approved Waymark specification: ./spec.md
+The high-level contract is the user-approved Waymark specification: ./spec.md
 
 - When conflict with spec, follow spec.
 - When ambiguous, ask user.
+- For detail, it goes to code comment and docblock.
 
 ### Technical writing
 
