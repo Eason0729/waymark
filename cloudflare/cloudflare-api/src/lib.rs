@@ -4,7 +4,11 @@
 //! callers should inspect Cloudflare's state before deciding whether to retry.
 
 use cloudflare_rest::types as t;
+use std::num::NonZeroU64;
 use uuid::Uuid;
+
+/// Results requested per page; `next_page` accepts at most this many.
+const PAGE_SIZE: NonZeroU64 = NonZeroU64::new(100).unwrap();
 
 /// A Cloudflare API request or response could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -270,7 +274,7 @@ impl Cloudflare {
     /// List non-deleted tunnels, fetching all pages.
     pub async fn tunnels(&self, account_id: &str) -> Result<Vec<Tunnel>, Error> {
         let account = account(account_id)?;
-        let mut page = 1_u32;
+        let mut page = NonZeroU64::MIN;
         let mut all = Vec::new();
         loop {
             let r = self
@@ -282,8 +286,8 @@ impl Cloudflare {
                     None,
                     Some(false),
                     None,
-                    Some(&t::TunnelPageNumber(page.into())),
-                    Some(&t::TunnelPerPage(100.0)),
+                    Some(&t::TunnelPageNumber(page)),
+                    Some(&t::TunnelPerPage(PAGE_SIZE)),
                     None,
                     None,
                     None,
@@ -396,7 +400,7 @@ impl Cloudflare {
         hostname: Option<&str>,
     ) -> Result<Vec<DnsRecord>, Error> {
         let zone = zone(zone_id)?;
-        let mut page = 1_u32;
+        let mut page = NonZeroU64::MIN;
         let mut all = Vec::new();
         loop {
             let r = self
@@ -424,8 +428,8 @@ impl Cloudflare {
                     hostname,
                     None,
                     None,
-                    Some(&t::DnsRecordsPage(page.into())),
-                    Some(&t::DnsRecordsPerPage(100.0)),
+                    Some(&t::DnsRecordsPage(page)),
+                    Some(&t::DnsRecordsPerPage(PAGE_SIZE)),
                     None,
                     None,
                     None,
@@ -560,7 +564,8 @@ fn dns_body(hostname: &str, id: Uuid) -> Result<t::DnsRecordsDnsRecordPost, Erro
         type_: t::DnsRecordsType::Cname,
         content: Some(format!("{id}.cfargotunnel.com")),
         proxied: Some(t::DnsRecordsProxied(true)),
-        ttl: Some(t::DnsRecordsTtl::Variant0(1.0)),
+        // TTL 1 is automatic.
+        ttl: Some(t::DnsRecordsTtl(NonZeroU64::MIN)),
         comment: None,
         priority: None,
         settings: None,

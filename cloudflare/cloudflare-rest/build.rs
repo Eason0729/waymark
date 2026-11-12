@@ -157,6 +157,15 @@ fn project(upstream: &Value) -> Value {
             required.retain(|item| item.as_str() != Some("result"));
         }
     }
+    // Cloudflare rejects `page=1.0`; the schema types pagination as `number`.
+    for name in [
+        "dns-records_page",
+        "dns-records_per_page",
+        "tunnel_page_number",
+        "tunnel_per_page",
+    ] {
+        schemas[name]["type"] = json!("integer");
+    }
     // Cloudflare requires a final catch-all rule without a hostname, although
     // this revision of its schema incorrectly marks hostname as required.
     schemas["tunnel_ingressRule"]["required"] = json!(["service"]);
@@ -164,9 +173,10 @@ fn project(upstream: &Value) -> Value {
         .get("dns-records_ttl")
         .expect("DNS TTL schema")
         .clone();
+    // Cloudflare rejects `"ttl": 1.0`; 1 means automatic, other values are seconds.
     schemas.insert(
         "dns-records_ttl".into(),
-        json!({"description": ttl["description"], "oneOf": ttl["anyOf"]}),
+        json!({"description": ttl["description"], "type": "integer", "minimum": 1, "maximum": 86400}),
     );
     let mut common = schemas["dns-records_dns-record-shared-fields"]["properties"]
         .as_object()

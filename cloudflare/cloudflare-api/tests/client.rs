@@ -59,6 +59,15 @@ fn ok(result: Value) -> Value {
 fn dns(name: &str) -> Value {
     json!({"id":RECORD,"name":name,"type":"CNAME","content":format!("{TUNNEL}.cfargotunnel.com"),"proxied":true,"ttl":1})
 }
+/// Query parameters of the request line; Cloudflare rejects `page=1.0`.
+fn query(request: &str) -> Vec<&str> {
+    let target = request.split(' ').nth(1).unwrap_or_default();
+    target
+        .split_once('?')
+        .map_or("", |(_, q)| q)
+        .split('&')
+        .collect()
+}
 fn body(request: &str) -> Value {
     serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
 }
@@ -88,7 +97,8 @@ async fn creates_remote_tunnel_and_proxied_dns_record() {
     let body = body(&requests[1]);
     assert_eq!(body["name"], "app.example.test");
     assert_eq!(body["content"], format!("{TUNNEL}.cfargotunnel.com"));
-    assert_eq!(body["ttl"].as_f64(), Some(1.0));
+    // Cloudflare rejects `"ttl": 1.0`.
+    assert_eq!(body["ttl"].as_u64(), Some(1));
     assert_eq!(body["proxied"], true);
 }
 
@@ -134,8 +144,9 @@ async fn lists_all_dns_pages_and_filters_exact_hostname() {
     );
     let requests = requests.await.unwrap();
     assert!(requests[0].contains("name.exact=app.example.test"));
-    assert!(requests[0].contains("page=1"));
-    assert!(requests[1].contains("page=2"));
+    assert!(query(&requests[0]).contains(&"page=1"));
+    assert!(query(&requests[0]).contains(&"per_page=100"));
+    assert!(query(&requests[1]).contains(&"page=2"));
 }
 
 #[tokio::test]
@@ -252,8 +263,9 @@ async fn lists_all_tunnel_pages() {
     assert_eq!(tunnels.len(), 101);
     assert_eq!(tunnels[0].status.as_deref(), Some("healthy"));
     let requests = requests.await.unwrap();
-    assert!(requests[0].contains("page=1"));
-    assert!(requests[1].contains("page=2"));
+    assert!(query(&requests[0]).contains(&"page=1"));
+    assert!(query(&requests[0]).contains(&"per_page=100"));
+    assert!(query(&requests[1]).contains(&"page=2"));
 }
 
 #[tokio::test]
