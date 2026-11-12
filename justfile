@@ -57,3 +57,8 @@ image-build:
     docker build --target core --tag waymark-core:local .
     docker build --target edge --tag waymark-edge:local .
 
+# Cross-compiled linux/amd64 and linux/arm64 images; pass e.g. `--push` or `--output ...`.
+image-build-multiarch *args:
+    docker buildx build --platform linux/amd64,linux/arm64 --target core --tag waymark-core:local {{args}} .
+    docker buildx build --platform linux/amd64,linux/arm64 --target edge --tag waymark-edge:local {{args}} .
+

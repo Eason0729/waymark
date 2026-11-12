@@ -1,12 +1,25 @@
 # syntax=docker/dockerfile:1
 # Targets: `core` and `edge`. Both keep their state in /data.
-FROM golang:1.27.3-bookworm AS go
-FROM node:24.18.0-bookworm AS node
+# Builds run on the build host and cross-compile for linux/amd64 and linux/arm64.
+FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm AS go
+FROM --platform=$BUILDPLATFORM node:24.18.0-bookworm AS node
 
-FROM rust:1.97.1-bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates clang libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch \
-    && rm -rf /var/lib/apt/lists/*
+FROM --platform=$BUILDPLATFORM rust:1.97.1-bookworm AS build
+ARG BUILDARCH
+ARG TARGETARCH
+# The Rust target triple is in /rust-target; a foreign target gets a GNU cross toolchain.
+RUN case "$TARGETARCH" in \
+        amd64) rust_target=x86_64-unknown-linux-gnu cross=x86-64 libc=amd64 ;; \
+        arm64) rust_target=aarch64-unknown-linux-gnu cross=aarch64 libc=arm64 ;; \
+        *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && if [ "$TARGETARCH" = "$BUILDARCH" ]; then toolchain=; \
+       else toolchain="gcc-$cross-linux-gnu libc6-dev-$libc-cross"; fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates clang libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch $toolchain \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add --toolchain 1.97.1 "$rust_target" \
+    && echo "$rust_target" > /rust-target
 COPY --from=go /usr/local/go /usr/local/go
 WORKDIR /build
 # TMPDIR lives in the target cache, so each build step creates it first.
@@ -17,7 +30,11 @@ ENV PATH="/usr/local/go/bin:${PATH}" \
     PROTOC_INCLUDE=/usr/include \
     GOMAXPROCS=2 \
     GOFLAGS=-p=2 \
-    GOMODCACHE=/build/target/go-modules
+    GOMODCACHE=/build/target/go-modules \
+    CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
+    CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
 COPY . .
 
 # The dashboard build exports its OpenAPI schema with Cargo, so it runs here.
@@ -32,15 +49,17 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
     && pnpm config set store-dir /build/target/pnpm-store \
     && pnpm --dir dashboard install --frozen-lockfile \
     && pnpm --dir dashboard build \
-    && cargo build --release --locked --package waymark-core --bin core \
-    && cp /build/target/release/core /build/core
+    && cargo build --release --locked --target "$(cat /rust-target)" \
+        --package waymark-core --bin core \
+    && cp "/build/target/$(cat /rust-target)/release/core" /build/core
 
 FROM build AS edge-build
 RUN --mount=type=cache,target=/build/target,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir -p /build/target/scratch \
-    && cargo build --release --locked --package waymark-edge --bin edge \
-    && cp /build/target/release/edge /build/edge
+    && cargo build --release --locked --target "$(cat /rust-target)" \
+        --package waymark-edge --bin edge \
+    && cp "/build/target/$(cat /rust-target)/release/edge" /build/edge
 
 FROM debian:bookworm-slim AS runtime
 ENV WAYMARK_STATE_DIR=/data
