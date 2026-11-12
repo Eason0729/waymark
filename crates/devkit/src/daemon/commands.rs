@@ -44,10 +44,10 @@ pub(crate) async fn serve(
             command.ready().await?;
             for service in services {
                 println!(
-                    "Serving label {} path {} from http://{}",
+                    "Serving label {} path {} from {}",
                     service.label,
                     service.path,
-                    service.address()
+                    service.backend
                 );
             }
             command.disconnected().await

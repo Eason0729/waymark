@@ -1,4 +1,5 @@
 use super::*;
+use config::Backend;
 use std::{fs::File, path::PathBuf};
 use tokio::sync::oneshot;
 use waymark_management::{Core, CoreConfig};
@@ -128,7 +129,7 @@ async fn attach(
 fn service(label: &str, port: u16) -> ServiceConfig {
     ServiceConfig {
         label: label.into(),
-        port,
+        backend: Backend::Port(port),
         path: "/".into(),
         authorization: "public".into(),
     }

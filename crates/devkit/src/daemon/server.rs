@@ -1,6 +1,6 @@
 //! Serialize command attachment, backend inventory updates, and final daemon shutdown.
 use super::{
-    config::ServiceConfig,
+    config::{Backend, ServiceConfig},
     ipc::{self, Command, Response},
     lifecycle::RuntimeDirectory,
 };
@@ -9,7 +9,6 @@ use std::{
     fs::File,
     future::Future,
     io,
-    net::SocketAddr,
     path::{Path, PathBuf},
     pin::Pin,
 };
@@ -199,7 +198,7 @@ struct CommandRegistry {
     events: mpsc::Sender<Event>,
     tasks: TaskTracker,
     commands: BTreeMap<u64, RunningCommand>,
-    backends: BTreeMap<SocketAddr, BackendRef>,
+    backends: BTreeMap<Backend, BackendRef>,
     proxy: Option<Proxy>,
     source: Option<ApplicationSource>,
     next_id: u64,
@@ -351,7 +350,7 @@ fn validate_services(
         for service in &command.services {
             configured.insert(
                 (&service.label, &service.path),
-                (service.port, &service.authorization),
+                (&service.backend, &service.authorization),
             );
         }
     }
@@ -364,7 +363,7 @@ fn validate_services(
         }
         if configured
             .get(&key)
-            .is_some_and(|old| *old != (service.port, &service.authorization))
+            .is_some_and(|old| *old != (&service.backend, &service.authorization))
         {
             return Err(io::Error::other(
                 "service address is already running with different settings",
@@ -376,7 +375,7 @@ fn validate_services(
 fn replace_inventory(
     source: &mut ApplicationSource,
     commands: &BTreeMap<u64, RunningCommand>,
-    backends: &mut BTreeMap<SocketAddr, BackendRef>,
+    backends: &mut BTreeMap<Backend, BackendRef>,
 ) -> io::Result<()> {
     let mut instances = Vec::new();
     let mut used = std::collections::BTreeSet::new();
@@ -385,11 +384,11 @@ fn replace_inventory(
             .services
             .iter()
             .map(|config| {
-                used.insert(config.address());
+                used.insert(config.backend.clone());
                 config.service(
                     backends
-                        .entry(config.address())
-                        .or_insert_with(|| BackendRef::tcp(config.address()))
+                        .entry(config.backend.clone())
+                        .or_insert_with(|| config.backend.connector())
                         .clone(),
                 )
             })
@@ -402,19 +401,19 @@ fn replace_inventory(
     source
         .replace_instances(instances)
         .map_err(io::Error::other)?;
-    backends.retain(|address, _| used.contains(address));
+    backends.retain(|backend, _| used.contains(backend));
     Ok(())
 }
 fn report_ready(
     tasks: &TaskTracker,
     proxy: &Proxy,
     command: &RunningCommand,
-    backends: &BTreeMap<SocketAddr, BackendRef>,
+    backends: &BTreeMap<Backend, BackendRef>,
 ) {
     let services = command
         .services
         .iter()
-        .map(|config| config.service(backends[&config.address()].clone()))
+        .map(|config| config.service(backends[&config.backend].clone()))
         .collect::<io::Result<Vec<_>>>();
     let responses = command.responses.clone();
     let cancel = command.cancellation.clone();

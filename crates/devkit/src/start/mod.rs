@@ -3,7 +3,10 @@
 mod process_tree;
 mod supervisor;
 
-use crate::daemon::{commands, config::ServiceConfig};
+use crate::daemon::{
+    commands,
+    config::{Backend, ServiceConfig},
+};
 use std::{
     ffi::OsString,
     io,
@@ -32,7 +35,7 @@ pub(crate) async fn start(
         .into_iter()
         .map(|(label, program)| ServiceConfig {
             label: label.into(),
-            port: program.port,
+            backend: Backend::Port(program.port),
             path: "/".into(),
             authorization: authorization.clone(),
         })

@@ -100,7 +100,7 @@ async fn main() -> ExitCode {
         } => {
             let service = daemon::config::ServiceConfig {
                 label,
-                port,
+                backend: daemon::config::Backend::Port(port),
                 path: prefix,
                 authorization,
             };

@@ -1,9 +1,6 @@
 //! Local service configuration. These types are not Interconnect messages.
 use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    net::{Ipv4Addr, SocketAddr},
-};
+use std::{fmt, io, net::Ipv4Addr, path::PathBuf};
 use waymark_proxy::{Authorization, BackendRef, Service, ServiceRoute};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -11,7 +8,7 @@ use waymark_proxy::{Authorization, BackendRef, Service, ServiceRoute};
 pub(crate) struct ServiceConfig {
     /// The most specific DNS label of the public hostname under the zone.
     pub label: String,
-    pub port: u16,
+    pub backend: Backend,
     #[serde(default = "root_path")]
     pub path: String,
     #[serde(default = "public")]
@@ -31,13 +28,13 @@ impl ServiceConfig {
         self.authorization
             .parse::<Authorization>()
             .map_err(io::Error::other)?;
-        if self.port == 0 {
-            return Err(io::Error::other("service port must be nonzero"));
+        match &self.backend {
+            Backend::Port(0) => Err(io::Error::other("service port must be nonzero")),
+            Backend::Socket(path) if !path.is_absolute() => {
+                Err(io::Error::other("service socket path must be absolute"))
+            }
+            _ => Ok(()),
         }
-        Ok(())
-    }
-    pub fn address(&self) -> SocketAddr {
-        (Ipv4Addr::LOCALHOST, self.port).into()
     }
     pub fn service(&self, backend: BackendRef) -> io::Result<Service> {
         self.validate()?;
@@ -49,5 +46,29 @@ impl ServiceConfig {
             }],
             backend,
         })
+    }
+}
+
+/// Where the daemon connects for a service: a loopback TCP port or a Unix socket.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Backend {
+    Port(u16),
+    Socket(PathBuf),
+}
+impl Backend {
+    pub fn connector(&self) -> BackendRef {
+        match self {
+            Self::Port(port) => BackendRef::tcp((Ipv4Addr::LOCALHOST, *port).into()),
+            Self::Socket(path) => BackendRef::unix(path.clone()),
+        }
+    }
+}
+impl fmt::Display for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Port(port) => write!(f, "http://{}:{port}", Ipv4Addr::LOCALHOST),
+            Self::Socket(path) => write!(f, "unix:{}", path.display()),
+        }
     }
 }
