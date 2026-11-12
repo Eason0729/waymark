@@ -3,7 +3,7 @@ use std::path::Path;
 use tokio_util::sync::CancellationToken;
 use waymark_interconnect::installation::Installation;
 
-pub(super) async fn start(
+pub(crate) async fn start(
     path: &Path,
     socket: &Path,
     cancellation: CancellationToken,

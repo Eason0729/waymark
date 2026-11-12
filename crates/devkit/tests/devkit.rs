@@ -62,7 +62,7 @@ async fn wait_for_owner(runtime: &Path) -> PathBuf {
 }
 
 #[tokio::test]
-async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_its_installation() {
+async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_its_installation() {
     let directory = directory();
     let runtime = directory.path().join("run");
     std::fs::create_dir(&runtime).unwrap();
@@ -120,11 +120,11 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
                     "proxy",
                     "--port",
                     &port.to_string(),
-                    "--label",
+                    "--domain",
                     &format!("app{port}"),
-                    "--state",
+                    "--state-dir",
                 ])
-                .arg(&state)
+                .arg(directory.path())
                 .env("XDG_RUNTIME_DIR", &runtime)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -156,43 +156,6 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
             & 0o777,
         0o600
     );
-    let config = directory.path().join("waymark.json");
-    let child_pid = directory.path().join("child.pid");
-    std::fs::write(&config, serde_json::to_vec(&json!({"processes":[{"command":["python3","-c","import os,time;open('child.pid','w').write(str(os.getpid()));time.sleep(60)"]}]})).unwrap()).unwrap();
-    let mut local = tokio::process::Command::new(env!("CARGO_BIN_EXE_devkit"))
-        .args(["start", "--config"])
-        .arg(&config)
-        .arg("--state")
-        .arg(&state)
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    attached(&mut local).await;
-    let process_id = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Ok(contents) = std::fs::read_to_string(&child_pid)
-                && let Ok(pid) = contents.parse::<u32>()
-            {
-                break pid;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    signal(local.id().unwrap(), rustix::process::Signal::TERM);
-    assert!(
-        tokio::time::timeout(Duration::from_secs(5), local.wait())
-            .await
-            .unwrap()
-            .unwrap()
-            .success()
-    );
-    #[cfg(target_os = "linux")]
-    assert!(!Path::new(&format!("/proc/{process_id}")).exists());
     for child in commands.iter_mut().take(7) {
         signal(child.id().unwrap(), rustix::process::Signal::TERM);
         assert!(
@@ -240,8 +203,15 @@ async fn concurrent_cli_commands_auto_start_one_daemon_and_last_stop_releases_it
     let spawn = || {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_devkit"));
         command
-            .args(["proxy", "--port", "1300", "--label", "restart", "--state"])
-            .arg(&state)
+            .args([
+                "proxy",
+                "--port",
+                "1300",
+                "--domain",
+                "restart",
+                "--state-dir",
+            ])
+            .arg(directory.path())
             .env("XDG_RUNTIME_DIR", &runtime)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -294,21 +264,4 @@ async fn attached(child: &mut tokio::process::Child) {
         .unwrap()
         .unwrap();
     assert_eq!(line.as_deref(), Some("Starting Devkit services..."));
-}
-
-#[tokio::test]
-async fn devkit_reports_bad_local_process_configuration_before_spawning() {
-    let directory = directory();
-    let config = directory.path().join("waymark.json");
-    std::fs::write(&config, br#"{"processes":[{"command":[],"services":[]}]}"#).unwrap();
-    let result = tokio::process::Command::new(env!("CARGO_BIN_EXE_devkit"))
-        .args(["start", "--config"])
-        .arg(&config)
-        .arg("--state")
-        .arg(directory.path().join("missing.json"))
-        .output()
-        .await
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("a local process needs a command"));
 }

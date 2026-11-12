@@ -76,8 +76,8 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
     let command = || {
         let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_edge"));
         command
-            .args(["start", "--state"])
-            .arg(&path)
+            .args(["start", "--state-dir"])
+            .arg(dir.path())
             .arg("--docker-socket")
             .arg(dir.path().join("missing-docker.sock"))
             .stdout(Stdio::piped())

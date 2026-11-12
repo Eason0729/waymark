@@ -1,6 +1,7 @@
 check: dashboard-check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
+    cargo clippy --package waymark-edge --package waymark-devkit --all-targets --features development --locked -- -D warnings
     cargo test --workspace --locked
     just test-go
 
@@ -30,6 +31,16 @@ core-build: dashboard-build
 
 core-start: core-build
     cargo run --package waymark-core --bin core --locked -- start
+
+edge *args:
+    cargo run --package waymark-edge --bin edge --features development --locked -- {{args}}
+
+devkit *args:
+    cargo run --package waymark-devkit --bin devkit --features development --locked -- {{args}}
+
+# Install Devkit on this machine, with state in ~/.local/share/waymark.
+devkit-install:
+    cargo install --path crates/devkit --locked
 
 image-build:
     docker build --tag waymark-core:local .

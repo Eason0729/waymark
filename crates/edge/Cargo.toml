@@ -1,0 +1,36 @@
+[package]
+name = "waymark-edge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "edge"
+path = "src/main.rs"
+
+[features]
+# Keep state under <workspace>/target/waymark/edge instead of the deployed location.
+development = []
+
+[dependencies]
+clap = { workspace = true, features = ["derive", "env"] }
+tokio.workspace = true
+tokio-util.workspace = true
+waymark-docker.workspace = true
+waymark-http.workspace = true
+waymark-interconnect.workspace = true
+waymark-protocol.workspace = true
+waymark-proxy.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+http.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["process"] }
+waymark-management.workspace = true

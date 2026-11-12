@@ -1,34 +1,31 @@
 [package]
-name = "waymark-cli"
+name = "waymark-devkit"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "edge"
-path = "src/edge.rs"
-
-[[bin]]
 name = "devkit"
-path = "src/devkit.rs"
+path = "src/main.rs"
+
+[features]
+# Keep state under <workspace>/target/waymark/devkit instead of the deployed location.
+development = []
 
 [dependencies]
-clap.workspace = true
-tokio = { workspace = true, features = ["io-std", "process", "signal"] }
+clap = { workspace = true, features = ["derive", "env"] }
+tokio = { workspace = true, features = ["io-std", "process"] }
 waymark-interconnect.workspace = true
 waymark-proxy.workspace = true
-waymark-docker.workspace = true
 waymark-http.workspace = true
 tokio-util = { workspace = true, features = ["codec"] }
 waymark-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-uuid.workspace = true
 futures-util.workspace = true
 rustix.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

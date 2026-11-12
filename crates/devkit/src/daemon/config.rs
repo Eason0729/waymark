@@ -1,9 +1,8 @@
-//! Local process and service configuration. These types are not Interconnect messages.
+//! Local service configuration. These types are not Interconnect messages.
 use serde::{Deserialize, Serialize};
 use std::{
     io,
     net::{Ipv4Addr, SocketAddr},
-    path::PathBuf,
 };
 use waymark_proxy::{Authorization, BackendRef, Service, ServiceRoute};
 
@@ -50,40 +49,5 @@ impl ServiceConfig {
             }],
             backend,
         })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DevkitConfig {
-    pub processes: Vec<LocalProcess>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct LocalProcess {
-    pub command: Vec<String>,
-    #[serde(default)]
-    pub directory: Option<PathBuf>,
-    #[serde(default)]
-    pub services: Vec<ServiceConfig>,
-}
-impl DevkitConfig {
-    pub fn validate(&self) -> io::Result<()> {
-        if self.processes.is_empty() {
-            return Err(io::Error::other("no local processes configured"));
-        }
-        for process in &self.processes {
-            if process
-                .command
-                .first()
-                .is_none_or(|program| program.is_empty())
-            {
-                return Err(io::Error::other("a local process needs a command"));
-            }
-            for service in &process.services {
-                service.validate()?;
-            }
-        }
-        Ok(())
     }
 }

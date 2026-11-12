@@ -33,18 +33,25 @@ pub(crate) struct DaemonCommand {
     write: tokio::net::unix::OwnedWriteHalf,
 }
 impl DaemonCommand {
-    pub async fn start(state: &Path, services: Vec<ServiceConfig>) -> io::Result<Self> {
+    pub async fn start(
+        state: &Path,
+        log_filter: &str,
+        services: Vec<ServiceConfig>,
+    ) -> io::Result<Self> {
         for service in &services {
             service.validate()?;
         }
         let state = std::fs::canonicalize(state)?;
         let directory = RuntimeDirectory::for_installation(&state)?;
         let _lifecycle = directory.lock_lifecycle().await?;
-        let stream = tokio::time::timeout(Duration::from_secs(15), connect(&directory, &state))
-            .await
-            .map_err(|_| {
-                io::Error::other("Devkit daemon did not become available within 15 seconds")
-            })??;
+        let stream = tokio::time::timeout(
+            Duration::from_secs(15),
+            connect(&directory, &state, log_filter),
+        )
+        .await
+        .map_err(|_| {
+            io::Error::other("Devkit daemon did not become available within 15 seconds")
+        })??;
         if !stream
             .peer_cred()
             .is_ok_and(|peer| peer.uid() == rustix::process::getuid().as_raw())
@@ -102,7 +109,11 @@ impl DaemonCommand {
     }
 }
 
-async fn connect(directory: &RuntimeDirectory, state: &Path) -> io::Result<UnixStream> {
+async fn connect(
+    directory: &RuntimeDirectory,
+    state: &Path,
+    log_filter: &str,
+) -> io::Result<UnixStream> {
     loop {
         match UnixStream::connect(directory.socket()).await {
             Ok(stream) => return Ok(stream),
@@ -117,7 +128,7 @@ async fn connect(directory: &RuntimeDirectory, state: &Path) -> io::Result<UnixS
         match owner.try_lock() {
             Ok(()) => {
                 drop(owner);
-                launch(directory, state).await?;
+                launch(directory, state, log_filter).await?;
             }
             Err(std::fs::TryLockError::WouldBlock) => {
                 // An orphaned launcher may have left a daemon still initializing.
@@ -128,7 +139,7 @@ async fn connect(directory: &RuntimeDirectory, state: &Path) -> io::Result<UnixS
         }
     }
 }
-async fn launch(directory: &RuntimeDirectory, state: &Path) -> io::Result<()> {
+async fn launch(directory: &RuntimeDirectory, state: &Path, log_filter: &str) -> io::Result<()> {
     let log_path = directory.0.join("daemon.log");
     let log = OpenOptions::new()
         .create(true)
@@ -138,8 +149,10 @@ async fn launch(directory: &RuntimeDirectory, state: &Path) -> io::Result<()> {
         .open(&log_path)?;
     let mut child = tokio::process::Command::new(std::env::current_exe()?)
         .arg("__daemon")
-        .arg("--state")
-        .arg(state)
+        .arg("--state-dir")
+        .arg(state.parent().expect("state file inside its directory"))
+        .arg("--log")
+        .arg(log_filter)
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -181,7 +194,7 @@ pub(crate) async fn run(state: &Path) -> io::Result<()> {
     let stop = CancellationToken::new();
     let signal_stop = stop.clone();
     let signal = tokio::spawn(async move {
-        let _ = crate::shutdown_signal().await;
+        let _ = waymark_interconnect::installation::shutdown_signal().await;
         signal_stop.cancel();
     });
     let (ready, proxy_ready) = oneshot::channel();

@@ -1,7 +1,12 @@
 //! Installation HTTP exchanges and crash recovery shared by Edge and Devkit.
 //! The state file holds an [`InstallationRecord`] with credentials.
 //! Its separate lock stays held across atomic replacements.
+mod client;
 mod storage;
+pub use client::{
+    development_state_dir, exit, init_logging, install, run_until_shutdown, shutdown_signal,
+    state_file,
+};
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};

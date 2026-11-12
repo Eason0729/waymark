@@ -13,7 +13,7 @@ use waymark_management::{
 };
 
 #[tokio::test]
-async fn both_programs_install_through_core_and_resume_without_a_second_approval() {
+async fn installs_through_core_and_resumes_without_a_second_approval() {
     let core = Core::in_memory(CoreConfig {
         zone: "example.test".into(),
         hostname: "login.example.test".into(),
@@ -74,41 +74,30 @@ async fn both_programs_install_through_core_and_resume_without_a_second_approval
         .join("../../target/client-installation/commands");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
-    for (name, executable) in [
-        ("edge", env!("CARGO_BIN_EXE_edge")),
-        ("devkit", env!("CARGO_BIN_EXE_devkit")),
-    ] {
-        for kind in ["explicit", "xdg", "home", "empty-xdg", "relative-xdg"] {
-            let base = dir.path().join(kind);
-            let home = base.join("home");
-            let xdg = base.join("state");
-            let path = match kind {
-                "explicit" => dir.path().join(format!("{name}.json")),
-                "xdg" => xdg.join("waymark").join(format!("{name}.json")),
-                _ => home
-                    .join(".local/state/waymark")
-                    .join(format!("{name}.json")),
-            };
+    for (name, executable) in [("edge", env!("CARGO_BIN_EXE_edge"))] {
+        #[cfg(not(feature = "development"))]
+        {
+            let unset = tokio::process::Command::new(executable)
+                .args(["install", "--core", &origin])
+                .env_remove("WAYMARK_STATE_DIR")
+                .output()
+                .await
+                .unwrap();
+            assert!(!unset.status.success());
+            assert!(String::from_utf8_lossy(&unset.stderr).contains("WAYMARK_STATE_DIR"));
+        }
+        for kind in ["argument", "environment"] {
+            let state_dir = dir.path().join(kind).join("data");
+            let path = state_dir.join(format!("{name}.json"));
             let command = || {
                 let mut command = tokio::process::Command::new(executable);
                 command
                     .args(["install", "--core", &origin])
-                    .env("HOME", &home)
-                    .env_remove("XDG_STATE_HOME");
-                match kind {
-                    "explicit" => {
-                        command.args(["--state"]).arg(&path);
-                    }
-                    "xdg" => {
-                        command.env("XDG_STATE_HOME", &xdg);
-                    }
-                    "empty-xdg" => {
-                        command.env("XDG_STATE_HOME", "");
-                    }
-                    "relative-xdg" => {
-                        command.env("XDG_STATE_HOME", "relative-state");
-                    }
-                    _ => (),
+                    .env_remove("WAYMARK_STATE_DIR");
+                if kind == "argument" {
+                    command.arg("--state-dir").arg(&state_dir);
+                } else {
+                    command.env("WAYMARK_STATE_DIR", &state_dir);
                 }
                 command
             };
@@ -148,7 +137,7 @@ async fn both_programs_install_through_core_and_resume_without_a_second_approval
                     std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                     0o600
                 );
-                if kind != "explicit" {
+                {
                     assert_eq!(
                         std::fs::metadata(path.parent().unwrap())
                             .unwrap()

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/core", "crates/cli", "crates/protocol", "crates/http", "crates/interconnect", "crates/management", "crates/proxy", "crates/docker", "cloudflare/cloudflare-api", "cloudflare/cloudflare-rest", "cloudflare/cloudflared-sys", "cloudflare/cloudflared"]
+members = ["crates/core", "crates/edge", "crates/devkit", "crates/protocol", "crates/http", "crates/interconnect", "crates/management", "crates/proxy", "crates/docker", "cloudflare/cloudflare-api", "cloudflare/cloudflare-rest", "cloudflare/cloudflared-sys", "cloudflare/cloudflared"]
 resolver = "3"
 
 [workspace.package]

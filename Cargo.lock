@@ -703,6 +703,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
 dependencies = [
  "clap_builder",
+ "clap_derive",
 ]
 
 [[package]]
@@ -715,6 +716,18 @@ dependencies = [
  "anstyle",
  "clap_lex",
  "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
 ]
 
 [[package]]
@@ -4391,32 +4404,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "waymark-cli"
-version = "0.1.0"
-dependencies = [
- "axum",
- "clap",
- "futures-util",
- "http",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "tracing-subscriber",
- "uuid",
- "waymark-docker",
- "waymark-http",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
- "waymark-proxy",
-]
-
-[[package]]
 name = "waymark-core"
 version = "0.1.0"
 dependencies = [
@@ -4452,6 +4439,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "waymark-devkit"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "futures-util",
+ "http",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "waymark-http",
+ "waymark-interconnect",
+ "waymark-management",
+ "waymark-protocol",
+ "waymark-proxy",
+]
+
+[[package]]
 name = "waymark-docker"
 version = "0.1.0"
 dependencies = [
@@ -4473,6 +4483,26 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "waymark-interconnect",
+ "waymark-management",
+ "waymark-protocol",
+ "waymark-proxy",
+]
+
+[[package]]
+name = "waymark-edge"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "clap",
+ "http",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-util",
+ "waymark-docker",
+ "waymark-http",
  "waymark-interconnect",
  "waymark-management",
  "waymark-protocol",
@@ -4516,6 +4546,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "waymark-http",

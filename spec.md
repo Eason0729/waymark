@@ -202,7 +202,8 @@ Ingress and egress use byte-based fair scheduling per IP, with stream rotation w
 
 ## Devkit
 
-`devkit start` runs the configured local processes. `devkit proxy --port 1234` exposes `http://127.0.0.1:1234`.
+`devkit proxy --port 1234 --domain <label>` exposes `http://127.0.0.1:1234` on `<label>.<zone>`.
+`devkit start` run `t3 code`(`t3.<zone>`) and `code-server`(`code.<zone>`).
 
 Both commands share a background daemon per installation. The first command starts it; the daemon stops when the last command ends. It owns the proxy, Interconnect connection, and Cloudflare tunnel connector.
 
