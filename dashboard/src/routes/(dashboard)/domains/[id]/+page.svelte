@@ -7,6 +7,7 @@
 	import { session } from '#lib/session.svelte.js';
 	import { closeDetail, dashboardLists } from '#lib/dashboard.svelte.js';
 	import BusyButton from '#lib/BusyButton.svelte';
+	import ConfirmDialog from '#lib/ConfirmDialog.svelte';
 	import DetailItem from '#lib/DetailItem.svelte';
 	import DetailList from '#lib/DetailList.svelte';
 	import Dialog from '#lib/Dialog.svelte';
@@ -18,13 +19,13 @@
 	const item = $derived(data.value?.domain);
 	const title = $derived(item?.hostname ?? 'Domain');
 	const installationUrl = $derived(item && `/installations/${encodeURIComponent(item.client_id)}`);
+	let confirming = $state(false);
 	const refresh = new Action(async () => {
 		remove.error = '';
 		await invalidate('app:domain');
 	});
 	const remove = new Action(async () => {
-		if (!item || item.active || !window.confirm(`Delete the registration for ${item.hostname}?`))
-			return;
+		if (!item || item.active) return;
 		try {
 			result(
 				await api.DELETE('/web/domains/{id}', { params: { path: { id: item.id }, header: csrf } })
@@ -67,7 +68,14 @@
 			disabled={item.active}
 			label="Delete registration"
 			busyLabel="Deleting…"
-			onclick={() => remove.run()}
+			onclick={() => (confirming = true)}
 		/>
 	{/if}
 </Dialog>
+{#if confirming && item}<ConfirmDialog
+		title="Delete registration"
+		label="Delete"
+		danger
+		onconfirm={() => remove.run()}
+		onclose={() => (confirming = false)}>Delete the registration for {item.hostname}?</ConfirmDialog
+	>{/if}

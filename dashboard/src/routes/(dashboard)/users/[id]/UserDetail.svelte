@@ -6,6 +6,7 @@
 	import { closeDetail, dashboardLists } from '#lib/dashboard.svelte.js';
 	import AccountForm from '#lib/AccountForm.svelte';
 	import BusyButton from '#lib/BusyButton.svelte';
+	import ConfirmDialog from '#lib/ConfirmDialog.svelte';
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
 	import NewPasswordField from '#lib/NewPasswordField.svelte';
 	import SessionList from '#lib/SessionList.svelte';
@@ -20,6 +21,7 @@
 	// svelte-ignore state_referenced_locally
 	let disabled = $state(user.disabled);
 	let password = $state('');
+	let confirming = $state(false);
 	const users = () => dashboardLists(session.user!.id).users;
 
 	async function saveAccess() {
@@ -53,10 +55,6 @@
 		);
 	}
 	const remove = new Action(async () => {
-		if (
-			!window.confirm(`Delete ${user.name}? Their sessions will be revoked. This cannot be undone.`)
-		)
-			return;
 		result(
 			await api.DELETE('/web/users/{user_id}', { params: { path: { user_id: id }, header: csrf } })
 		);
@@ -114,9 +112,17 @@
 				busy={remove.busy}
 				label="Delete user"
 				busyLabel="Deleting…"
-				onclick={() => remove.run()}
+				onclick={() => (confirming = true)}
 			/>
 		</div>
 	</section>
 	<SessionList userId={id} />
 </div>
+{#if confirming}<ConfirmDialog
+		title="Delete user"
+		label="Delete"
+		danger
+		onconfirm={() => remove.run()}
+		onclose={() => (confirming = false)}
+		>Delete {user.name}? Their sessions will be revoked. This cannot be undone.</ConfirmDialog
+	>{/if}

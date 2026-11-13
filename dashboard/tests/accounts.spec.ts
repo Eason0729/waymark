@@ -233,8 +233,11 @@ test('administrators reset MFA and disabling or deletion ends existing sessions'
 	await context.clearCookies();
 	await context.addCookies(adminCookies);
 	await page.goto(`/users/${user.id}`);
-	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Delete user', exact: true }).click();
+	await page
+		.getByRole('dialog', { name: 'Delete user' })
+		.getByRole('button', { name: 'Delete', exact: true })
+		.click();
 	await expect(page).toHaveURL(`${origin}/`);
 	expect((await api(page, `/web/users/${user.id}`)).status).toBe(404);
 });
@@ -244,8 +247,11 @@ test('users revoke sessions and expired sessions return to sign-in', async ({ pa
 	await switchUser(page, 'sessions-user');
 	await page.goto('/account');
 	await expect(page.getByRole('button', { name: 'Revoke session', exact: true })).toBeVisible();
-	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Revoke session', exact: true }).click();
+	await page
+		.getByRole('dialog', { name: 'Revoke session' })
+		.getByRole('button', { name: 'Revoke', exact: true })
+		.click();
 	await expect(page).toHaveURL(new RegExp('/login\\?return_url='));
 	await login(page, 'sessions-user', userPassword);
 	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
@@ -309,8 +315,11 @@ test('administrators can revoke another user’s session', async ({ page, contex
 	await context.addCookies(administrator);
 	await page.goto(`/users/${user.id}`);
 	await expect(page.getByRole('button', { name: 'Revoke session', exact: true })).toBeVisible();
-	page.once('dialog', (dialog) => dialog.accept());
 	await page.getByRole('button', { name: 'Revoke session', exact: true }).click();
+	await page
+		.getByRole('dialog', { name: 'Revoke session' })
+		.getByRole('button', { name: 'Revoke', exact: true })
+		.click();
 	await expect(page.getByRole('button', { name: 'Revoke session', exact: true })).toHaveCount(0);
 	await expect(page.getByRole('heading', { name: user.name, exact: true })).toBeVisible();
 	await context.clearCookies();

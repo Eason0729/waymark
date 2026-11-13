@@ -204,8 +204,31 @@ test('domain registrations enforce access and support inactive deletion', async 
 	await expect(page.getByRole('heading', { name: removable.hostname })).toBeVisible();
 	await page.reload();
 	await expect(page.getByRole('button', { name: 'Delete registration' })).toBeEnabled();
-	page.once('dialog', (dialog) => dialog.accept());
+	// Every way of leaving the confirmation except Delete keeps the registration.
+	const deletions: string[] = [];
+	page.on('request', (request) => {
+		if (request.method() === 'DELETE') deletions.push(request.url());
+	});
+	const confirmation = page.getByRole('dialog', { name: 'Delete registration' });
+	const leave = [
+		() => confirmation.getByRole('button', { name: 'Cancel' }).click(),
+		() => confirmation.getByRole('button', { name: 'Close' }).click(),
+		() => page.keyboard.press('Escape'),
+		() => page.mouse.click(8, 8)
+	];
+	for (const cancel of leave) {
+		await page.getByRole('button', { name: 'Delete registration' }).click();
+		await expect(confirmation).toBeVisible();
+		await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
+		await cancel();
+		await expect(confirmation).toHaveCount(0);
+		// Only the confirmation closes; the drawer stays open.
+		await expect(page.getByRole('heading', { name: removable.hostname })).toBeVisible();
+	}
+	expect(deletions).toEqual([]);
+	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(200);
 	await page.getByRole('button', { name: 'Delete registration' }).click();
+	await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
 	await expect(page).toHaveURL(`${origin}/`);
 	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(404);
 	expect((await api(page, `/web/domains/${removable.id}`, 'DELETE')).status).toBe(204);

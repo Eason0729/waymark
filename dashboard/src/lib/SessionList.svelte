@@ -7,6 +7,7 @@
 	import { currentUser } from './session.svelte';
 	import BusyButton from './BusyButton.svelte';
 	import Card from './Card.svelte';
+	import ConfirmDialog from './ConfirmDialog.svelte';
 	import ListRow from './ListRow.svelte';
 	import StatusBadge from './StatusBadge.svelte';
 
@@ -14,9 +15,9 @@
 	let { userId }: { userId?: string } = $props();
 	// svelte-ignore state_referenced_locally
 	const list = new PagedList<Session>(fetchSessions(userId));
+	/** The session awaiting confirmation. */
+	let confirming = $state<string | null>(null);
 	const revoke = new Action<string>(async (id) => {
-		if (!window.confirm('Revoke this session? If it is yours, you will need to sign in again.'))
-			return;
 		result(
 			await api.DELETE('/web/sessions/{session_id}', {
 				params: { path: { session_id: id }, header: csrf }
@@ -42,9 +43,17 @@
 						disabled={revoke.busy || list.loading}
 						label="Revoke"
 						busyLabel="Revoking…"
-						onclick={() => revoke.run(item.id)}
+						onclick={() => (confirming = item.id)}
 					/>{/if}
 			{/snippet}
 		</ListRow>
 	{/snippet}
 </Card>
+{#if confirming}{@const id = confirming}<ConfirmDialog
+		title="Revoke session"
+		label="Revoke"
+		danger
+		onconfirm={() => revoke.run(id)}
+		onclose={() => (confirming = null)}
+		>If it is yours, you will need to sign in again.</ConfirmDialog
+	>{/if}
