@@ -49,6 +49,8 @@
 }
 * {
 	box-sizing: border-box;
+	/* Pressed controls show their own :active state over their whole area. */
+	-webkit-tap-highlight-color: transparent;
 }
 body {
 	margin: 0;
@@ -87,6 +89,10 @@ button,
 	font-size: 14px;
 	font-weight: 500;
 	cursor: pointer;
+	/* A label is part of the control, not text to select. */
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
 	transition:
 		background 0.15s,
 		opacity 0.15s;
@@ -109,12 +115,18 @@ input:focus-visible {
 .danger:not(:disabled):hover {
 	opacity: 0.9;
 }
+.primary:not(:disabled):active,
+.danger:not(:disabled):active {
+	opacity: 0.8;
+}
 .secondary {
 	background: transparent;
 	border-color: var(--border);
 }
 .secondary:not(:disabled):hover,
-.quiet:not(:disabled):hover {
+.secondary:not(:disabled):active,
+.quiet:not(:disabled):hover,
+.quiet:not(:disabled):active {
 	background: var(--interactive-hover);
 }
 .quiet {
@@ -184,7 +196,8 @@ h2 {
 	color: var(--muted-foreground);
 	background: transparent;
 }
-.icon-button:not(:disabled):hover {
+.icon-button:not(:disabled):hover,
+.icon-button:not(:disabled):active {
 	background: var(--interactive-hover);
 	color: var(--foreground);
 }

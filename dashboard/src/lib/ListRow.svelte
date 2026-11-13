@@ -40,7 +40,14 @@
 		padding: 10px 8px;
 		border-radius: 8px;
 	}
-	.linked:hover {
+	/* A linked row is pressed and highlighted as a whole, like a button. */
+	.linked {
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
+	}
+	.linked:hover,
+	.linked:active {
 		background: var(--interactive-hover);
 	}
 	.main {
