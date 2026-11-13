@@ -1,5 +1,5 @@
 import { api, result } from '#lib/api.js';
-import { loadDetail } from '#lib/detail.js';
+import { loadDetail } from '#lib/detail.svelte.js';
 import type { PageLoad } from './$types';
 
 /** Enabled administrators; Core keeps at least one. */
@@ -20,8 +20,8 @@ async function enabledAdministrators(): Promise<number> {
 	return count;
 }
 
-export const load: PageLoad = ({ params, url }) =>
-	loadDetail(url, async () => {
+export const load = (({ params, url }) => ({
+	detail: loadDetail(url, async () => {
 		const [user, security, administrators] = await Promise.all([
 			api.GET('/web/users/{user_id}', { params: { path: { user_id: params.id } } }).then(result),
 			api.GET('/web/me/security').then(result),
@@ -29,4 +29,5 @@ export const load: PageLoad = ({ params, url }) =>
 		]);
 		const lastAdministrator = user.admin && !user.disabled && administrators <= 1;
 		return { user, security, lastAdministrator };
-	});
+	})
+})) satisfies PageLoad;

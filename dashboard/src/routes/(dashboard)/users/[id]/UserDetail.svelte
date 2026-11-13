@@ -15,12 +15,15 @@
 	let {
 		user,
 		security,
-		lastAdministrator = false
+		lastAdministrator = false,
+		placeholder = false
 	}: {
 		user: User;
 		security: AccountSecurity;
 		/** The only enabled administrator: Core refuses to demote, disable or delete it. */
 		lastAdministrator?: boolean;
+		/** Placeholder values shown while the user loads; nothing is requested. */
+		placeholder?: boolean;
 	} = $props();
 	// svelte-ignore state_referenced_locally
 	const id = user.id;
@@ -139,7 +142,7 @@
 			/>
 		</div>
 	</section>
-	<SessionList userId={id} />
+	<SessionList userId={id} pending={placeholder} />
 </div>
 {#if confirming}<ConfirmDialog
 		title="Delete user"

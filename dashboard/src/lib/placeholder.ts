@@ -1,4 +1,5 @@
 import type {
+	AccountSecurity,
 	DomainRegistration,
 	Installation,
 	OAuthApproval,
@@ -19,6 +20,11 @@ export const placeholderUser: User = {
 	name: 'administrator',
 	admin: false,
 	disabled: false
+};
+
+export const placeholderSecurity: AccountSecurity = {
+	totp_enabled: false,
+	recovery_codes_remaining: 0
 };
 
 export const placeholderInstallation: Installation = {

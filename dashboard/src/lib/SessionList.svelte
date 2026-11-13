@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { placeholderRows } from './placeholder';
+	import { never, placeholderRows } from './placeholder';
 	import { api, csrf, result, type Session } from './api';
 	import { Action } from './action.svelte';
 	import { date } from './format';
@@ -13,9 +13,16 @@
 	import StatusBadge from './StatusBadge.svelte';
 
 	// The list belongs to one user; the caller creates a new instance for another user.
-	let { userId }: { userId?: string } = $props();
+	let {
+		userId,
+		pending = false
+	}: {
+		userId?: string;
+		/** The user is not known yet: only placeholder rows are shown. */
+		pending?: boolean;
+	} = $props();
 	// svelte-ignore state_referenced_locally
-	const list = new PagedList<Session>(fetchSessions(userId));
+	const list = new PagedList<Session>(pending ? never : fetchSessions(userId));
 	/** The session awaiting confirmation. */
 	let confirming = $state<string | null>(null);
 	const revoke = new Action<string>(async (id) => {

@@ -3,7 +3,9 @@
 	import { RefreshCw } from '@lucide/svelte';
 	import { api, ApiError, csrf, result } from '#lib/api.js';
 	import { Action } from '#lib/action.svelte.js';
+	import { StreamedDetail } from '#lib/detail.svelte.js';
 	import { domainStatus } from '#lib/format.js';
+	import { placeholderDomain } from '#lib/placeholder.js';
 	import { session } from '#lib/session.svelte.js';
 	import { closeDetail, dashboardLists } from '#lib/dashboard.svelte.js';
 	import BusyButton from '#lib/BusyButton.svelte';
@@ -16,8 +18,13 @@
 	import type { PageProps } from './$types';
 
 	let { data }: PageProps = $props();
-	const item = $derived(data.value?.domain);
-	const title = $derived(item?.hostname ?? 'Domain');
+	const view = new StreamedDetail(() => data.detail);
+	const loaded = $derived(view.detail?.value);
+	// Until the first detail arrives, placeholder values keep the drawer's layout.
+	const placeholder = $derived(!view.detail);
+	const item = $derived(loaded?.domain ?? (placeholder ? placeholderDomain : null));
+	const installationName = $derived(loaded?.installationName ?? 'Development laptop');
+	const title = $derived(loaded?.domain.hostname ?? 'Domain');
 	const installationUrl = $derived(item && `/installations/${encodeURIComponent(item.client_id)}`);
 	let confirming = $state(false);
 	const refresh = new Action(async () => {
@@ -25,10 +32,11 @@
 		await invalidate('app:domain');
 	});
 	const remove = new Action(async () => {
-		if (!item || item.active) return;
+		const domain = loaded?.domain;
+		if (!domain || domain.active) return;
 		try {
 			result(
-				await api.DELETE('/web/domains/{id}', { params: { path: { id: item.id }, header: csrf } })
+				await api.DELETE('/web/domains/{id}', { params: { path: { id: domain.id }, header: csrf } })
 			);
 		} catch (e) {
 			// The server can observe activity after this drawer was loaded.
@@ -36,10 +44,10 @@
 			throw e;
 		}
 		const domains = dashboardLists(session.user!.id).domains;
-		domains.items = domains.items.filter((domain) => domain.id !== item.id);
+		domains.items = domains.items.filter((entry) => entry.id !== domain.id);
 		await closeDetail();
 	});
-	const busy = $derived(refresh.busy || remove.busy);
+	const busy = $derived(view.loading || refresh.busy || remove.busy);
 </script>
 
 <svelte:head><title>{title} · Waymark</title></svelte:head>
@@ -51,26 +59,26 @@
 			disabled={busy}
 			onclick={() => refresh.run()}><RefreshCw size={16} /></button
 		>{/snippet}
-	<ErrorMessage error={remove.error || data.error} variant="banner" />
-	{#if item}
-		<DetailList {busy}>
-			<DetailItem label="Activity"><StatusBadge {...domainStatus(item)} /></DetailItem>
-			<DetailItem label="Hostname" copy={`https://${item.hostname}`}>{item.hostname}</DetailItem>
-			<DetailItem label="Installation"
-				><a href={installationUrl}>{data.value?.installationName}</a></DetailItem
-			>
-			<DetailItem label="Registration ID" mono copy={item.id}>{item.id}</DetailItem>
-		</DetailList>
-		{#if item.active}<p class="field-hint">Stop the service to delete it.</p>{/if}
-		<BusyButton
-			class="secondary"
-			busy={remove.busy}
-			disabled={item.active}
-			label="Delete registration"
-			busyLabel="Deleting…"
-			onclick={() => (confirming = true)}
-		/>
-	{/if}
+	<ErrorMessage error={remove.error || (view.detail?.error ?? '')} variant="banner" />
+	{#if item}<div class:loading={placeholder} inert={placeholder} aria-hidden={placeholder}>
+			<DetailList {busy}>
+				<DetailItem label="Activity"><StatusBadge {...domainStatus(item)} /></DetailItem>
+				<DetailItem label="Hostname" copy={`https://${item.hostname}`}>{item.hostname}</DetailItem>
+				<DetailItem label="Installation"
+					><a href={installationUrl}>{installationName}</a></DetailItem
+				>
+				<DetailItem label="Registration ID" mono copy={item.id}>{item.id}</DetailItem>
+			</DetailList>
+			{#if item.active}<p class="field-hint">Stop the service to delete it.</p>{/if}
+			<BusyButton
+				class="secondary"
+				busy={remove.busy}
+				disabled={item.active || busy}
+				label="Delete registration"
+				busyLabel="Deleting…"
+				onclick={() => (confirming = true)}
+			/>
+		</div>{/if}
 </Dialog>
 {#if confirming && item}<ConfirmDialog
 		title="Delete registration"

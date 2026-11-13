@@ -6,10 +6,22 @@ export function sessionExpired(error: unknown): boolean {
 	return error instanceof ApiError && error.code === 'session_invalid';
 }
 
+let signingIn: Promise<void> | null = null;
+/**
+ * Go to sign-in, returning to `target`. Several requests can find the session expired at once,
+ * such as a drawer and the page behind it; they share one navigation, and none starts once the
+ * sign-in page is shown.
+ */
+export function goToSignIn(target: URL | Location = window.location): Promise<void> {
+	if (window.location.pathname === '/login') return Promise.resolve();
+	signingIn ??= goto(loginUrl(target)).finally(() => (signingIn = null));
+	return signingIn;
+}
+
 /** The message for a failed request; an expired session goes to sign-in instead. */
 export async function handleError(error: unknown): Promise<string> {
 	if (sessionExpired(error)) {
-		await goto(loginUrl());
+		await goToSignIn();
 		return '';
 	}
 	return message(error);
