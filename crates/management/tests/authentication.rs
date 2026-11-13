@@ -753,6 +753,31 @@ async fn expired_session_does_not_extend_on_use() {
 }
 
 #[tokio::test]
+async fn http_dashboard_reads_its_cookie_beside_non_ascii_application_cookies() {
+    let f = Fixture::new().await;
+    let router = waymark_management::http::router(f.s.clone());
+    // An application under the zone may set `Domain={zone}` cookies with UTF-8 values.
+    let cookie = format!(
+        "app=caf\u{e9}; nameless; waymark_dashboard={}",
+        f.token.as_str()
+    );
+    let request = Request::builder()
+        .uri("/web/me")
+        .header(header::HOST, "login.example.test")
+        .header(
+            header::COOKIE,
+            ::http::HeaderValue::from_bytes(cookie.as_bytes()).unwrap(),
+        )
+        .extension(axum::extract::ConnectInfo(
+            "127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap(),
+        ))
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn http_mfa_flow_requires_the_pending_cookie_and_never_authorizes_with_it() {
     let f = Fixture::new().await;
     let router = waymark_management::http::router(f.s.clone());

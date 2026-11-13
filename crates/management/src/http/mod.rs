@@ -46,14 +46,20 @@ pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> AuthResult<T> {
 pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> AuthResult<Option<String>> {
     let invalid = || AuthError::new(400, "cookie_invalid");
     let mut values = Vec::new();
-    for header in headers.get_all(header::COOKIE) {
-        let header = header.to_str().map_err(|_| invalid())?;
-        let matching = header
-            .split(';')
-            .filter_map(|part| part.trim().split_once('='))
-            .filter(|(key, _)| *key == name)
-            .map(|(_, value)| value.to_owned());
-        values.extend(matching);
+    // Cookies of applications under the zone also arrive here; their bytes need not be ASCII.
+    let pairs = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|header| header.as_bytes().split(|b| *b == b';'))
+        .map(<[u8]>::trim_ascii);
+    for pair in pairs {
+        let Some(at) = pair.iter().position(|b| *b == b'=') else {
+            continue;
+        };
+        if pair[..at].trim_ascii() == name.as_bytes() {
+            let value = std::str::from_utf8(&pair[at + 1..]).map_err(|_| invalid())?;
+            values.push(value.to_owned());
+        }
     }
     if values.len() > 1 {
         return Err(invalid());
