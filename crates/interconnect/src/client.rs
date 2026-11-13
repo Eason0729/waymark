@@ -1,12 +1,23 @@
 //! Generated Interconnect clients using an in-process service or a WebSocket channel.
+//!
+//! A WebSocket channel can outlive its transport without seeing an error: after the host
+//! resumes from suspend, the TCP connection to Core may be half-open. HTTP/2 PINGs detect it,
+//! which fails pending calls with UNAVAILABLE; the next call dials again.
 use crate::installation::{self, Installation};
 use crate::websocket::WebSocketIo;
 use hyper_util::rt::TokioIo;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
-use tokio::net::TcpStream;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+};
 use tokio_tungstenite::{MaybeTlsStream, tungstenite};
 use tonic::transport::{Channel, Endpoint};
 use tower::{Service, ServiceExt, util::BoxCloneSyncService};
@@ -60,30 +71,95 @@ fn validate_url(uri: &http::Uri) -> Result<(), OperationError> {
     Ok(())
 }
 
-/// The upgraded WebSocket as a Tonic transport.
-type WebSocketTransport = TokioIo<WebSocketIo<MaybeTlsStream<TcpStream>>>;
+/// How quickly a WebSocket channel notices a transport that stopped answering.
+#[derive(Clone, Copy)]
+struct Liveness {
+    /// Idle time before the channel sends an HTTP/2 PING.
+    ping_interval: Duration,
+    /// Time a PING may stay unanswered before the channel closes the transport.
+    ping_timeout: Duration,
+    /// Bound on one dial, including token refresh, TCP, TLS and the WebSocket handshake.
+    /// An abandoned refresh is safe to repeat: its `request_id` is saved before it is sent.
+    dial_timeout: Duration,
+}
 
-/// Tonic connector that dials the Interconnect WebSocket with a fixed access token.
-fn websocket_connector(
+/// Tokio timers stop during suspend, so a half-open transport closes within
+/// `ping_interval + ping_timeout` after resume.
+const LIVENESS: Liveness = Liveness {
+    ping_interval: Duration::from_secs(10),
+    ping_timeout: Duration::from_secs(5),
+    dial_timeout: Duration::from_secs(20),
+};
+
+impl Liveness {
+    fn endpoint(self) -> Endpoint {
+        Endpoint::from_static("http://interconnect.invalid")
+            .http2_keep_alive_interval(self.ping_interval)
+            .keep_alive_timeout(self.ping_timeout)
+            .keep_alive_while_idle(true)
+    }
+
+    /// Tonic connector that gives up on a dial after `dial_timeout`.
+    fn connector<D, F, T>(
+        self,
+        dial: D,
+    ) -> impl Service<http::Uri, Response = TokioIo<T>, Error = io::Error, Future: Send + 'static>
+    + Clone
+    + Send
+    + 'static
+    where
+        D: Fn() -> F + Clone + Send + 'static,
+        F: Future<Output = io::Result<T>> + Send + 'static,
+        T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        tower::service_fn(move |_| bounded_dial(self.dial_timeout, dial()))
+    }
+
+    /// A channel that dials on its first call and again after its transport closes.
+    fn lazy_channel<D, F, T>(self, dial: D) -> Channel
+    where
+        D: Fn() -> F + Clone + Send + 'static,
+        F: Future<Output = io::Result<T>> + Send + 'static,
+        T: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        self.endpoint()
+            .connect_with_connector_lazy(self.connector(dial))
+    }
+}
+
+async fn bounded_dial<T>(
+    limit: Duration,
+    dial: impl Future<Output = io::Result<T>>,
+) -> io::Result<TokioIo<T>> {
+    let Ok(transport) = tokio::time::timeout(limit, dial).await else {
+        tracing::warn!("Interconnect dial timed out");
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "interconnect_dial_timeout",
+        ));
+    };
+    transport.map(TokioIo::new)
+}
+
+/// Dial the Interconnect WebSocket with a fixed access token.
+fn dial_websocket(
     url: String,
     access_token: String,
-) -> impl Service<
-    http::Uri,
-    Response = WebSocketTransport,
-    Error = tungstenite::Error,
-    Future: Send + 'static,
+) -> impl Fn() -> futures_util::future::BoxFuture<
+    'static,
+    io::Result<WebSocketIo<MaybeTlsStream<TcpStream>>>,
 > + Clone
 + Send
 + 'static {
-    tower::service_fn(move |_| {
+    move || {
         let url = url.clone();
         let access_token = access_token.clone();
-        async move {
+        Box::pin(async move {
             crate::websocket::dial(&url, &access_token)
                 .await
-                .map(TokioIo::new)
-        }
-    })
+                .map_err(io::Error::other)
+        })
+    }
 }
 
 /// Retain a reconnecting channel; the caller reopens an ended Connect invocation.
@@ -92,9 +168,10 @@ pub fn connect_websocket_lazy(
     access_token: String,
 ) -> Result<InterconnectClient, OperationError> {
     validate_url(&uri)?;
-    let channel = Endpoint::from_static("http://interconnect.invalid")
-        .connect_with_connector_lazy(websocket_connector(uri.to_string(), access_token));
-    Ok(client(channel))
+    Ok(client(LIVENESS.lazy_channel(dial_websocket(
+        uri.to_string(),
+        access_token,
+    ))))
 }
 
 pub async fn connect_websocket(
@@ -104,8 +181,9 @@ pub async fn connect_websocket(
     let url = url.into();
     let uri: http::Uri = url.parse().map_err(|_| invalid_url())?;
     validate_url(&uri)?;
-    let channel: Channel = Endpoint::from_static("http://interconnect.invalid")
-        .connect_with_connector(websocket_connector(url, access_token))
+    let channel: Channel = LIVENESS
+        .endpoint()
+        .connect_with_connector(LIVENESS.connector(dial_websocket(url, access_token)))
         .await
         .map_err(|_| OperationError::new(ErrorCode::Unavailable, "transport_unavailable"))?;
     Ok(client(channel))
@@ -124,15 +202,13 @@ pub async fn connect_installation(
     let installation = Arc::new(tokio::sync::Mutex::new(installation));
     let rejection = RejectionLatch::default();
     let transport_rejection = rejection.clone();
-    let channel = Endpoint::from_static("http://interconnect.invalid").connect_with_connector_lazy(
-        tower::service_fn(move |_| {
-            dial_installation(
-                installation.clone(),
-                url.clone(),
-                transport_rejection.clone(),
-            )
-        }),
-    );
+    let channel = LIVENESS.lazy_channel(move || {
+        dial_installation(
+            installation.clone(),
+            url.clone(),
+            transport_rejection.clone(),
+        )
+    });
     // HTTP/2 otherwise hides an upgrade rejection behind UNAVAILABLE, causing endless retries.
     let service = tower::service_fn(move |request: http::Request<tonic::body::Body>| {
         let channel = channel.clone();
@@ -170,7 +246,7 @@ async fn dial_installation(
     installation: Arc<tokio::sync::Mutex<Installation>>,
     url: Url,
     rejection: RejectionLatch,
-) -> Result<WebSocketTransport, tungstenite::Error> {
+) -> io::Result<WebSocketIo<MaybeTlsStream<TcpStream>>> {
     let access_token = installation
         .lock()
         .await
@@ -181,7 +257,7 @@ async fn dial_installation(
             if matches!(error, installation::Error::Rejected(401 | 403 | 410)) {
                 rejection.set();
             }
-            std::io::Error::other(installation_error(error))
+            io::Error::other(installation_error(error))
         })?;
     let result = crate::websocket::dial(url.as_str(), &access_token.access_token).await;
     match &result {
@@ -195,7 +271,7 @@ async fn dial_installation(
         }
         Err(error) => tracing::warn!(%url, %error, "Could not reach Core's Interconnect WebSocket"),
     }
-    result.map(TokioIo::new)
+    result.map_err(io::Error::other)
 }
 
 /// Set once Core rejects the installation access token; it is never cleared.
@@ -228,3 +304,8 @@ fn access_token_rejected() -> tonic::Status {
 fn installation_error(error: installation::Error) -> OperationError {
     OperationError::new(ErrorCode::Unavailable, error.to_string())
 }
+
+#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
+#[cfg(test)]
+#[path = "tests/client.rs"]
+mod tests;
