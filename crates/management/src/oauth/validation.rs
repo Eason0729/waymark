@@ -32,8 +32,13 @@ pub(super) fn https_url(raw: &str) -> AuthResult<Url> {
     Ok(url)
 }
 
+/// The Client ID Metadata Document draft allows any port; port 443 alone keeps the fetch from
+/// probing other public ports.
 pub(super) fn client_url(raw: &str) -> AuthResult<Url> {
     let url = https_url(raw)?;
+    if url.port_or_known_default() != Some(443) {
+        return Err(AuthError::new(400, "oauth_client_invalid"));
+    }
     let authority = raw.split_once("://").map(|(_, value)| value).unwrap_or("");
     let path_start = authority
         .find(['/', '?', '#'])
@@ -243,9 +248,11 @@ mod tests {
             "https://user@client.example/metadata",
             "https://@client.example/metadata",
             "https://client.example/metadata#fragment",
+            "https://client.example:8443/metadata",
         ] {
             assert!(client_url(client).is_err(), "{client:?}");
         }
+        assert!(client_url("https://client.example:443/metadata").is_ok());
         for uri in [
             "http://example.com/callback",
             "javascript:alert(1)",
