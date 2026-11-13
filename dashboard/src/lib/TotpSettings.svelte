@@ -155,7 +155,7 @@
 	}
 	.qr {
 		width: 200px;
-		margin: 8px 0 16px;
+		margin: 8px auto 16px;
 		padding: 8px;
 		border-radius: 12px;
 		/* Scanners need dark modules on a light background in either theme. */
