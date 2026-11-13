@@ -7,6 +7,8 @@ export class PagedList<T> {
 	items = $state<T[]>([]);
 	next = $state<string | null | undefined>();
 	loading = $state(true);
+	/** The first page has arrived or failed. */
+	settled = $state(false);
 	error = $state('');
 	#fetch: (pageToken?: string) => Promise<Page<T>>;
 
@@ -25,6 +27,7 @@ export class PagedList<T> {
 			this.error = await handleError(e);
 		} finally {
 			this.loading = false;
+			this.settled = true;
 		}
 	}
 }

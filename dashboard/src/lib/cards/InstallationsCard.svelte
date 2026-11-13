@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { placeholderRows } from '../placeholder';
 	import type { Installation } from '../api';
 	import { installationStatus } from '../format';
 	import type { PagedList } from '../paged.svelte';
@@ -9,7 +10,12 @@
 	let { list }: { list: PagedList<Installation> } = $props();
 </script>
 
-<Card title="Installations" {list} empty="No installations">
+<Card
+	placeholder={placeholderRows.installations}
+	title="Installations"
+	{list}
+	empty="No installations"
+>
 	{#snippet row(item)}
 		<ListRow
 			href={`/installations/${encodeURIComponent(item.id)}`}

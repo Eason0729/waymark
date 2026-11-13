@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { placeholderRows } from './placeholder';
 	import { api, csrf, result, type Session } from './api';
 	import { Action } from './action.svelte';
 	import { date } from './format';
@@ -31,7 +32,15 @@
 	}
 </script>
 
-<Card title="Sessions" {list} empty="No sessions" error={revoke.error} busy={revoke.busy} wide>
+<Card
+	placeholder={placeholderRows.sessions}
+	title="Sessions"
+	{list}
+	empty="No sessions"
+	error={revoke.error}
+	busy={revoke.busy}
+	wide
+>
 	{#snippet row(item)}
 		<ListRow title={item.id} mono detail={`${date(item.created_at)} → ${date(item.expires_at)}`}>
 			{#snippet trailing()}

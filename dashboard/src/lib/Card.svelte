@@ -14,7 +14,8 @@
 		actions,
 		error = '',
 		busy = false,
-		wide = false
+		wide = false,
+		placeholder = []
 	}: {
 		title: string;
 		list: PagedList<T>;
@@ -26,10 +27,13 @@
 		/** An action on a row is running; the list does not reload meanwhile. */
 		busy?: boolean;
 		wide?: boolean;
+		/** Rows rendered, blurred, until the first page arrives. */
+		placeholder?: T[];
 	} = $props();
 	const id = $props.id();
 	const count = $derived(list.next ? `${list.items.length}+` : `${list.items.length}`);
-	const firstLoad = $derived(list.loading && !list.items.length);
+	// A refresh keeps showing the previous items, or the empty note.
+	const firstLoad = $derived(!list.settled);
 	const nothing = $derived(!list.items.length && !list.error);
 	onMount(() => {
 		void list.load();
@@ -53,7 +57,9 @@
 	</header>
 	<div class="body">
 		<ErrorMessage error={error || list.error} />
-		{#if firstLoad}<p class="note">Loading…</p>
+		{#if firstLoad}<ul class="loading" inert aria-hidden="true">
+				{#each placeholder as item (item.id)}<li>{@render row(item)}</li>{/each}
+			</ul>
 		{:else if nothing}<p class="note">{empty}</p>
 		{:else}<ul>
 				{#each list.items as item (item.id)}<li>{@render row(item)}</li>{/each}

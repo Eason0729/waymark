@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { placeholderRows } from '../placeholder';
 	import { api, csrf, result, type OAuthApproval } from '../api';
 	import { Action } from '../action.svelte';
 	import { date } from '../format';
@@ -25,7 +26,15 @@
 	}
 </script>
 
-<Card title="MCP access" {list} empty="No approvals" error={revoke.error} busy={revoke.busy} {wide}>
+<Card
+	placeholder={placeholderRows.approvals}
+	title="MCP access"
+	{list}
+	empty="No approvals"
+	error={revoke.error}
+	busy={revoke.busy}
+	{wide}
+>
 	{#snippet row(item)}
 		<ListRow element="article" title={item.client_name} detail={detail(item)}>
 			{#snippet trailing()}

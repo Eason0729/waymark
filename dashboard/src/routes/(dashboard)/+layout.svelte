@@ -5,6 +5,9 @@
 	import { handleError } from '#lib/errors.js';
 	import { currentUser, session } from '#lib/session.svelte.js';
 	import { dashboardLists } from '#lib/dashboard.svelte.js';
+	import { never } from '#lib/placeholder.js';
+	import type { DomainRegistration, Installation, OAuthApproval, User } from '#lib/api.js';
+	import { PagedList } from '#lib/paged.svelte.js';
 	import InstallationsCard from '#lib/cards/InstallationsCard.svelte';
 	import DomainsCard from '#lib/cards/DomainsCard.svelte';
 	import UsersCard from '#lib/cards/UsersCard.svelte';
@@ -14,6 +17,15 @@
 	let error = $state('');
 	// A known user renders at once; the check below only confirms it.
 	const lists = $derived(session.user?.admin ? dashboardLists(session.user.id) : null);
+	// Lists that never load: the cards show placeholder rows until the user is known.
+	const pending = {
+		installationNames: {},
+		installations: new PagedList<Installation>(never),
+		domains: new PagedList<DomainRegistration>(never),
+		users: new PagedList<User>(never),
+		approvals: new PagedList<OAuthApproval>(never)
+	};
+	const shown = $derived(lists ?? (error ? null : pending));
 	onMount(() => {
 		void (async () => {
 			try {
@@ -28,12 +40,13 @@
 <section class="workspace">
 	<h1 class="sr-only">Dashboard</h1>
 	<ErrorMessage {error} variant="banner" />
-	{#if lists}<div class="card-grid">
-			<InstallationsCard list={lists.installations} />
-			<DomainsCard list={lists.domains} installationNames={lists.installationNames} />
-			<UsersCard list={lists.users} />
-			<ApprovalsCard list={lists.approvals} />
-		</div>{/if}
+	<!-- Cards load their list on mount, so real lists replace the placeholders by remounting. -->
+	{#if shown}{#key shown}<div class="card-grid" inert={!lists}>
+				<InstallationsCard list={shown.installations} />
+				<DomainsCard list={shown.domains} installationNames={shown.installationNames} />
+				<UsersCard list={shown.users} />
+				<ApprovalsCard list={shown.approvals} />
+			</div>{/key}{/if}
 </section>
 {#if lists}{@render children()}{/if}
 

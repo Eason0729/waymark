@@ -292,6 +292,12 @@ input:disabled {
 	font-family: ui-monospace, SFMono-Regular, monospace;
 	font-size: 12px;
 }
+/* Content in its real layout with placeholder values while the actual values load. */
+.loading {
+	filter: blur(4px);
+	user-select: none;
+	-webkit-user-select: none;
+}
 .sr-only {
 	position: absolute;
 	width: 1px;

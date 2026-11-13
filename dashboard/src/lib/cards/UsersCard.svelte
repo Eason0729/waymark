@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { placeholderRows } from '../placeholder';
 	import { UserPlus } from '@lucide/svelte';
 	import { api, csrf, result, type User } from '../api';
 	import type { PagedList } from '../paged.svelte';
@@ -29,7 +30,7 @@
 	}
 </script>
 
-<Card title="Users" {list} empty="No users">
+<Card placeholder={placeholderRows.users} title="Users" {list} empty="No users">
 	{#snippet actions()}
 		<button
 			class="icon-button"

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { placeholderRows } from '../placeholder';
 	import type { DomainRegistration } from '../api';
 	import { domainStatus } from '../format';
 	import type { PagedList } from '../paged.svelte';
@@ -12,7 +13,7 @@
 	}: { list: PagedList<DomainRegistration>; installationNames: Record<string, string> } = $props();
 </script>
 
-<Card title="Domains" {list} empty="No domains">
+<Card placeholder={placeholderRows.domains} title="Domains" {list} empty="No domains">
 	{#snippet row(item)}
 		<ListRow
 			href={`/domains/${encodeURIComponent(item.id)}`}
