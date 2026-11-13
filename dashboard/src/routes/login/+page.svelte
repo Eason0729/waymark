@@ -6,6 +6,7 @@
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
 	import Logo from '#lib/Logo.svelte';
 	import VerificationCodeField from '#lib/VerificationCodeField.svelte';
+	import { embeddedBrowser, lineExternalUrl } from '#lib/embedded.js';
 
 	let name = $state('');
 	let password = $state('');
@@ -16,6 +17,17 @@
 	const heading = $derived(challenge ? 'Verify your sign-in' : 'Sign in');
 	const submitLabel = $derived(challenge ? 'Verify and continue' : 'Sign in');
 	const allowRecovery = $derived(!!challenge?.methods.includes('recovery_code'));
+	/** Sign-in is refused inside an in-app browser; the user opens this page elsewhere. */
+	const embedded = embeddedBrowser();
+	let copied = $state(false);
+	async function copyLink() {
+		try {
+			await navigator.clipboard.writeText(page.url.href);
+			copied = true;
+		} catch {
+			copied = false;
+		}
+	}
 
 	async function verify(challenge: Challenge) {
 		const factor = recovery ? { recovery_code: code.trim() } : { totp: code.trim() };
@@ -54,56 +66,68 @@
 	<section class="shell">
 		<div class="panel card">
 			<p class="brand"><Logo size={32} />waymark</p>
-			<h2>{heading}</h2>
-			<form
-				onsubmit={(event) => {
-					event.preventDefault();
-					void submit.run();
-				}}
-			>
-				{#if challenge}
-					<VerificationCodeField
-						id="code"
-						name="code"
-						{allowRecovery}
-						disabled={submit.busy}
-						bind:code
-						bind:recovery
-						onswitch={() => (submit.error = '')}
+			{#if embedded}
+				<h2>Open in your browser</h2>
+				<p class="muted">
+					{embedded}'s built-in browser cannot sign in to Waymark. Open this page in Safari, Chrome,
+					or another browser.
+				</p>
+				{#if embedded === 'LINE'}<a class="button primary" href={lineExternalUrl(page.url)}
+						>Open in browser</a
+					>{/if}
+				<button class="secondary" onclick={copyLink}>{copied ? 'Link copied' : 'Copy link'}</button>
+			{:else}
+				<h2>{heading}</h2>
+				<form
+					onsubmit={(event) => {
+						event.preventDefault();
+						void submit.run();
+					}}
+				>
+					{#if challenge}
+						<VerificationCodeField
+							id="code"
+							name="code"
+							{allowRecovery}
+							disabled={submit.busy}
+							bind:code
+							bind:recovery
+							onswitch={() => (submit.error = '')}
+						/>
+					{:else}
+						<label for="name">Account name</label><input
+							id="name"
+							name="username"
+							bind:value={name}
+							autocomplete="username"
+							required
+							disabled={submit.busy}
+						/>
+						<label for="password">Password</label><input
+							id="password"
+							name="password"
+							type="password"
+							bind:value={password}
+							autocomplete="current-password"
+							required
+							disabled={submit.busy}
+						/>
+					{/if}
+					<ErrorMessage error={submit.error} />
+					<BusyButton
+						class="primary"
+						type="submit"
+						busy={submit.busy}
+						label={submitLabel}
+						busyLabel="Signing in…"
 					/>
-				{:else}
-					<label for="name">Account name</label><input
-						id="name"
-						name="username"
-						bind:value={name}
-						autocomplete="username"
-						required
-						disabled={submit.busy}
-					/>
-					<label for="password">Password</label><input
-						id="password"
-						name="password"
-						type="password"
-						bind:value={password}
-						autocomplete="current-password"
-						required
-						disabled={submit.busy}
-					/>
-				{/if}
-				<ErrorMessage error={submit.error} />
-				<BusyButton
-					class="primary"
-					type="submit"
-					busy={submit.busy}
-					label={submitLabel}
-					busyLabel="Signing in…"
-				/>
-			</form>
-			{#if challenge}<div class="form-links">
-					<button class="quiet" disabled={submit.busy} onclick={backToSignIn}
-						>Back to sign in</button
-					>
-				</div>{/if}
+				</form>
+				{#if challenge}<div class="form-links">
+						<button class="quiet" disabled={submit.busy} onclick={backToSignIn}
+							>Back to sign in</button
+						>
+					</div>{/if}
+			{/if}
 		</div>
 	</section>
 </div>
@@ -152,9 +176,13 @@
 	h2 {
 		font-size: 22px;
 	}
-	.card :global(.primary) {
+	.card :global(.primary),
+	.card > .secondary {
 		width: 100%;
 		margin-top: 24px;
+	}
+	.card > .button + .secondary {
+		margin-top: 8px;
 	}
 	@media (min-width: 1024px) {
 		.shell {

@@ -1,3 +1,4 @@
+import { embeddedBrowser } from '../src/lib/embedded.js';
 import { test, expect, fixture, api, login, totp, output, origin } from './support.js';
 
 test('approval returns through login, names the installation, and survives reload', async ({
@@ -264,4 +265,48 @@ test('detail drawers open over the same dashboard without reloading it', async (
 		[]
 	);
 	expect(lists).toEqual([]);
+});
+
+test('in-app browsers are asked to open the sign-in page in a browser', async ({ page }) => {
+	await page.addInitScript(() =>
+		Object.defineProperty(navigator, 'userAgent', {
+			get: () =>
+				'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/14.17.0'
+		})
+	);
+	await page.goto('/login?return_url=https%3A%2F%2Fapp.waymark.test%2F');
+	await expect(page.getByRole('heading', { name: 'Open in your browser' })).toBeVisible();
+	await expect(page.getByLabel('Account name')).toHaveCount(0);
+	const open = page.getByRole('link', { name: 'Open in browser' });
+	const href = new URL((await open.getAttribute('href'))!);
+	expect(href.searchParams.get('openExternalBrowser')).toBe('1');
+	expect(href.searchParams.get('return_url')).toBe('https://app.waymark.test/');
+	await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
+});
+
+test('in-app browsers are told apart from ordinary browsers', () => {
+	const inApp = {
+		LINE: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/14.17.0',
+		Messenger:
+			'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/MessengerForiOS;FBAV/480.0.0.42.109;FBBV/1;FBDV/iPhone15,2;FBMD/iPhone;FBSN/iOS;FBSV/18.0;FBSS/3;FBCR/;FBID/phone;FBLC/zh_TW;FBOP/5]',
+		// Android
+		'Messenger ':
+			'Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/AP2A.240805.005; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/128.0.6613.127 Mobile Safari/537.36 [FB_IAB/Orca-Android;FBAV/475.0.0.41.109;]',
+		Facebook:
+			'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 [FBAN/FBIOS;FBAV/482.0.0.37.106;FBBV/1;FBDV/iPhone15,2;FBMD/iPhone;FBSN/iOS;FBSV/18.0]',
+		Instagram:
+			'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 350.0.0.0.0 (iPhone15,2; iOS 18_0; zh_TW; zh-Hant; scale=3.00; 1179x2556)'
+	};
+	for (const [app, userAgent] of Object.entries(inApp))
+		expect(embeddedBrowser(userAgent), app).toBe(app.trim());
+	for (const userAgent of [
+		'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+		'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.6723.90 Mobile/15E148 Safari/604.1',
+		'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+		'Mozilla/5.0 (Android 14; Mobile; rv:132.0) Gecko/132.0 Firefox/132.0',
+		'Mozilla/5.0 (Linux; Android 14; SAMSUNG SM-S921B) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/26.0 Chrome/122.0.0.0 Mobile Safari/537.36',
+		'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+		'Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0'
+	])
+		expect(embeddedBrowser(userAgent), userAgent).toBeNull();
 });
