@@ -323,6 +323,48 @@ async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
     upstream.shutdown().await;
 }
 #[tokio::test]
+async fn application_cookies_reach_the_backend_unchanged_without_waymark_cookies() {
+    let upstream = Upstream::start(Router::new().fallback(any(
+        |request: Request<Body>| async move {
+            request
+                .headers()
+                .get("cookie")
+                .map_or(Vec::new(), |v| v.as_bytes().to_vec())
+        },
+    )))
+    .await;
+    let f = Fixture::new(
+        Api::new(user("alice", false)),
+        upstream.backend(),
+        Authorization::User,
+        "/",
+    );
+    let mut request = request("/", None);
+    // A nameless pair and a UTF-8 value are application cookies too.
+    request.headers_mut().insert(
+        "cookie",
+        http::HeaderValue::from_bytes(
+            b"waymark_session=token; app=1; nameless; utf=\xC3\xA9; waymark_dashboard=d",
+        )
+        .unwrap(),
+    );
+    request.headers_mut().append(
+        "cookie",
+        "waymark_login_challenge=c; Waymark_Session=other"
+            .parse()
+            .unwrap(),
+    );
+    let response = f.proxy.handle(request).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        &body[..],
+        b"app=1; nameless; utf=\xC3\xA9; Waymark_Session=other"
+    );
+    f.shutdown().await;
+    upstream.shutdown().await;
+}
+#[tokio::test]
 async fn optional_cookie_distinguishes_invalid_identity_from_unavailable_lookup() {
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
     let f = Fixture::new(

@@ -1,10 +1,12 @@
 //! Service authorization stays local to the proxy.
-use crate::{forwarding::response, streaming::AuthorizationError};
+use crate::{
+    cookies::{SESSION_COOKIE, cookie_pairs, split_cookie},
+    forwarding::response,
+    streaming::AuthorizationError,
+};
 use http::{HeaderMap, StatusCode, header};
 use std::sync::Arc;
 use waymark_protocol::{Authentication, User, authentication::Identity};
-
-const SESSION_COOKIE: &str = "waymark_session";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Authorization {
@@ -116,22 +118,20 @@ fn bearer_token(headers: &HeaderMap) -> Result<Option<Arc<str>>, ()> {
     Ok(Some(Arc::from(token)))
 }
 
+/// The session token, or `Err` for a duplicate or non-UTF-8 session cookie.
+/// Application cookies are not read, so their bytes never reject the request.
 fn session_cookie_token(headers: &HeaderMap) -> Result<Option<Arc<str>>, ()> {
     let mut token: Option<Arc<str>> = None;
-    for cookie in headers.get_all(header::COOKIE) {
-        let cookie = cookie.to_str().map_err(|_| ())?;
-        for value in cookie.split(';').filter_map(session_cookie_value) {
-            if token.replace(Arc::from(value)).is_some() {
-                return Err(());
-            }
+    for (name, value) in cookie_pairs(headers).map(split_cookie) {
+        if name != SESSION_COOKIE.as_bytes() {
+            continue;
+        }
+        let value = std::str::from_utf8(value).map_err(|_| ())?;
+        if token.replace(Arc::from(value)).is_some() {
+            return Err(());
         }
     }
     Ok(token.filter(|t| !t.is_empty()))
-}
-
-fn session_cookie_value(part: &str) -> Option<&str> {
-    let (name, value) = part.trim().split_once('=')?;
-    (name == SESSION_COOKIE).then_some(value)
 }
 
 pub(crate) fn metadata_path(path: &str) -> String {

@@ -24,6 +24,7 @@ use waymark_protocol::{ErrorCode, OperationError, User, validation};
 use crate::{
     Authorization, BackendRef,
     backend::HttpConnector,
+    cookies::{cookie_pairs, is_waymark_cookie, split_cookie},
     streaming::{AuthorizationError, AuthorizedIo, StreamAuthorization, StreamGate},
 };
 
@@ -192,6 +193,7 @@ fn is_identity_header(name: &http::HeaderName) -> bool {
 }
 
 /// Remove identity headers and Waymark credentials the client sent.
+/// Every other cookie reaches the application byte for byte.
 fn strip_waymark_credentials(headers: &mut HeaderMap) {
     let names: Vec<_> = headers
         .keys()
@@ -201,22 +203,14 @@ fn strip_waymark_credentials(headers: &mut HeaderMap) {
     for name in names {
         headers.remove(name);
     }
-    let cookies: Vec<_> = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .map(str::trim)
-        .filter(|v| {
-            v.split_once('=').is_some_and(|(name, _)| {
-                name != "waymark_session" && name != "waymark_login_challenge"
-            })
-        })
-        .map(str::to_owned)
+    let kept: Vec<&[u8]> = cookie_pairs(headers)
+        .filter(|pair| !is_waymark_cookie(split_cookie(pair).0))
         .collect();
+    // Each pair came from a valid header value, so the joined value is valid too.
+    let kept = http::HeaderValue::from_bytes(&kept.join(&b"; "[..]));
     headers.remove(header::COOKIE);
-    if !cookies.is_empty()
-        && let Ok(value) = cookies.join("; ").parse()
+    if let Ok(value) = kept
+        && !value.is_empty()
     {
         headers.insert(header::COOKIE, value);
     }

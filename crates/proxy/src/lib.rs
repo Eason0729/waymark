@@ -3,6 +3,7 @@ mod authentication;
 mod authorization;
 mod backend;
 mod client;
+mod cookies;
 mod forwarding;
 mod local_backends;
 mod response_headers;
