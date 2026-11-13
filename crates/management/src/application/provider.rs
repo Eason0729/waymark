@@ -4,7 +4,7 @@ mod retry;
 mod tunnels;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
     time::Duration,
 };
@@ -60,18 +60,24 @@ impl Core {
         Ok(())
     }
 
-    /// Execute pending provider work in order. Stop at the first failure and retry it later
-    /// with backoff, so later work for the same hostname never overtakes it.
+    /// Execute pending provider work in order. A failed item is retried later with backoff,
+    /// and later work for its hostname waits behind it, so it never overtakes it. Work for
+    /// other hostnames proceeds.
     async fn provider_pass(
         &self,
         retries: &mut BTreeMap<i64, retry::Retry>,
     ) -> Result<(), OperationError> {
+        let mut blocked_hostnames = BTreeSet::new();
         for work in self.0.store.provider_work().await? {
+            if blocked_hostnames.contains(&work.hostname) {
+                continue;
+            }
             if retries
                 .get(&work.id)
                 .is_some_and(|r| r.next > tokio::time::Instant::now())
             {
-                break;
+                blocked_hostnames.insert(work.hostname);
+                continue;
             }
             let outcome = tokio::time::timeout(REQUEST_TIMEOUT, self.execute_provider_work(&work))
                 .await
@@ -84,7 +90,7 @@ impl Core {
                 Err(e) => {
                     tracing::warn!(hostname=%work.hostname,reason=%e.reason,"DNS work will retry");
                     retries.insert(work.id, retry::Retry::failed(retries.get(&work.id)));
-                    break;
+                    blocked_hostnames.insert(work.hostname);
                 }
             }
         }

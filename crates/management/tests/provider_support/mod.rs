@@ -63,6 +63,8 @@ pub struct RemoteState {
     pub lose_dns_reply: bool,
     pub lose_tunnel_reply: bool,
     pub hold_dns_create: Option<Arc<Semaphore>>,
+    /// Hostnames whose DNS record lookup always fails.
+    pub unavailable_hostnames: Vec<String>,
 }
 
 pub struct Remote {
@@ -135,6 +137,9 @@ async fn handle(
                 .split('&')
                 .find_map(|part| part.strip_prefix("name.exact="))
                 .unwrap();
+            if remote.unavailable_hostnames.iter().any(|h| h == hostname) {
+                return lost();
+            }
             return ok(json!(
                 remote
                     .dns

@@ -15,6 +15,25 @@ async fn wait(remote: &Remote, exists: bool) {
     .await
     .unwrap();
 }
+async fn wait_for_record(remote: &Remote, hostname: &str) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if remote
+                .state
+                .lock()
+                .await
+                .dns
+                .iter()
+                .any(|dns| dns["name"] == hostname)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
 #[tokio::test]
 async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tunnel() {
     let remote = Remote::start().await;
@@ -105,6 +124,35 @@ async fn a_slow_provider_call_does_not_delay_route_reads() {
         .unwrap();
     assert_eq!(routes.len(), 1);
     gate.add_permits(1);
+    core.shutdown().await.unwrap();
+}
+#[tokio::test]
+async fn a_failing_hostname_does_not_hold_back_other_dns_work() {
+    let remote = Remote::start().await;
+    remote
+        .state
+        .lock()
+        .await
+        .unavailable_hostnames
+        .push("app.example.test".into());
+    let core = management(None).await;
+    let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
+    let context = CallContext::with_access_token(access_token.access_token);
+    core.start_provider(config(), remote.client.clone())
+        .await
+        .unwrap();
+    for label in ["app", "other"] {
+        core.add_route(
+            context
+                .request(Route {
+                    label: label.into(),
+                })
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    wait_for_record(&remote, "other.example.test").await;
     core.shutdown().await.unwrap();
 }
 #[tokio::test]
