@@ -239,7 +239,13 @@ async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
                     .map_or("-", |v: &http::HeaderValue| v.to_str().unwrap())
                     .to_owned()
             };
-            format!("{}|{}", header("remote-user"), header("x-waymark-admin"))
+            format!(
+                "{}|{}|{}|{}",
+                header("remote-user"),
+                header("x-waymark-admin"),
+                header("remote_user"),
+                header("x_waymark_admin"),
+            )
         },
     )))
     .await;
@@ -248,6 +254,13 @@ async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
         let headers = request.headers_mut();
         headers.insert("remote-user", "mallory".parse().unwrap());
         headers.insert("x-waymark-admin", "true".parse().unwrap());
+        headers.insert("remote_user", "mallory".parse().unwrap());
+        headers.insert("x_waymark_admin", "true".parse().unwrap());
+        // A hop-by-hop header list must not remove the identity the proxy sets.
+        headers.insert(
+            "connection",
+            "remote-user, x-waymark-admin".parse().unwrap(),
+        );
         request
     };
     for (rule, identity, credential, expected) in [
@@ -255,40 +268,50 @@ async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
             Authorization::User,
             user("alice", false),
             COOKIE,
-            "alice|false",
+            "alice|false|-|-",
         ),
         (
             Authorization::Admin,
             user("root", true),
             COOKIE,
-            "root|true",
+            "root|true|-|-",
         ),
         (
             Authorization::NamedUser("bob".into()),
             user("bob", false),
             COOKIE,
-            "bob|false",
+            "bob|false|-|-",
         ),
         (
             Authorization::OptionalUser,
             user("alice", false),
             COOKIE,
-            "alice|false",
+            "alice|false|-|-",
         ),
         (
             Authorization::OptionalUser,
             user("alice", false),
             None,
-            "-|-",
+            "-|-|-|-",
         ),
-        (Authorization::Public, user("alice", false), COOKIE, "-|-"),
+        (
+            Authorization::Public,
+            user("alice", false),
+            COOKIE,
+            "-|-|-|-",
+        ),
         (
             Authorization::Mcp,
             mcp(Some("alice"), true, "app"),
             BEARER,
-            "-|-",
+            "-|-|-|-",
         ),
-        (Authorization::User, user("bad\nname", false), COOKIE, "-|-"),
+        (
+            Authorization::User,
+            user("bad\nname", false),
+            COOKIE,
+            "-|-|-|-",
+        ),
     ] {
         let f = Fixture::new(Api::new(identity), upstream.backend(), rule, "/");
         let response = f.proxy.handle(forged(credential)).await;

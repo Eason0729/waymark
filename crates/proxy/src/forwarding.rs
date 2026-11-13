@@ -184,11 +184,18 @@ const REMOTE_USER: &str = "remote-user";
 /// `true` or `false` beside `Remote-User`.
 const WAYMARK_ADMIN: &str = "x-waymark-admin";
 
+/// Whether a backend may read `name` as an identity header. CGI-style backends map both
+/// `-` and `_` to `_`, so `Remote_User` reaches them as `REMOTE_USER`.
+fn is_identity_header(name: &http::HeaderName) -> bool {
+    let name = name.as_str().replace('_', "-");
+    name.starts_with("x-waymark-") || name == REMOTE_USER
+}
+
 /// Remove identity headers and Waymark credentials the client sent.
 fn strip_waymark_credentials(headers: &mut HeaderMap) {
     let names: Vec<_> = headers
         .keys()
-        .filter(|n| n.as_str().starts_with("x-waymark-") || n.as_str() == REMOTE_USER)
+        .filter(|name| is_identity_header(name))
         .cloned()
         .collect();
     for name in names {
@@ -315,6 +322,7 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
 
 /// Keep the public Host, drop proxy credentials and hop-by-hop headers,
 /// and send an origin-form HTTP/1.1 request to the selected backend.
+/// Hop-by-hop headers go first: the client's `Connection` may name an identity header.
 fn rewrite_for_backend(
     request: &mut Request<Body>,
     forwarding: &Forwarding,
@@ -335,9 +343,9 @@ fn rewrite_for_backend(
     if forwarding.authorization.uses_bearer() {
         request.headers_mut().remove(header::AUTHORIZATION);
     }
+    hop_headers(request.headers_mut(), upgrade);
     strip_waymark_credentials(request.headers_mut());
     set_forwarded_user(request.headers_mut(), user);
-    hop_headers(request.headers_mut(), upgrade);
     request.headers_mut().insert(header::HOST, upstream_host);
     let target = format!(
         "http://backend.invalid{}",
