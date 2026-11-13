@@ -169,10 +169,11 @@ fn lock_start(runtime: &RuntimeDirectory) -> io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::scratch_directory;
 
     #[test]
     fn only_one_start_per_installation() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = scratch_directory();
         let runtime = RuntimeDirectory(directory.path().to_owned());
         let first = lock_start(&runtime).unwrap();
         assert!(lock_start(&runtime).is_err());

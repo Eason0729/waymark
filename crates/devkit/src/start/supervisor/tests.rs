@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::scratch_directory;
 use std::{fs, path::Path};
 
 fn shell(directory: &Path, script: &str) -> Program {
@@ -37,7 +38,7 @@ fn backoff_doubles_to_one_minute() {
 
 #[tokio::test]
 async fn restarts_an_exited_program() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = scratch_directory();
     let program = shell(directory.path(), "echo run >> \"$DIRECTORY/runs\"; exit 3");
     let stop = CancellationToken::new();
     let supervisor = tokio::spawn(supervise(program, Launcher::detect().await, stop.clone()));
@@ -49,7 +50,7 @@ async fn restarts_an_exited_program() {
 
 #[tokio::test]
 async fn stop_ends_descendants_and_steers_the_oom_killer() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = scratch_directory();
     let program = shell(
         directory.path(),
         "sleep 60 & echo $! > \"$DIRECTORY/child\"; \
@@ -83,7 +84,7 @@ async fn each_start_runs_in_its_own_systemd_scope() {
         eprintln!("skipped: no systemd user scopes");
         return;
     }
-    let directory = tempfile::tempdir().unwrap();
+    let directory = scratch_directory();
     let program = shell(
         directory.path(),
         "cat /proc/self/cgroup >> \"$DIRECTORY/cgroups\"; exit 1",

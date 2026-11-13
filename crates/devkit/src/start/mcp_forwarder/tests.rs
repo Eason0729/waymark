@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::scratch_directory;
 use http_body_util::Full;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -43,7 +44,7 @@ async fn get(endpoint: &str, path: &str) -> String {
 
 #[tokio::test]
 async fn forwards_only_the_mcp_path() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = scratch_directory();
     let socket = directory.path().join("t3.sock");
     let backend = echo_backend(&socket).await;
     let forwarder = McpForwarder::bind(&socket).await.unwrap();
@@ -71,7 +72,7 @@ async fn forwards_only_the_mcp_path() {
 
 #[tokio::test]
 async fn reports_an_unreachable_socket_as_bad_gateway() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = scratch_directory();
     let forwarder = McpForwarder::bind(&directory.path().join("missing.sock"))
         .await
         .unwrap();
