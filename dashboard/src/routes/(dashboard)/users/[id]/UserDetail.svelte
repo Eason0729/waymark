@@ -12,7 +12,16 @@
 	import SessionList from '#lib/SessionList.svelte';
 
 	// The form state belongs to one user; the caller creates a new instance for another user.
-	let { user, security }: { user: User; security: AccountSecurity } = $props();
+	let {
+		user,
+		security,
+		lastAdministrator = false
+	}: {
+		user: User;
+		security: AccountSecurity;
+		/** The only enabled administrator: Core refuses to demote, disable or delete it. */
+		lastAdministrator?: boolean;
+	} = $props();
 	// svelte-ignore state_referenced_locally
 	const id = user.id;
 	const self = session.user?.id === id;
@@ -22,6 +31,7 @@
 	let disabled = $state(user.disabled);
 	let password = $state('');
 	let confirming = $state(false);
+	const lastAdministratorHint = 'Keep at least one enabled administrator.';
 	const users = () => dashboardLists(session.user!.id).users;
 
 	async function saveAccess() {
@@ -72,11 +82,22 @@
 <div class="settings-stack">
 	<AccountForm id="access" title="Access" label="Save access" submit={saveAccess}>
 		<label class="checkbox"
-			><input type="checkbox" name="admin" bind:checked={admin} />Administrator</label
+			><input
+				type="checkbox"
+				name="admin"
+				bind:checked={admin}
+				disabled={lastAdministrator}
+			/>Administrator</label
 		>
 		<label class="checkbox"
-			><input type="checkbox" name="disabled" bind:checked={disabled} />Disabled</label
+			><input
+				type="checkbox"
+				name="disabled"
+				bind:checked={disabled}
+				disabled={lastAdministrator}
+			/>Disabled</label
 		>
+		{#if lastAdministrator}<p class="field-hint">{lastAdministratorHint}</p>{/if}
 	</AccountForm>
 	{#if self}<div class="panel settings-card">
 			<h2>Password and second factor</h2>
@@ -106,10 +127,12 @@
 	{/if}
 	<section class="panel settings-card">
 		<h2>Delete user</h2>
+		{#if lastAdministrator}<p class="field-hint">{lastAdministratorHint}</p>{/if}
 		<div class="actions">
 			<BusyButton
 				class="danger"
 				busy={remove.busy}
+				disabled={lastAdministrator}
 				label="Delete user"
 				busyLabel="Deleting…"
 				onclick={() => (confirming = true)}

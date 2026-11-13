@@ -269,6 +269,8 @@ test('detail drawers open over the same dashboard without reloading it', async (
 	const lists: string[] = [];
 	page.on('request', (request) => {
 		const url = new URL(request.url());
+		// The user drawer counts enabled administrators with its own request.
+		if (url.searchParams.get('disabled') === 'false') return;
 		if (/^\/web\/(installations|domains|users|oauth\/approvals)$/.test(url.pathname))
 			lists.push(url.pathname);
 	});

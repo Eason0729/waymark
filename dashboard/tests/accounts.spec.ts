@@ -326,3 +326,31 @@ test('administrators can revoke another user’s session', async ({ page, contex
 	await context.addCookies(member);
 	expect((await api(page, '/web/me')).status).toBe(401);
 });
+
+test('the only enabled administrator cannot be demoted, disabled or deleted', async ({ page }) => {
+	await adminLogin(page);
+	const me = (await api(page, '/web/me')).data as { id: string };
+	type Account = { id: string; admin: boolean; disabled: boolean };
+	const users = (await api(page, '/web/users?page_size=200')).data.items as Account[];
+	const others = users.filter((user) => user.admin && !user.disabled && user.id !== me.id);
+	const setDisabled = async (disabled: boolean) => {
+		for (const user of others)
+			expect((await api(page, `/web/users/${user.id}`, 'PATCH', { disabled })).status).toBe(200);
+	};
+	await setDisabled(true);
+	try {
+		await page.goto(`/users/${me.id}`);
+		const access = page.getByRole('form', { name: 'Access', exact: true });
+		await expect(access.getByLabel('Administrator')).toBeDisabled();
+		await expect(access.getByLabel('Administrator')).toBeChecked();
+		await expect(access.getByLabel('Disabled', { exact: true })).toBeDisabled();
+		await expect(page.getByRole('button', { name: 'Delete user', exact: true })).toBeDisabled();
+		await expect(page.getByText('Keep at least one enabled administrator.').first()).toBeVisible();
+	} finally {
+		await setDisabled(false);
+	}
+	await page.reload();
+	const access = page.getByRole('form', { name: 'Access', exact: true });
+	await expect(access.getByLabel('Administrator')).toBeEnabled();
+	await expect(page.getByRole('button', { name: 'Delete user', exact: true })).toBeEnabled();
+});

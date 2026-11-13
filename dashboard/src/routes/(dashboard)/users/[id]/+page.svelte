@@ -16,5 +16,6 @@
 	{#if data.value}{#key data.value.user.id}<UserDetail
 				user={data.value.user}
 				security={data.value.security}
+				lastAdministrator={data.value.lastAdministrator}
 			/>{/key}{/if}
 </Dialog>
