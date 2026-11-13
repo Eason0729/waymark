@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::scratch_directory;
 use config::Backend;
 use std::{fs::File, path::PathBuf};
 use tokio::sync::oneshot;
@@ -13,9 +14,7 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> (Self, File) {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/d");
-        std::fs::create_dir_all(&root).unwrap();
-        let temporary = tempfile::tempdir_in(root).unwrap();
+        let temporary = scratch_directory();
         let directory = RuntimeDirectory(temporary.path().to_owned());
         let startup = directory.lock_lifecycle().await.unwrap();
         let owner = directory.open_lock("daemon.lock").unwrap();
@@ -281,9 +280,7 @@ async fn ipc_keeps_a_partial_frame_when_another_event_cancels_a_read() {
 
 #[tokio::test]
 async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/d");
-    std::fs::create_dir_all(&root).unwrap();
-    let temporary = tempfile::tempdir_in(root).unwrap();
+    let temporary = scratch_directory();
     let directory = RuntimeDirectory(temporary.path().to_owned());
     let startup = directory.lock_lifecycle().await.unwrap();
     let owner = directory.open_lock("daemon.lock").unwrap();
@@ -346,9 +343,7 @@ async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup(
 
 #[tokio::test]
 async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/d");
-    std::fs::create_dir_all(&root).unwrap();
-    let temporary = tempfile::tempdir_in(root).unwrap();
+    let temporary = scratch_directory();
     let directory = RuntimeDirectory(temporary.path().to_owned());
     let startup = directory.lock_lifecycle().await.unwrap();
     let owner = directory.open_lock("daemon.lock").unwrap();

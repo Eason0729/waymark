@@ -3,6 +3,8 @@
 mod daemon;
 #[cfg(target_os = "linux")]
 mod start;
+#[cfg(test)]
+mod test_support;
 use clap::{Parser, Subcommand};
 use std::{path::PathBuf, process::ExitCode};
 use waymark_interconnect::installation;
