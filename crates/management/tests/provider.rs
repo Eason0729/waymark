@@ -156,6 +156,47 @@ async fn a_failing_hostname_does_not_hold_back_other_dns_work() {
     core.shutdown().await.unwrap();
 }
 #[tokio::test]
+async fn publishing_keeps_a_record_that_is_not_a_cname() {
+    let remote = Remote::start().await;
+    let address = serde_json::json!({
+        "id": "0123456789abcdef0123456789abcdef",
+        "name": "app.example.test",
+        "type": "A",
+        "content": "192.0.2.1",
+        "proxied": false,
+        "ttl": 1,
+    });
+    remote.state.lock().await.dns.push(address.clone());
+    let core = management(None).await;
+    let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
+    let context = CallContext::with_access_token(access_token.access_token);
+    core.start_provider(config(), remote.client.clone())
+        .await
+        .unwrap();
+    for label in ["app", "other"] {
+        core.add_route(
+            context
+                .request(Route {
+                    label: label.into(),
+                })
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    wait_for_record(&remote, "other.example.test").await;
+    let state = remote.state.lock().await;
+    let app: Vec<_> = state
+        .dns
+        .iter()
+        .filter(|dns| dns["name"] == "app.example.test")
+        .collect();
+    assert_eq!(app, [&address]);
+    assert_eq!(state.dns_updates, 0);
+    drop(state);
+    core.shutdown().await.unwrap();
+}
+#[tokio::test]
 async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     let remote = Remote::start().await;
     remote.state.lock().await.lose_tunnel_reply = true;

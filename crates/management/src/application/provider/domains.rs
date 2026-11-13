@@ -32,7 +32,8 @@ impl Provider {
             .dns_records(&self.config.zone_id, Some(hostname))
             .await
             .map_err(provider_error)?;
-        match records.first() {
+        // Waymark only writes CNAME records; any other record at the hostname is not its own.
+        match records.iter().find(|dns| dns.record_type == "CNAME") {
             Some(dns) if matches(dns, hostname, tunnel_id) && dns.proxied == Some(true) => Ok(()),
             Some(dns) => {
                 self.client
@@ -41,13 +42,14 @@ impl Provider {
                     .map_err(provider_error)?;
                 Ok(())
             }
-            None => {
+            None if records.is_empty() => {
                 self.client
                     .create_tunnel_dns_record(&self.config.zone_id, hostname, tunnel)
                     .await
                     .map_err(provider_error)?;
                 Ok(())
             }
+            None => Err(error(ErrorCode::FailedPrecondition, "dns_record_conflict")),
         }
     }
 
