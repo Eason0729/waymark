@@ -13,6 +13,8 @@ use tokio::sync::Semaphore;
 const MAXIMUM_BYTES: usize = 64 * 1024;
 static FETCHES: Semaphore = Semaphore::const_new(8);
 
+/// Failures are logged with their cause; the client only receives the error code.
+#[tracing::instrument(skip_all, fields(client_id = %client_id))]
 pub async fn fetch_client_metadata(client_id: &str) -> AuthResult<OAuthClientMetadata> {
     fetch_document(client_url(client_id)?).await
 }
@@ -20,14 +22,14 @@ pub async fn fetch_client_metadata(client_id: &str) -> AuthResult<OAuthClientMet
 async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> AuthResult<T> {
     let _permit = FETCHES
         .try_acquire()
-        .map_err(|_| AuthError::new(503, "oauth_metadata_unavailable"))?;
+        .map_err(|_| unavailable("too many concurrent fetches"))?;
     tokio::time::timeout(Duration::from_secs(5), async {
         let host = url.host_str().expect("validated host");
         let dns_host = host.trim_start_matches('[').trim_end_matches(']');
         let addresses: Vec<SocketAddr> =
             tokio::net::lookup_host((dns_host, url.port_or_known_default().unwrap()))
                 .await
-                .map_err(|_| unavailable())?
+                .map_err(unavailable)?
                 .take(65)
                 .collect();
         if addresses.is_empty()
@@ -36,15 +38,17 @@ async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Au
                 .iter()
                 .any(|address| !public_address(address.ip()))
         {
-            return Err(AuthError::new(400, "oauth_client_invalid"));
+            return Err(invalid(format_args!(
+                "{host} resolves to no address, too many addresses or a non-public address"
+            )));
         }
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .map_err(|_| unavailable())?
+        .map_err(unavailable)?
         .with_platform_verifier()
-        .map_err(|_| unavailable())?
+        .map_err(unavailable)?
         .with_no_client_auth();
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
@@ -54,30 +58,38 @@ async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Au
             .resolve_to_addrs(host, &addresses)
             .timeout(Duration::from_secs(5))
             .build()
-            .map_err(|_| unavailable())?;
+            .map_err(unavailable)?;
         let response = http
             .get(url)
             .header("accept", "application/json")
             .send()
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(unavailable)?;
         document(response).await
     })
     .await
-    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable("timed out"))?
 }
 
-fn unavailable() -> AuthError {
+fn unavailable(cause: impl std::fmt::Display) -> AuthError {
+    tracing::warn!(%cause, "Client metadata unavailable");
     AuthError::new(503, "oauth_metadata_unavailable")
 }
 
+fn invalid(cause: impl std::fmt::Display) -> AuthError {
+    tracing::warn!(%cause, "Client metadata invalid");
+    AuthError::new(400, "oauth_client_invalid")
+}
+
 async fn document<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> AuthResult<T> {
-    if !response.status().is_success()
-        || response
-            .content_length()
-            .is_some_and(|n| n > MAXIMUM_BYTES as u64)
+    if !response.status().is_success() {
+        return Err(invalid(format_args!("status {}", response.status())));
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAXIMUM_BYTES as u64)
     {
-        return Err(AuthError::new(400, "oauth_client_invalid"));
+        return Err(invalid("document too large"));
     }
     let content_type = response
         .headers()
@@ -91,18 +103,18 @@ async fn document<T: serde::de::DeserializeOwned>(response: reqwest::Response) -
     if content_type != "application/json"
         && !(content_type.starts_with("application/") && content_type.ends_with("+json"))
     {
-        return Err(AuthError::new(400, "oauth_client_invalid"));
+        return Err(invalid(format_args!("content type {content_type:?}")));
     }
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| unavailable())?;
+        let chunk = chunk.map_err(unavailable)?;
         if chunk.len() > MAXIMUM_BYTES - bytes.len() {
-            return Err(AuthError::new(400, "oauth_client_invalid"));
+            return Err(invalid("document too large"));
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| AuthError::new(400, "oauth_client_invalid"))
+    serde_json::from_slice(&bytes).map_err(invalid)
 }
 
 fn public_address(ip: IpAddr) -> bool {

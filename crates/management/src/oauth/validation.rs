@@ -88,32 +88,47 @@ impl OAuthClientMetadata {
 
     pub(crate) fn validate_client(&self, client_id: &str, redirect_uri: &str) -> AuthResult<()> {
         client_url(client_id)?;
-        if self.client_id != client_id
-            || self.redirect_uris.is_empty()
+        let invalid = |cause: &str| {
+            tracing::warn!(client_id, cause, "Client metadata rejected");
+            AuthError::new(400, "oauth_client_invalid")
+        };
+        if self.client_id != client_id {
+            return Err(invalid("client_id differs from the document URL"));
+        }
+        if self.redirect_uris.is_empty()
             || self.redirect_uris.len() > 32
             || !self.redirect_uris.iter().any(|uri| uri == redirect_uri)
-            || self.additional.contains_key("client_secret")
+        {
+            return Err(invalid("redirect_uri is not registered"));
+        }
+        if self.additional.contains_key("client_secret")
             || self.additional.contains_key("client_secret_expires_at")
         {
-            return Err(AuthError::new(400, "oauth_client_invalid"));
+            return Err(invalid("confidential client"));
         }
         for uri in &self.redirect_uris {
             redirect_url(uri)?;
         }
-        if self.token_endpoint_auth_method != "none"
-            || self
-                .grant_types
-                .as_ref()
-                .is_some_and(|types| !types.iter().any(|t| t == "authorization_code"))
+        if self.token_endpoint_auth_method != "none" {
+            return Err(invalid(
+                "token endpoint authentication method none is unsupported",
+            ));
+        }
+        if self
+            .grant_types
+            .as_ref()
+            .is_some_and(|types| !types.iter().any(|t| t == "authorization_code"))
             || self
                 .response_types
                 .as_ref()
                 .is_some_and(|types| !types.iter().any(|t| t == "code"))
-            || self.client_name.as_ref().is_some_and(|name| {
-                name.len() > 200 || name.trim().is_empty() || name.chars().any(char::is_control)
-            })
         {
-            return Err(AuthError::new(400, "oauth_client_invalid"));
+            return Err(invalid("authorization code flow is unsupported"));
+        }
+        if self.client_name.as_ref().is_some_and(|name| {
+            name.len() > 200 || name.trim().is_empty() || name.chars().any(char::is_control)
+        }) {
+            return Err(invalid("client_name is invalid"));
         }
         Ok(())
     }
