@@ -203,6 +203,49 @@ async fn accepted_registration_forwards_body_query_and_application_credentials()
 }
 
 #[tokio::test]
+async fn application_set_cookie_passes_unless_it_names_a_waymark_cookie() {
+    let upstream = Upstream::start(Router::new().fallback(any(|| async {
+        let mut response = http::Response::new(Body::empty());
+        for value in [
+            &b"waymark_session=forged; Domain=example.test"[..],
+            b"app=1; Path=/; HttpOnly",
+            b" waymark_dashboard =forged; Domain=example.test",
+            b"nameless",
+            b"utf=\xC3\xA9",
+            b"waymark_login_challenge=forged; Path=/web/session",
+            b"Waymark_Session=other",
+        ] {
+            response.headers_mut().append(
+                http::header::SET_COOKIE,
+                http::HeaderValue::from_bytes(value).unwrap(),
+            );
+        }
+        response
+    })))
+    .await;
+    let publication = Published::new(upstream.backend()).await;
+    let response = publication.proxy.handle(request("/")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let cookies: Vec<_> = response
+        .headers()
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .map(|v| v.as_bytes())
+        .collect();
+    assert_eq!(
+        cookies,
+        [
+            &b"app=1; Path=/; HttpOnly"[..],
+            b"nameless",
+            b"utf=\xC3\xA9",
+            b"Waymark_Session=other",
+        ]
+    );
+    publication.shutdown().await;
+    upstream.shutdown().await;
+}
+
+#[tokio::test]
 async fn response_streams_before_completion_and_route_removal_closes_it() {
     let (sender, receiver) = mpsc::channel::<Result<Bytes, Infallible>>(2);
     let receiver = Arc::new(Mutex::new(Some(receiver)));

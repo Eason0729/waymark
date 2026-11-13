@@ -281,6 +281,7 @@ impl Proxy {
             response_headers::set_private_cache_control(response.headers_mut(), page_load);
         }
         response_headers::prevent_stream_transformation(response.headers_mut());
+        response_headers::strip_waymark_set_cookies(response.headers_mut());
         if let Some(error) = response.extensions_mut().remove::<AuthorizationError>() {
             return self.denied(&route, &request_uri, error);
         }

@@ -1,4 +1,5 @@
-//! Cache and transformation policy for proxied HTTP responses.
+//! Cache, cookie and transformation policy for proxied HTTP responses.
+use crate::cookies::{is_waymark_cookie, split_cookie};
 
 /// Treat missing Fetch Metadata as a page load.
 pub(crate) fn is_page_load(headers: &http::HeaderMap) -> bool {
@@ -66,5 +67,29 @@ pub(crate) fn prevent_stream_transformation(headers: &mut http::HeaderMap) {
             CACHE_CONTROL,
             http::HeaderValue::from_static("no-transform"),
         );
+    }
+}
+
+/// Drop the application's `Set-Cookie` for a cookie Core sets.
+/// Every other `Set-Cookie` passes byte for byte and in order.
+pub(crate) fn strip_waymark_set_cookies(headers: &mut http::HeaderMap) {
+    use http::header::SET_COOKIE;
+    let kept: Vec<_> = headers
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter(|value| {
+            // The cookie's `name=value` pair comes before its first attribute.
+            let pair = value
+                .as_bytes()
+                .split(|b| *b == b';')
+                .next()
+                .unwrap_or_default();
+            !is_waymark_cookie(split_cookie(pair).0)
+        })
+        .cloned()
+        .collect();
+    headers.remove(SET_COOKIE);
+    for value in kept {
+        headers.append(SET_COOKIE, value);
     }
 }
