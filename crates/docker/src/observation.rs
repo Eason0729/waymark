@@ -267,6 +267,12 @@ fn reader_result(result: Result<Result<(), Error>, tokio::task::JoinError>) -> R
     }
 }
 
+/// Exec and healthcheck events never change a container's routes. A healthcheck emits
+/// several per probe, and each kept event discards the snapshot being read.
+fn affects_inventory(action: &str) -> bool {
+    !action.starts_with("exec_") && !action.starts_with("health_status")
+}
+
 async fn read_events(
     response: reqwest::Response,
     sender: mpsc::Sender<Event>,
@@ -285,7 +291,9 @@ async fn read_events(
                 continue;
             }
             let event: Event = serde_json::from_slice(&line[..end])?;
-            if event.kind != "container" && event.kind != "network" {
+            if (event.kind != "container" && event.kind != "network")
+                || !affects_inventory(&event.action)
+            {
                 continue;
             }
             if event.action.is_empty()

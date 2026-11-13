@@ -67,6 +67,34 @@ async fn an_event_during_initial_inspect_discards_the_stale_snapshot() {
 }
 
 #[tokio::test]
+async fn exec_and_healthcheck_events_keep_the_snapshot() {
+    let engine = Arc::new(Engine::default());
+    engine.put(container("abc", "app", 1));
+    let (entered, release) = engine.pause_inspect();
+    let mut fixture = Fixture::start(engine.clone()).await;
+    tokio::time::timeout(Duration::from_secs(3), entered)
+        .await
+        .unwrap()
+        .unwrap();
+    let time = 1_800_000_000_000_000_000;
+    // The action strings a Docker healthcheck emits for each probe.
+    for action in [
+        "exec_create: /bin/sh -c true",
+        "exec_start: /bin/sh -c true",
+        "exec_die",
+        "health_status: healthy",
+    ] {
+        engine.event("abc", action, time).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.send(()).unwrap();
+    fixture.snapshot().await;
+    fixture.status("app.example.test", StatusCode::OK).await;
+    assert_eq!(engine.lists.load(Ordering::SeqCst), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn stopped_container_disappears_and_same_container_can_restart() {
     let engine = Arc::new(Engine::default());
     engine.put(container("abc", "app", 1));
