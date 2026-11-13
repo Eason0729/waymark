@@ -365,6 +365,57 @@ async fn application_cookies_reach_the_backend_unchanged_without_waymark_cookies
     upstream.shutdown().await;
 }
 #[tokio::test]
+async fn changed_routes_withhold_backends_until_forwarding_is_rebuilt() {
+    let upstream = Upstream::start(Router::new().fallback(any(|| async { "reached" }))).await;
+    let f = Fixture::new(
+        Api::new(user("alice", false)),
+        upstream.backend(),
+        Authorization::Public,
+        "/",
+    );
+    // No Interconnect client runs, so only the inventory writer changes the forwarding.
+    let mut source = crate::ApplicationSource(f.proxy.inner.clone());
+    let replace = |source: &mut crate::ApplicationSource, routes: &[(&str, Authorization)]| {
+        let routes = routes
+            .iter()
+            .map(|(path, authorization)| crate::ServiceRoute {
+                path: (*path).into(),
+                authorization: authorization.clone(),
+            })
+            .collect();
+        source
+            .replace_instances(vec![crate::ApplicationInstance {
+                instance_id: "replacement".into(),
+                services: vec![crate::Service {
+                    label: "app".into(),
+                    routes,
+                    backend: upstream.backend(),
+                }],
+            }])
+            .unwrap();
+    };
+    replace(&mut source, &[("/", Authorization::Public)]);
+    let response = f.proxy.handle(request("/", None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    replace(&mut source, &[("/", Authorization::Admin)]);
+    let response = f.proxy.handle(request("/", None)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // An added path would otherwise be served through the public `/`.
+    replace(
+        &mut source,
+        &[
+            ("/", Authorization::Public),
+            ("/admin", Authorization::Admin),
+        ],
+    );
+    let response = f.proxy.handle(request("/admin", None)).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(source);
+    f.shutdown().await;
+    upstream.shutdown().await;
+}
+
+#[tokio::test]
 async fn optional_cookie_distinguishes_invalid_identity_from_unavailable_lookup() {
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
     let f = Fixture::new(

@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use waymark_protocol::{ErrorCode, OperationError, validation};
 
-use crate::{BackendRef, Inner, ServiceRoute};
+use crate::{BackendRef, Inner, ServiceRoute, forwarding::Forwarding};
 
 /// Requested label and routes, paired with their local backend before acceptance.
 /// The backend is local configuration and is never serialized into Interconnect messages.
@@ -93,6 +93,21 @@ fn add_backend(
     Ok(())
 }
 
+/// Whether `label` forwards exactly `routes`: the same paths with the same authorization.
+fn routes_unchanged(
+    forwarding: &BTreeMap<(String, String), Arc<Forwarding>>,
+    label: &str,
+    routes: &[ServiceBackends],
+) -> bool {
+    let current: Vec<_> = forwarding.iter().filter(|((l, _), _)| l == label).collect();
+    current.len() == routes.len()
+        && current.iter().all(|((_, path), forwarding)| {
+            routes
+                .iter()
+                .any(|r| r.route.path == *path && r.route.authorization == forwarding.authorization)
+        })
+}
+
 impl ApplicationSource {
     pub fn replace_instances(
         &mut self,
@@ -161,10 +176,13 @@ impl ApplicationSource {
         if routing.stopped {
             return Err(crate::proxy_stopped());
         }
-        // Removed executions stop immediately; the client rebuilds changed configuration.
+        // Removed executions stop immediately. A label whose routes changed keeps no backends
+        // until the client rebuilds its forwarding; otherwise a backend would be reachable by
+        // the previous authorization, or through a shorter path of the previous routes.
         for ((label, path), forwarding) in &routing.forwarding {
             let backends = next
                 .get(label)
+                .filter(|routes| routes_unchanged(&routing.forwarding, label, routes))
                 .and_then(|rs| rs.iter().find(|r| r.route.path == *path))
                 .map(|r| r.backends.clone())
                 .unwrap_or_default();
