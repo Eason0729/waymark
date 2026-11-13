@@ -4537,6 +4537,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",

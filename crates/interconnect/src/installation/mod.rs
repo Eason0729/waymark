@@ -330,6 +330,23 @@ fn transport(error: impl std::error::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn hangup_requests_shutdown() {
+        use futures_util::FutureExt;
+        let signal = shutdown_signal();
+        tokio::pin!(signal);
+        // The first poll installs the handlers, so SIGHUP no longer ends the test process.
+        assert!((&mut signal).now_or_never().is_none());
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::HUP)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), signal)
+            .await
+            .expect("SIGHUP requests shutdown")
+            .unwrap();
+    }
+
     #[test]
     fn core_url_and_state_identity_are_checked_before_network_requests() {
         let root =

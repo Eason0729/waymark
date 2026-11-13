@@ -74,7 +74,7 @@ async fn approve_and_confirm(core: &str, path: &Path) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-/// On SIGINT or SIGTERM, cancel `work` and still wait for it to finish cleanly.
+/// On a shutdown signal, cancel `work` and still wait for it to finish cleanly.
 pub async fn run_until_shutdown(
     work: impl Future<Output = Result<(), Box<dyn std::error::Error>>>,
     cancellation: &CancellationToken,
@@ -89,15 +89,18 @@ pub async fn run_until_shutdown(
     }
 }
 
-/// Wait for SIGINT, or SIGTERM on Unix.
+/// Wait for SIGINT, or on Unix SIGTERM or SIGHUP.
+/// A closed terminal sends SIGHUP; its default action would skip the caller's cleanup.
 pub async fn shutdown_signal() -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let mut terminated =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut terminated = signal(SignalKind::terminate())?;
+        let mut hung_up = signal(SignalKind::hangup())?;
         tokio::select! {
             result = tokio::signal::ctrl_c() => result,
             _ = terminated.recv() => Ok(()),
+            _ = hung_up.recv() => Ok(()),
         }
     }
     #[cfg(not(unix))]
