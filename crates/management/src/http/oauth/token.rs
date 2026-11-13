@@ -12,7 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use http::{HeaderMap, StatusCode, header};
+use http::{HeaderMap, Method, StatusCode, header};
 use serde_json::json;
 
 pub(in crate::http) fn router(core: Core) -> Router {
@@ -32,9 +32,13 @@ async fn limits(State(core): State<Core>, request: Request, next: Next) -> Respo
     limited(&core, request, next, false).await
 }
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
-    // `limits` already refused a request without a peer address.
+    // `limits` already refused a request without a peer address. A token request opens an
+    // authentication transaction before it can tell an unknown code apart.
+    let path = request.uri().path();
+    let signs_in =
+        path == "/oauth/authorize" || path == "/oauth/token" && request.method() == Method::POST;
     let budget = match waymark_http::client_ip(&request) {
-        Some(ip) if request.uri().path() == "/oauth/authorize" => core.0.limiter.sso(ip),
+        Some(ip) if signs_in => core.0.limiter.sso(ip),
         _ => Ok(()),
     };
     let mut response = if let Err(e) = budget {

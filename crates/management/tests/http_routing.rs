@@ -192,7 +192,7 @@ async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
     core.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn the_sign_in_budget_limits_installation_and_oauth_authorization_requests() {
+async fn the_sign_in_budget_limits_installation_and_oauth_requests() {
     use waymark_http::{Budget, RateLimitConfig, RateLimiter};
     let config = RateLimitConfig {
         sso_ip: Budget {
@@ -216,6 +216,7 @@ async fn the_sign_in_budget_limits_installation_and_oauth_authorization_requests
     for (method, path, peer) in [
         ("POST", "/interconnect/install", "192.0.2.1:1234"),
         ("GET", "/oauth/authorize", "192.0.2.2:1234"),
+        ("POST", "/oauth/token", "192.0.2.3:1234"),
     ] {
         let mut statuses = Vec::new();
         for _ in 0..2 {
