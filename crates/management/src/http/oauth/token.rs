@@ -32,7 +32,14 @@ async fn limits(State(core): State<Core>, request: Request, next: Next) -> Respo
     limited(&core, request, next, false).await
 }
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
-    let mut response = if valid_host(request.headers(), &core.0.config.hostname) {
+    // `limits` already refused a request without a peer address.
+    let budget = match waymark_http::client_ip(&request) {
+        Some(ip) if request.uri().path() == "/oauth/authorize" => core.0.limiter.sso(ip),
+        _ => Ok(()),
+    };
+    let mut response = if let Err(e) = budget {
+        e.response().into_response()
+    } else if valid_host(request.headers(), &core.0.config.hostname) {
         next.run(request).await
     } else {
         oauth_error(AuthError::new(400, "invalid_request"))

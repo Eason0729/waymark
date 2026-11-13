@@ -21,7 +21,10 @@ pub struct RateLimitConfig {
     pub global: Budget,
     pub authenticated: Budget,
     pub unauthenticated: Budget,
+    /// Requests that create a pending authentication record: sign-in, installation requests
+    /// and OAuth authorization, from all addresses together.
     pub sso_global: Budget,
+    /// The same requests from one IP address.
     pub sso_ip: Budget,
 }
 fn budget(amount: u64, seconds: u64, burst: u64) -> Budget {
@@ -214,6 +217,7 @@ impl RateLimiter {
             ip,
         })
     }
+    /// Charge one request against the `sso_global` and `sso_ip` budgets.
     pub fn sso(&self, ip: IpAddr) -> Result<(), RateLimitError> {
         let now = Instant::now();
         let mut state = self.0.state.lock().expect("rate limits");

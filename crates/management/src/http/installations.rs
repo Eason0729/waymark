@@ -38,7 +38,14 @@ pub(super) struct Decision {
 }
 
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
-    let mut response = if valid_host(request.headers(), &core.0.config.hostname) {
+    // `limits` already refused a request without a peer address.
+    let budget = match waymark_http::client_ip(&request) {
+        Some(ip) if request.uri().path() == "/interconnect/install" => core.0.limiter.sso(ip),
+        _ => Ok(()),
+    };
+    let mut response = if let Err(e) = budget {
+        e.response().into_response()
+    } else if valid_host(request.headers(), &core.0.config.hostname) {
         next.run(request).await
     } else {
         AuthError::new(400, "host_invalid").into_response()

@@ -191,3 +191,51 @@ async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
     }
     core.shutdown().await.unwrap();
 }
+#[tokio::test]
+async fn the_sign_in_budget_limits_installation_and_oauth_authorization_requests() {
+    use waymark_http::{Budget, RateLimitConfig, RateLimiter};
+    let config = RateLimitConfig {
+        sso_ip: Budget {
+            amount: 1,
+            window: std::time::Duration::from_secs(60),
+            burst: 1,
+        },
+        ..Default::default()
+    };
+    let core = waymark_management::Core::in_memory_with_limiter(
+        waymark_management::CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        RateLimiter::new(config),
+    )
+    .await
+    .unwrap();
+    let router = waymark_management::http::router(core.clone());
+    // Each path uses its own address, so only its own requests spend that address's budget.
+    for (method, path, peer) in [
+        ("POST", "/interconnect/install", "192.0.2.1:1234"),
+        ("GET", "/oauth/authorize", "192.0.2.2:1234"),
+    ] {
+        let mut statuses = Vec::new();
+        for _ in 0..2 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("host", "login.example.test")
+                        .extension(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            statuses.push(response.status());
+        }
+        assert_ne!(statuses[0], StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(statuses[1], StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+    core.shutdown().await.unwrap();
+}
