@@ -55,11 +55,11 @@
 	{#if item}
 		<DetailList {busy}>
 			<DetailItem label="Activity"><StatusBadge {...domainStatus(item)} /></DetailItem>
-			<DetailItem label="Hostname">{item.hostname}</DetailItem>
+			<DetailItem label="Hostname" copy={`https://${item.hostname}`}>{item.hostname}</DetailItem>
 			<DetailItem label="Installation"
 				><a href={installationUrl}>{data.value?.installationName}</a></DetailItem
 			>
-			<DetailItem label="Registration ID" mono>{item.id}</DetailItem>
+			<DetailItem label="Registration ID" mono copy={item.id}>{item.id}</DetailItem>
 		</DetailList>
 		{#if item.active}<p class="field-hint">Stop the service to delete it.</p>{/if}
 		<BusyButton

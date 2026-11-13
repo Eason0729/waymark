@@ -290,6 +290,34 @@ test('detail drawers open over the same dashboard without reloading it', async (
 	expect(lists).toEqual([]);
 });
 
+test('detail values copy their text and stay on one line', async ({ page, context }) => {
+	await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+	await page.setViewportSize({ width: 390, height: 844 });
+	const [domain] = fixture().registrations;
+	await page.goto(`/domains/${domain.id}`);
+	await login(page);
+	const drawer = page.getByRole('dialog', { name: domain.hostname });
+	await drawer.getByRole('button', { name: domain.hostname, exact: true }).click();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+		`https://${domain.hostname}`
+	);
+	await expect(drawer.getByRole('status').filter({ hasText: 'Copied' })).toHaveCount(1);
+	const id = drawer.getByRole('button', { name: domain.id, exact: true });
+	await id.click();
+	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(domain.id);
+	// A long value takes its own line, unbroken, and is cut short instead of overflowing.
+	const value = id.locator('.value');
+	const lines = await value.evaluate((element) => element.getClientRects().length);
+	expect(lines).toBe(1);
+	expect(
+		await drawer.evaluate((element) => {
+			const body = element.querySelector('.dialog-body')!;
+			return body.scrollWidth <= body.clientWidth;
+		})
+	).toBe(true);
+	await page.screenshot({ path: `${output}domain-copy-mobile.png` });
+});
+
 test('in-app browsers are asked to open the sign-in page in a browser', async ({ page }) => {
 	await page.addInitScript(() =>
 		Object.defineProperty(navigator, 'userAgent', {

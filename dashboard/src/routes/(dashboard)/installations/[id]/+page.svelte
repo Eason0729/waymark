@@ -21,11 +21,18 @@
 	{#if item}
 		<DetailList>
 			<DetailItem label="Status"><StatusBadge {...installationStatus(item)} /></DetailItem>
-			<DetailItem label="Installation ID" mono>{item.id}</DetailItem>
-			<DetailItem label="Client ID" mono>{item.client_id ?? '—'}</DetailItem>
-			<DetailItem label="Created">{date(item.created_at)}</DetailItem>
-			<DetailItem label="Approved">{date(item.approved_at)}</DetailItem>
-			{#if pending}<DetailItem label="Expires">{date(item.expires_at)}</DetailItem>{/if}
+			<DetailItem label="Installation ID" mono copy={item.id}>{item.id}</DetailItem>
+			{#if item.client_id}<DetailItem label="Client ID" mono copy={item.client_id}
+					>{item.client_id}</DetailItem
+				>
+			{:else}<DetailItem label="Client ID" mono>—</DetailItem>{/if}
+			<DetailItem label="Created" copy={date(item.created_at)}>{date(item.created_at)}</DetailItem>
+			<DetailItem label="Approved" copy={date(item.approved_at)}
+				>{date(item.approved_at)}</DetailItem
+			>
+			{#if pending}<DetailItem label="Expires" copy={date(item.expires_at)}
+					>{date(item.expires_at)}</DetailItem
+				>{/if}
 		</DetailList>
 		{#if pending}<a class="button primary" href={reviewUrl}>Review request</a>{/if}
 	{/if}

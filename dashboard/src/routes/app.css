@@ -272,6 +272,8 @@ input:disabled {
 
 /* Approval pages */
 .approval-shell {
+	/* Fills the line: unbroken detail values would otherwise widen it past the viewport. */
+	width: 100%;
 	max-width: 630px;
 	margin: auto;
 	padding: 48px 24px 72px;
