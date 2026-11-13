@@ -9,7 +9,8 @@ use crate::{
 use subtle::ConstantTimeEq;
 
 impl Core {
-    /// The HTTP adapter validates the client document. Core verifies all code bindings before
+    /// Fetches no client document: the authorization request validated it, and the code binds
+    /// that client, redirect URI and PKCE challenge. Core verifies every binding before
     /// committing token issuance.
     pub async fn exchange_oauth_code(
         &self,

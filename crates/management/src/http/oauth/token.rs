@@ -3,7 +3,7 @@ use super::super::{limited, valid_host};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult},
-    oauth::{OAuthTokenRequest, OAuthTokenResponse, fetch_client_metadata},
+    oauth::{OAuthTokenRequest, OAuthTokenResponse},
 };
 use axum::{
     Form, Json, Router,
@@ -81,23 +81,7 @@ async fn exchange_request(
     if headers.contains_key(header::AUTHORIZATION) {
         return Err(AuthError::new(401, "invalid_client"));
     }
-    if request.grant_type != "authorization_code" {
-        return Err(AuthError::new(400, "unsupported_grant_type"));
-    }
-    let metadata = fetch_client_metadata(&request.client_id)
-        .await
-        .map_err(client_error)?;
-    metadata
-        .validate_client(&request.client_id, &request.redirect_uri)
-        .map_err(client_error)?;
     core.exchange_oauth_code(&request).await
-}
-fn client_error(error: AuthError) -> AuthError {
-    if error.status >= 500 {
-        AuthError::new(503, "temporarily_unavailable")
-    } else {
-        AuthError::new(401, "invalid_client")
-    }
 }
 fn oauth_error(error: AuthError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);

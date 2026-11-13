@@ -477,6 +477,65 @@ async fn http_requires_sso_binding_csrf_and_rejects_untrusted_metadata_without_r
 }
 
 #[tokio::test]
+async fn token_endpoint_redeems_a_code_without_fetching_the_client_document() {
+    use sha2::Digest;
+    let f = Fixture::new(None).await;
+    let verifier = "v".repeat(43);
+    let mut authorization = request();
+    authorization.code_challenge =
+        data_encoding::BASE64URL_NOPAD.encode(&sha2::Sha256::digest(verifier.as_bytes()));
+    let consent = f
+        .core
+        .request_oauth_consent(authorization.clone(), metadata())
+        .await
+        .unwrap();
+    let decision = f
+        .core
+        .decide_oauth_consent(&f.admin, &consent.binding_token, &consent.id, true)
+        .await
+        .unwrap();
+    let code = query(&decision.redirect_url, "code");
+    // `client.example` serves no client document, so the exchange succeeds only without a fetch.
+    let exchange = |client_id: &str| {
+        let mut form = reqwest::Url::parse("https://login.example.test/").unwrap();
+        form.query_pairs_mut()
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("client_id", client_id)
+            .append_pair("code", &code)
+            .append_pair("redirect_uri", &authorization.redirect_uri)
+            .append_pair("resource", &authorization.resource)
+            .append_pair("code_verifier", &verifier);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/oauth/token")
+            .header("host", "login.example.test")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.query().unwrap().to_owned()))
+            .unwrap();
+        request.extensions_mut().insert(axum::extract::ConnectInfo(
+            "127.0.0.1:54321".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        async {
+            let response = waymark_management::http::router(f.core.clone())
+                .oneshot(request)
+                .await
+                .unwrap();
+            let status = response.status();
+            let body: Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            (status, body)
+        }
+    };
+    let (status, body) = exchange("https://other.example/metadata.json").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_grant");
+    let (status, body) = exchange(&authorization.client_id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["token_type"], "Bearer");
+}
+
+#[tokio::test]
 async fn code_and_pending_consent_expire_independently() {
     let f = Fixture::new(None).await;
     let decided = f.consent().await;
