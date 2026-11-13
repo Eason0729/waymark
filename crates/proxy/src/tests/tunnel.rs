@@ -14,10 +14,13 @@ use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::StatusCode;
 use std::{
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use waymark_management::{AssignedTunnel, Core, CoreConfig};
 
 struct Fixture {
@@ -26,6 +29,8 @@ struct Fixture {
     proxy: Proxy,
     _source: ApplicationSource,
     upstream: Upstream,
+    /// Lets the upstream `/chat` response send its second event.
+    second_chat_event: Arc<Notify>,
 }
 impl Fixture {
     async fn new(tunnel: Option<AssignedTunnel>) -> Self {
@@ -40,59 +45,63 @@ impl Fixture {
         .await
         .unwrap();
         let access_token = core.bootstrap_local("client", tunnel).await.unwrap();
-        let upstream = Upstream::start(Router::new().fallback(any(
-            |request: http::Request<Body>| async move {
-                if request.uri().path() == "/socket" {
-                    let (mut parts, _) = request.into_parts();
-                    let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
-                        .await
-                        .unwrap();
-                    return upgrade.on_upgrade(|mut socket| async move {
-                        while let Some(Ok(message)) = socket.recv().await {
-                            if socket.send(message).await.is_err() {
-                                break;
+        let second_chat_event = Arc::new(Notify::new());
+        let upstream = Upstream::start(
+            Router::new()
+                .fallback(any(|request: http::Request<Body>| async move {
+                    if request.uri().path() == "/socket" {
+                        let (mut parts, _) = request.into_parts();
+                        let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &())
+                            .await
+                            .unwrap();
+                        return upgrade.on_upgrade(|mut socket| async move {
+                            while let Some(Ok(message)) = socket.recv().await {
+                                if socket.send(message).await.is_err() {
+                                    break;
+                                }
                             }
-                        }
-                    });
-                }
-                if request.uri().path() == "/chat" {
-                    // Model output: one event now, the next after the model "thinks".
-                    let events =
-                        stream::iter(["data: one\n\n", "data: two\n\n"]).then(|event| async move {
-                            if event.contains("two") {
-                                tokio::time::sleep(Duration::from_millis(500)).await;
-                            }
-                            Ok::<_, std::convert::Infallible>(Bytes::from_static(event.as_bytes()))
                         });
-                    return (
-                        [(http::header::CONTENT_TYPE, "text/event-stream")],
-                        Body::from_stream(events),
-                    )
-                        .into_response();
-                }
-                if request.uri().path() == "/upload" {
-                    let received = axum::body::to_bytes(request.into_body(), usize::MAX)
-                        .await
-                        .unwrap();
-                    Body::from(received.len().to_string()).into_response()
-                } else if request.uri().path() == "/events" {
-                    Body::from_stream(
-                        stream::once(async {
-                            Ok::<_, std::convert::Infallible>(Bytes::from_static(b"first\n"))
+                    }
+                    if request.uri().path() == "/chat" {
+                        // Model output: one event now, the next when the test releases it.
+                        let second = request.extensions().get::<Arc<Notify>>().unwrap().clone();
+                        let events = stream::once(async {
+                            Ok::<_, std::convert::Infallible>(Bytes::from_static(b"data: one\n\n"))
                         })
-                        .chain(stream::pending()),
-                    )
-                    .into_response()
-                } else {
-                    Body::from(format!(
-                        "{}|{}",
-                        request.headers()["host"].to_str().unwrap(),
-                        request.uri().path_and_query().unwrap()
-                    ))
-                    .into_response()
-                }
-            },
-        )))
+                        .chain(stream::once(async move {
+                            second.notified().await;
+                            Ok(Bytes::from_static(b"data: two\n\n"))
+                        }));
+                        return (
+                            [(http::header::CONTENT_TYPE, "text/event-stream")],
+                            Body::from_stream(events),
+                        )
+                            .into_response();
+                    }
+                    if request.uri().path() == "/upload" {
+                        let received = axum::body::to_bytes(request.into_body(), usize::MAX)
+                            .await
+                            .unwrap();
+                        Body::from(received.len().to_string()).into_response()
+                    } else if request.uri().path() == "/events" {
+                        Body::from_stream(
+                            stream::once(async {
+                                Ok::<_, std::convert::Infallible>(Bytes::from_static(b"first\n"))
+                            })
+                            .chain(stream::pending()),
+                        )
+                        .into_response()
+                    } else {
+                        Body::from(format!(
+                            "{}|{}",
+                            request.headers()["host"].to_str().unwrap(),
+                            request.uri().path_and_query().unwrap()
+                        ))
+                        .into_response()
+                    }
+                }))
+                .layer(axum::Extension(second_chat_event.clone())),
+        )
         .await;
         let (client, proxy, mut source) = InterconnectClient::new(
             waymark_interconnect::in_process(core.clone()),
@@ -122,6 +131,7 @@ impl Fixture {
             proxy,
             _source: source,
             upstream,
+            second_chat_event,
         }
     }
     async fn ready(&self) {
@@ -397,7 +407,6 @@ async fn listen(
 async fn event_streams_reach_the_client_event_by_event_and_unbuffered_by_cloudflare() {
     let mut f = Fixture::new(tunnel("connector-only")).await;
     let (service, stop, running) = listen(&mut f).await;
-    let started = std::time::Instant::now();
     let mut events = reqwest::Client::new()
         .get(format!("{service}/chat"))
         .header("host", "app.example.test")
@@ -409,10 +418,13 @@ async fn event_streams_reach_the_client_event_by_event_and_unbuffered_by_cloudfl
     assert!(!events.headers().contains_key("content-length"));
     // Cloudflare does not compress, and so does not hold back, a no-transform response.
     assert_eq!(events.headers()["cache-control"], "no-transform");
-    assert_eq!(events.chunk().await.unwrap().unwrap(), "data: one\n\n");
-    assert!(started.elapsed() < Duration::from_millis(400));
+    // The upstream holds the second event, so a buffered response would never deliver the first.
+    let first = tokio::time::timeout(Duration::from_secs(3), events.chunk())
+        .await
+        .expect("the first event arrives before the response completes");
+    assert_eq!(first.unwrap().unwrap(), "data: one\n\n");
+    f.second_chat_event.notify_one();
     assert_eq!(events.chunk().await.unwrap().unwrap(), "data: two\n\n");
-    assert!(started.elapsed() >= Duration::from_millis(500));
     assert!(events.chunk().await.unwrap().is_none());
     stop.cancel();
     running.await.unwrap().unwrap();
