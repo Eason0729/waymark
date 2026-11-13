@@ -26,22 +26,10 @@ async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Au
     tokio::time::timeout(Duration::from_secs(5), async {
         let host = url.host_str().expect("validated host");
         let dns_host = host.trim_start_matches('[').trim_end_matches(']');
-        let addresses: Vec<SocketAddr> =
-            tokio::net::lookup_host((dns_host, url.port_or_known_default().unwrap()))
-                .await
-                .map_err(unavailable)?
-                .take(65)
-                .collect();
-        if addresses.is_empty()
-            || addresses.len() > 64
-            || addresses
-                .iter()
-                .any(|address| !public_address(address.ip()))
-        {
-            return Err(invalid(format_args!(
-                "{host} resolves to no address, too many addresses or a non-public address"
-            )));
-        }
+        let addresses = pinned_addresses(
+            host,
+            tokio::net::lookup_host((dns_host, url.port_or_known_default().unwrap())).await,
+        )?;
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),
         ))
@@ -69,6 +57,29 @@ async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Au
     })
     .await
     .map_err(|_| unavailable("timed out"))?
+}
+
+/// A failed lookup and a non-public address return the same error, so the response does not
+/// reveal which names Core's resolver knows.
+fn pinned_addresses(
+    host: &str,
+    lookup: std::io::Result<impl Iterator<Item = SocketAddr>>,
+) -> AuthResult<Vec<SocketAddr>> {
+    let addresses: Vec<SocketAddr> = lookup
+        .map_err(|cause| invalid(format_args!("{host} does not resolve: {cause}")))?
+        .take(65)
+        .collect();
+    if addresses.is_empty()
+        || addresses.len() > 64
+        || addresses
+            .iter()
+            .any(|address| !public_address(address.ip()))
+    {
+        return Err(invalid(format_args!(
+            "{host} resolves to no address, too many addresses or a non-public address"
+        )));
+    }
+    Ok(addresses)
 }
 
 fn unavailable(cause: impl std::fmt::Display) -> AuthError {
@@ -262,5 +273,25 @@ mod tests {
         ] {
             assert!(public_address(ip.parse().unwrap()), "{ip}");
         }
+    }
+    #[test]
+    fn an_unresolvable_host_fails_like_a_non_public_one() {
+        use super::pinned_addresses;
+        use std::{iter, net::SocketAddr};
+        let unresolvable = pinned_addresses(
+            "unknown",
+            Err::<iter::Empty<SocketAddr>, _>(std::io::Error::other("no such host")),
+        )
+        .unwrap_err();
+        let private = pinned_addresses(
+            "raspberrypi",
+            Ok(iter::once("192.168.1.2:443".parse().unwrap())),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (unresolvable.status, unresolvable.code),
+            (private.status, private.code)
+        );
+        assert!(pinned_addresses("public", Ok(iter::once("1.1.1.1:443".parse().unwrap()))).is_ok());
     }
 }
