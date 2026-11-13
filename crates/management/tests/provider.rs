@@ -62,6 +62,52 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
     core.shutdown().await.unwrap();
 }
 #[tokio::test]
+async fn a_slow_provider_call_does_not_delay_route_reads() {
+    let remote = Remote::start().await;
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    remote.state.lock().await.hold_dns_create = Some(gate.clone());
+    let core = management(None).await;
+    let password = core
+        .initialize_authentication(
+            waymark_management::authentication::EncryptionKey::new([11; 32]),
+            waymark_management::authentication::AuthenticationPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .password;
+    let session = core
+        .sign_in("admin", &password, None)
+        .await
+        .unwrap()
+        .dashboard_token
+        .unwrap();
+    let admin = core.current_user(&session).await.unwrap().id;
+    let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
+    let context = CallContext::with_access_token(access_token.access_token);
+    core.start_provider(config(), remote.client.clone())
+        .await
+        .unwrap();
+    core.add_route(
+        context
+            .request(Route {
+                label: "app".into(),
+            })
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    // The record exists once Cloudflare received the create, whose reply is held.
+    wait(&remote, true).await;
+    let routes = tokio::time::timeout(Duration::from_secs(2), core.registrations(&admin))
+        .await
+        .expect("route reads do not wait for Cloudflare")
+        .unwrap();
+    assert_eq!(routes.len(), 1);
+    gate.add_permits(1);
+    core.shutdown().await.unwrap();
+}
+#[tokio::test]
 async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     let remote = Remote::start().await;
     remote.state.lock().await.lose_tunnel_reply = true;

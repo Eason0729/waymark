@@ -92,19 +92,24 @@ impl Core {
     }
 
     /// Publish or remove the hostname's DNS record if the registration still calls for it.
+    /// The hub lock covers only that check, so a slow provider never delays authentication.
+    /// A registration change after the check queues later work, which corrects the record.
     async fn execute_provider_work(&self, work: &ProviderWork) -> Result<(), OperationError> {
         let provider = self.0.provider.get().expect("provider started");
         let _execution = provider.operations.lock().await;
-        // Order the provider check and write with new assignments of this hostname.
-        let hub = self.0.hub.lock().await;
-        let current = hub
+        let current_tunnel = self
+            .0
+            .hub
+            .lock()
+            .await
             .registrations
             .values()
-            .find(|registration| registration.hostname == work.hostname);
-        if work.delete && current.is_none() {
+            .find(|registration| registration.hostname == work.hostname)
+            .map(|registration| registration.tunnel_id.clone());
+        if work.delete && current_tunnel.is_none() {
             provider.remove(&work.hostname, &work.tunnel_id).await?;
         }
-        if !work.delete && current.is_some_and(|r| r.tunnel_id == work.tunnel_id) {
+        if !work.delete && current_tunnel.as_ref() == Some(&work.tunnel_id) {
             provider.publish(&work.hostname, &work.tunnel_id).await?;
         }
         self.0.store.finish_provider_work(work.id).await
