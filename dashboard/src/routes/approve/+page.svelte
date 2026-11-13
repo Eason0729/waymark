@@ -9,6 +9,7 @@
 	import DetailItem from '#lib/DetailItem.svelte';
 	import DetailList from '#lib/DetailList.svelte';
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
+	import { placeholderInstallation } from '#lib/placeholder.js';
 
 	let installation = $state<Installation | null>(null);
 	let name = $state('');
@@ -41,6 +42,8 @@
 		done = approve;
 	});
 	const loading = $derived(load.busy || (!installation && !load.error));
+	// Placeholder values keep the card's layout, blurred, until the request arrives.
+	const shown = $derived(installation ?? (loading ? placeholderInstallation : null));
 	const error = $derived(decide.error || load.error);
 	const outcome = $derived(
 		done ? { icon: '✓', text: 'Installation approved' } : { icon: '×', text: 'Installation denied' }
@@ -57,49 +60,49 @@
 <section class="approval-shell">
 	<a class="back-link" href="/">← Dashboard</a>
 	<div class="panel approval-card" aria-busy={loading}>
-		{#if loading}<p class="muted" role="status">Loading…</p>
-		{:else if done !== null}
+		{#if done !== null}
 			<span class="result-icon" class:denied={!done} aria-hidden="true">{outcome.icon}</span>
 			<h1>{outcome.text}</h1>
 			<a class="button secondary" href="/">Dashboard</a>
 		{:else}
 			<h1>Connect an installation</h1>
 			<p class="muted">Approve only a setup you started.</p>
-			{#if installation}
-				<DetailList>
-					<DetailItem label="Request" mono>{installation.id}</DetailItem>
-					<DetailItem label="Expires">{date(installation.expires_at)}</DetailItem>
-				</DetailList>
-				<form
-					onsubmit={(event) => {
-						event.preventDefault();
-						void decide.run(true);
-					}}
-				>
-					<label for="installation-name">Installation name</label><input
-						id="installation-name"
-						name="name"
-						bind:value={name}
-						placeholder="e.g. Development laptop"
-						required
-						disabled={decide.busy}
-					/>
-					<ErrorMessage {error} />
-					<div class="actions">
-						<BusyButton
-							class="primary"
-							type="submit"
-							busy={decide.busy}
-							label="Approve installation"
-							busyLabel="Saving…"
-						/><button
-							class="secondary"
-							type="button"
+			{#if shown}<div class:loading inert={loading} aria-hidden={loading}>
+					<DetailList>
+						<DetailItem label="Request" mono>{shown.id}</DetailItem>
+						<DetailItem label="Expires">{date(shown.expires_at)}</DetailItem>
+					</DetailList>
+					<form
+						onsubmit={(event) => {
+							event.preventDefault();
+							void decide.run(true);
+						}}
+					>
+						<label for="installation-name">Installation name</label><input
+							id="installation-name"
+							name="name"
+							bind:value={name}
+							placeholder="e.g. Development laptop"
+							required
 							disabled={decide.busy}
-							onclick={() => decide.run(false)}>Deny</button
-						>
-					</div>
-				</form>
+						/>
+						<ErrorMessage {error} />
+						<div class="actions">
+							<BusyButton
+								class="primary"
+								type="submit"
+								busy={decide.busy}
+								label="Approve installation"
+								busyLabel="Saving…"
+							/><button
+								class="secondary"
+								type="button"
+								disabled={decide.busy}
+								onclick={() => decide.run(false)}>Deny</button
+							>
+						</div>
+					</form>
+				</div>
 			{:else}<ErrorMessage {error} />{/if}
 		{/if}
 	</div>

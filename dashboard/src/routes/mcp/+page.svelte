@@ -9,6 +9,7 @@
 	import DetailItem from '#lib/DetailItem.svelte';
 	import DetailList from '#lib/DetailList.svelte';
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
+	import { placeholderConsent } from '#lib/placeholder.js';
 
 	let consent = $state<OAuthConsentDetails | null>(null);
 	// An uncertain response must be retried with the same decision.
@@ -32,6 +33,9 @@
 		window.location.assign(decision.redirect_url);
 	});
 	const loading = $derived(load.busy || (!consent && !load.error));
+	// Placeholder values keep the card's layout, blurred, until the request arrives.
+	const shown = $derived(consent ?? (loading ? placeholderConsent : null));
+	const userName = $derived(session.user?.name ?? 'administrator');
 	const error = $derived(decide.error || load.error);
 	const approveLabel = $derived(choice === true ? 'Retry approval' : 'Approve');
 	const denyLabel = $derived(choice === false ? 'Retry denial' : 'Deny');
@@ -44,38 +48,37 @@
 <section class="approval-shell">
 	<div class="panel approval-card" aria-busy={loading}>
 		<h1>Approve access</h1>
-		{#if loading}<p class="muted" role="status">Loading…</p>
-		{:else if consent}
-			<p>
-				<strong>{consent.client_name}</strong> is requesting MCP access as
-				<strong>{session.user?.name}</strong>.
-			</p>
-			<DetailList>
-				<DetailItem label="Client ID" mono>{consent.client_id}</DetailItem>
-				<DetailItem label="Label" mono>{consent.label}</DetailItem>
-				<DetailItem label="Return address" mono>{consent.redirect_uri}</DetailItem>
-				<DetailItem label="Request expires">{date(consent.expires_at)}</DetailItem>
-			</DetailList>
-			<p class="muted">Covers all MCP operations under this label.</p>
-			<div class="actions">
-				<BusyButton
-					class="primary"
-					busy={decide.busyWith(true)}
-					disabled={decide.busy || choice === false}
-					label={approveLabel}
-					busyLabel="Saving…"
-					onclick={() => decide.run(true)}
-				/>
-				<BusyButton
-					class="secondary"
-					busy={decide.busyWith(false)}
-					disabled={decide.busy || choice === true}
-					label={denyLabel}
-					busyLabel="Saving…"
-					onclick={() => decide.run(false)}
-				/>
-			</div>
-		{/if}
+		{#if shown}<div class:loading inert={loading} aria-hidden={loading}>
+				<p>
+					<strong>{shown.client_name}</strong> is requesting MCP access as
+					<strong>{userName}</strong>.
+				</p>
+				<DetailList>
+					<DetailItem label="Client ID" mono>{shown.client_id}</DetailItem>
+					<DetailItem label="Label" mono>{shown.label}</DetailItem>
+					<DetailItem label="Return address" mono>{shown.redirect_uri}</DetailItem>
+					<DetailItem label="Request expires">{date(shown.expires_at)}</DetailItem>
+				</DetailList>
+				<p class="muted">Covers all MCP operations under this label.</p>
+				<div class="actions">
+					<BusyButton
+						class="primary"
+						busy={decide.busyWith(true)}
+						disabled={decide.busy || choice === false}
+						label={approveLabel}
+						busyLabel="Saving…"
+						onclick={() => decide.run(true)}
+					/>
+					<BusyButton
+						class="secondary"
+						busy={decide.busyWith(false)}
+						disabled={decide.busy || choice === true}
+						label={denyLabel}
+						busyLabel="Saving…"
+						onclick={() => decide.run(false)}
+					/>
+				</div>
+			</div>{/if}
 		<ErrorMessage {error} />
 	</div>
 </section>
