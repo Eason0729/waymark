@@ -73,6 +73,8 @@ mod tests {
 
     #[test]
     fn finds_nested_descendants() {
+        // A test run inside a program that `devkit start` supervises inherits the maximum.
+        let own = fs::read_to_string("/proc/self/oom_score_adj").unwrap();
         let mut shell = std::process::Command::new("sh")
             .args(["-c", "sleep 30 & sh -c 'sleep 30; true' & wait"])
             .spawn()
@@ -92,8 +94,11 @@ mod tests {
             let score = fs::read_to_string(format!("/proc/{}/oom_score_adj", process.pid)).unwrap();
             assert_eq!(score.trim(), "1000");
         }
-        let own = fs::read_to_string("/proc/self/oom_score_adj").unwrap();
-        assert_ne!(own.trim(), "1000", "the parent keeps its adjustment");
+        assert_eq!(
+            fs::read_to_string("/proc/self/oom_score_adj").unwrap(),
+            own,
+            "the parent keeps its adjustment"
+        );
         for process in found {
             rustix::process::kill_process(
                 rustix::process::Pid::from_raw(process.pid).unwrap(),
