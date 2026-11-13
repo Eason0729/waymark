@@ -109,7 +109,7 @@ impl OAuthClientMetadata {
         for uri in &self.redirect_uris {
             redirect_url(uri)?;
         }
-        if self.token_endpoint_auth_method != "none" {
+        if !self.public_client() {
             return Err(invalid(
                 "token endpoint authentication method none is unsupported",
             ));
@@ -131,6 +131,18 @@ impl OAuthClientMetadata {
             return Err(invalid("client_name is invalid"));
         }
         Ok(())
+    }
+
+    /// Token requests carry no client authentication. A client may prefer another method in
+    /// `token_endpoint_auth_method` and still list `none` in `token_endpoint_auth_methods_supported`;
+    /// the method is chosen from the intersection with the server metadata.
+    fn public_client(&self) -> bool {
+        self.token_endpoint_auth_method == "none"
+            || self
+                .additional
+                .get("token_endpoint_auth_methods_supported")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|methods| methods.iter().any(|method| method == "none"))
     }
 }
 
@@ -313,5 +325,41 @@ mod tests {
             );
         }
         assert!(metadata().validate(&request).is_ok());
+    }
+    #[test]
+    fn a_client_listing_none_among_its_methods_is_public() {
+        // ChatGPT's documents prefer private_key_jwt and also support none.
+        for (client_id, redirect_uri) in [
+            (
+                "https://chatgpt.com/oauth/client.json",
+                "https://chatgpt.com/connector_platform_oauth_redirect",
+            ),
+            (
+                "https://chatgpt.com/oauth/abc123/client.json",
+                "https://chatgpt.com/connector/oauth/abc123",
+            ),
+        ] {
+            let document = |methods: serde_json::Value| -> OAuthClientMetadata {
+                serde_json::from_value(serde_json::json!({
+                    "client_id": client_id, "client_uri": "https://chatgpt.com/",
+                    "redirect_uris": [redirect_uri], "token_endpoint_auth_method": "private_key_jwt",
+                    "token_endpoint_auth_methods_supported": methods,
+                    "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                    "client_name": "ChatGPT", "token_endpoint_auth_signing_alg": "RS256",
+                    "jwks_uri": "https://chatgpt.com/oauth/jwks.json"
+                }))
+                .unwrap()
+            };
+            assert!(
+                document(serde_json::json!(["none", "private_key_jwt"]))
+                    .validate_client(client_id, redirect_uri)
+                    .is_ok()
+            );
+            assert!(
+                document(serde_json::json!(["private_key_jwt"]))
+                    .validate_client(client_id, redirect_uri)
+                    .is_err()
+            );
+        }
     }
 }
