@@ -85,21 +85,33 @@ impl Fixture {
             .unwrap()
             .unwrap()
             .unwrap();
-        self.directory
-            .open_lock("daemon.lock")
-            .unwrap()
-            .try_lock()
-            .unwrap();
-        self.directory
-            .open_lock("lifecycle.lock")
-            .unwrap()
-            .try_lock()
-            .unwrap();
+        assert_released(&self.directory, "daemon.lock").await;
+        assert_released(&self.directory, "lifecycle.lock").await;
         assert!(!self.directory.socket().exists());
         assert!(self.directory.0.join("daemon.lock").exists());
         assert!(self.directory.0.join("lifecycle.lock").exists());
         self.core.shutdown().await.unwrap();
     }
+}
+/// Assert that `name` can be taken within three seconds.
+///
+/// A process that a concurrent test spawns holds a copy of every open file
+/// descriptor until it executes its program. A released lock stays taken until then.
+async fn assert_released(directory: &RuntimeDirectory, name: &str) {
+    let lock = directory.open_lock(name).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(std::fs::TryLockError::Error(error)) => panic!("{name}: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{name} stays locked"));
 }
 async fn attach(
     directory: &RuntimeDirectory,
@@ -333,11 +345,7 @@ async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup(
         .unwrap();
     let next_lock = next_start.await.unwrap();
     assert!(!directory.socket().exists());
-    directory
-        .open_lock("daemon.lock")
-        .unwrap()
-        .try_lock()
-        .unwrap();
+    assert_released(&directory, "daemon.lock").await;
     drop(next_lock);
 }
 
@@ -384,15 +392,7 @@ async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
             .unwrap()
             .is_err()
     );
-    directory
-        .open_lock("daemon.lock")
-        .unwrap()
-        .try_lock()
-        .unwrap();
-    directory
-        .open_lock("lifecycle.lock")
-        .unwrap()
-        .try_lock()
-        .unwrap();
+    assert_released(&directory, "daemon.lock").await;
+    assert_released(&directory, "lifecycle.lock").await;
     assert!(!directory.socket().exists());
 }

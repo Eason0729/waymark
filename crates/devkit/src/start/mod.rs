@@ -178,6 +178,12 @@ mod tests {
         let first = lock_start(&runtime).unwrap();
         assert!(lock_start(&runtime).is_err());
         drop(first);
-        lock_start(&runtime).unwrap();
+        // A process that a concurrent test spawns holds a copy of the released lock
+        // until it executes its program.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while let Err(error) = lock_start(&runtime) {
+            assert!(std::time::Instant::now() < deadline, "{error}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
