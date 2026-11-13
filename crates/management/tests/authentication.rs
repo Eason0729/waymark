@@ -34,6 +34,12 @@ async fn service(path: Option<&Path>) -> Core {
         None => Core::in_memory(config()).await.unwrap(),
     }
 }
+fn directory() -> tempfile::TempDir {
+    let root =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/auth-implementation/scratch");
+    std::fs::create_dir_all(&root).unwrap();
+    tempfile::tempdir_in(root).unwrap()
+}
 struct Fixture {
     s: Core,
     password: Zeroizing<String>,
@@ -148,14 +154,7 @@ fn totp(secret: &str, at: u64) -> String {
 
 #[tokio::test]
 async fn bootstrap_is_durable_and_never_replaces_an_existing_password() {
-    let dir = std::env::var("TMPDIR").unwrap_or_else(|_| {
-        format!(
-            "{}/../../target/auth-implementation/scratch",
-            env!("CARGO_MANIFEST_DIR")
-        )
-    });
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = tempfile::tempdir_in(dir).unwrap();
+    let dir = directory();
     let path = dir.path().join("state.db");
     let first = service(Some(&path)).await;
     let second = service(Some(&path)).await;
@@ -580,10 +579,7 @@ async fn http_cookies_csrf_validation_and_inventory_do_not_expose_secrets() {
 #[tokio::test]
 async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     use sea_orm::{ConnectionTrait, Database};
-    let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/auth-implementation/scratch");
-    std::fs::create_dir_all(&scratch).unwrap();
-    let dir = tempfile::tempdir_in(scratch).unwrap();
+    let dir = directory();
     let path = dir.path().join("state.db");
     let s = service(Some(&path)).await;
     let password = s
