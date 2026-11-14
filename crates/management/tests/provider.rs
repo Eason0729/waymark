@@ -6,7 +6,7 @@ use waymark_protocol::{CallContext, Interconnect, Route};
 async fn wait(remote: &Remote, exists: bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if !remote.state.lock().await.dns.is_empty() == exists {
+            if remote.state.lock().await.dns.is_empty() != exists {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
