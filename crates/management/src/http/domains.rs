@@ -1,5 +1,5 @@
 //! Dashboard access to registrations; activity and deletion remain Core operations.
-use super::{PageQuery, dashboard_token, page};
+use super::{PageQuery, dashboard_token, operation_error, page};
 use crate::{
     Core, DomainRegistration,
     authentication::{AuthError, AuthResult},
@@ -12,22 +12,13 @@ use http::{HeaderMap, StatusCode};
 use waymark_protocol::{ErrorCode, OperationError};
 
 fn error(error: OperationError) -> AuthError {
-    let status = match error.code {
-        ErrorCode::Unauthenticated => 401,
-        ErrorCode::PermissionDenied => 403,
-        ErrorCode::NotFound => 404,
-        ErrorCode::FailedPrecondition => 409,
-        _ => 503,
-    };
-    // OperationError reasons in Core's registration operations are fixed identifiers.
-    let code = match error.reason.as_str() {
-        "route_unknown" => "route_unknown",
-        "route_active" => "route_active",
-        "route_recently_online" => "route_recently_online",
-        "administrator_required" => "administrator_required",
-        _ => "registration_unavailable",
-    };
-    AuthError::new(status, code)
+    let reasons = [
+        "route_unknown",
+        "route_active",
+        "route_recently_online",
+        "administrator_required",
+    ];
+    operation_error(error, &reasons, "registration_unavailable")
 }
 
 #[utoipa::path(get, path = "/web/domains", operation_id = "list_registrations",

@@ -38,6 +38,28 @@ impl IntoResponse for AuthError {
             .into_response()
     }
 }
+/// The dashboard error for a refused Core operation. Only `reasons`, which are fixed
+/// identifiers, pass through; any other reason becomes `fallback`.
+fn operation_error(
+    error: waymark_protocol::OperationError,
+    reasons: &[&'static str],
+    fallback: &'static str,
+) -> AuthError {
+    use waymark_protocol::ErrorCode;
+    let status = match error.code {
+        ErrorCode::Unauthenticated => 401,
+        ErrorCode::PermissionDenied => 403,
+        ErrorCode::NotFound => 404,
+        ErrorCode::FailedPrecondition => 409,
+        _ => 503,
+    };
+    let code = reasons
+        .iter()
+        .find(|reason| **reason == error.reason)
+        .copied()
+        .unwrap_or(fallback);
+    AuthError::new(status, code)
+}
 pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> AuthResult<T> {
     body.map(|Json(v)| v)
         .map_err(|_| AuthError::new(400, "invalid_request"))
