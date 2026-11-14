@@ -224,3 +224,4 @@ While people often use enrollment and registration interchangeably, they refer t
 Dashboard handle user enrollmenet(by admin), token/cookie revocation.
 
 For route deletion, show a confirm modal if the route has client connected is past 3 seconds.
+Installation deletion follows the same rule, requires its routes deleted first, and deletes its tunnel.
