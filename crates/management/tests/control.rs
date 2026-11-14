@@ -42,6 +42,11 @@ struct Fixture {
     dashboard: String,
     _remote: provider_support::Remote,
 }
+/// An installed Edge client.
+struct Edge {
+    client_id: String,
+    context: CallContext,
+}
 impl Fixture {
     async fn new() -> Self {
         let remote = provider_support::Remote::start().await;
@@ -83,6 +88,10 @@ impl Fixture {
     }
     /// Install and approve an Edge client; return its Interconnect context.
     async fn edge(&self, name: &str) -> CallContext {
+        self.install_edge(name).await.context
+    }
+    /// Install, approve and confirm an Edge client, then refresh its tokens once.
+    async fn install_edge(&self, name: &str) -> Edge {
         let issued = self.core.install().await.unwrap();
         self.core
             .decide_installation(
@@ -104,7 +113,10 @@ impl Fixture {
             .refresh_installation(confirmation["refresh_token"].as_str().unwrap(), name)
             .await
             .unwrap();
-        CallContext::with_access_token(refreshed["access_token"].as_str().unwrap())
+        Edge {
+            client_id: confirmation["client_id"].as_str().unwrap().into(),
+            context: CallContext::with_access_token(refreshed["access_token"].as_str().unwrap()),
+        }
     }
     async fn add(&self, context: &CallContext, label: &str) -> Result<(), tonic::Status> {
         self.core
@@ -119,6 +131,22 @@ impl Fixture {
             .unwrap()
             .into_iter()
             .find(|r| r.hostname == hostname)
+    }
+    async fn wait_connected(&self, client_id: &str, connected: bool) {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while self
+                .core
+                .installation(&self.dashboard, client_id)
+                .await
+                .unwrap()
+                .connected
+                != connected
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
     }
     async fn wait_active(&self, hostname: &str, active: bool) {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -414,4 +442,31 @@ async fn deletion_requires_three_seconds_offline() {
     assert!(f.core.registrations(&f.admin).await.unwrap().is_empty());
     f.core.shutdown().await.unwrap();
     running.abort();
+}
+
+#[tokio::test]
+async fn installation_details_report_the_session_and_cores_installation() {
+    let f = Fixture::new().await;
+    let edge = f.install_edge("edge").await;
+    let installations = f.core.list_installations(&f.dashboard).await.unwrap();
+    let used_by_core: Vec<_> = installations
+        .iter()
+        .filter(|installation| installation.used_by_core)
+        .collect();
+    assert_eq!(used_by_core.len(), 1);
+    assert_ne!(used_by_core[0].id, edge.client_id);
+    assert!(
+        installations
+            .iter()
+            .all(|installation| !installation.connected)
+    );
+    let session = Session::open(
+        waymark_interconnect::in_process(f.core.clone()),
+        &edge.context,
+    );
+    f.wait_connected(&edge.client_id, true).await;
+    drop(session.sender);
+    session.call.await.unwrap().unwrap();
+    f.wait_connected(&edge.client_id, false).await;
+    f.core.shutdown().await.unwrap();
 }

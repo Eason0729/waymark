@@ -106,4 +106,11 @@ impl InterconnectHub {
             .get(route_id)
             .is_none_or(|since| since.elapsed() < OFFLINE_BEFORE_DELETION)
     }
+
+    /// A client is connected while its current session is open.
+    pub fn is_connected(&self, client_id: &str) -> bool {
+        self.sessions
+            .get(client_id)
+            .is_some_and(|session| !session.cancel.is_cancelled())
+    }
 }

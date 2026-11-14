@@ -10,6 +10,7 @@ use crate::{
     persistence::{Account, AuthenticationSnapshot, InstallationRequest},
 };
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -24,9 +25,26 @@ fn administrator<'a>(
     }
     Ok(actor)
 }
+/// What the hub and Core's own installation record say about installations.
+struct Activity {
+    /// Client IDs with an open Interconnect session.
+    connected: HashSet<String>,
+    /// Core's own client ID.
+    core: Option<String>,
+}
+impl Activity {
+    fn connected(&self, id: &str) -> bool {
+        self.connected.contains(id)
+    }
+    fn used_by_core(&self, id: &str) -> bool {
+        self.core.as_deref() == Some(id)
+    }
+}
+
 fn details(
     request: &InstallationRequest,
     client: Option<&crate::persistence::Installation>,
+    activity: &Activity,
 ) -> InstallationDetails {
     InstallationDetails {
         id: request.id.clone(),
@@ -40,9 +58,14 @@ fn details(
             .filter(|_| request.approve == Some(true))
             .map(timestamp),
         revoked: client.map(|client| client.revoked),
+        connected: activity.connected(&request.id),
+        used_by_core: activity.used_by_core(&request.id),
     }
 }
-fn client_details(client: &crate::persistence::Installation) -> InstallationDetails {
+fn client_details(
+    client: &crate::persistence::Installation,
+    activity: &Activity,
+) -> InstallationDetails {
     InstallationDetails {
         id: client.client_id.clone(),
         name: Some(client.display_name.clone()),
@@ -54,6 +77,8 @@ fn client_details(client: &crate::persistence::Installation) -> InstallationDeta
         revoked: Some(client.revoked),
         created_at: None,
         expires_at: None,
+        connected: activity.connected(&client.client_id),
+        used_by_core: activity.used_by_core(&client.client_id),
     }
 }
 
@@ -76,6 +101,22 @@ fn confirmation_context(installation_id: &str) -> String {
 }
 
 impl Core {
+    async fn installation_activity(&self) -> AuthResult<Activity> {
+        let connected = {
+            let hub = self.0.hub.lock().await;
+            hub.sessions
+                .keys()
+                .filter(|id| hub.is_connected(id))
+                .cloned()
+                .collect()
+        };
+        let core = self.0.store.local_access_token().await?;
+        Ok(Activity {
+            connected,
+            core: core.map(|core| core.client_id),
+        })
+    }
+
     /// Start an installation: return its installation token and approval URL.
     pub async fn install(&self) -> AuthResult<Value> {
         let authentication = self.authentication()?;
@@ -200,18 +241,19 @@ impl Core {
         dashboard_token: &str,
     ) -> AuthResult<Vec<InstallationDetails>> {
         self.authentication()?;
+        let activity = self.installation_activity().await?;
         let (installations, _) = self
             .transact_authentication(|snapshot, at| {
                 administrator(snapshot, dashboard_token, at)?;
                 let requests = snapshot
                     .installation_requests
                     .values()
-                    .map(|request| details(request, snapshot.clients.get(&request.id)));
+                    .map(|request| details(request, snapshot.clients.get(&request.id), &activity));
                 let local_clients = snapshot
                     .clients
                     .values()
                     .filter(|c| !snapshot.installation_requests.contains_key(&c.client_id))
-                    .map(client_details);
+                    .map(|client| client_details(client, &activity));
                 let mut installations: Vec<_> = requests.chain(local_clients).collect();
                 installations.sort_by(|a, b| a.id.cmp(&b.id));
                 Ok(installations)
@@ -226,16 +268,18 @@ impl Core {
         installation_id: &str,
     ) -> AuthResult<InstallationDetails> {
         self.authentication()?;
+        let activity = self.installation_activity().await?;
         let (installation, _) = self
             .transact_authentication(|snapshot, at| {
                 administrator(snapshot, dashboard_token, at)?;
                 if let Some(request) = snapshot.installation_requests.get(installation_id) {
-                    return Ok(details(request, snapshot.clients.get(&request.id)));
+                    let client = snapshot.clients.get(&request.id);
+                    return Ok(details(request, client, &activity));
                 }
                 snapshot
                     .clients
                     .get(installation_id)
-                    .map(client_details)
+                    .map(|client| client_details(client, &activity))
                     .ok_or_else(|| AuthError::new(404, "installation_unknown"))
             })
             .await?;

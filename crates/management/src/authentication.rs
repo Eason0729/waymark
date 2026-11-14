@@ -260,4 +260,8 @@ pub struct InstallationDetails {
     pub approved_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revoked: Option<bool>,
+    /// The installation has an open Interconnect session.
+    pub connected: bool,
+    /// Core's own installation, used by its local Docker proxy; it cannot be deleted.
+    pub used_by_core: bool,
 }
