@@ -264,7 +264,7 @@ impl Proxy {
             .await
         {
             Ok(authorized) => authorized,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let request_uri = request.uri().clone();
         let page_load = response_headers::is_page_load(request.headers());
@@ -328,17 +328,21 @@ impl Proxy {
         request_uri: &http::Uri,
         route: &MatchedRoute,
         permit: &mut waymark_http::RequestPermit,
-    ) -> Result<Authorized, Response<Body>> {
+    ) -> Result<Authorized, Box<Response<Body>>> {
         let Ok(identification) = self.identify(headers, route.rule()).await else {
             let response =
                 forwarding::response(StatusCode::BAD_REQUEST, "Ambiguous or malformed credential");
-            return Err(respond_unauthenticated(permit, response));
+            return Err(Box::new(respond_unauthenticated(permit, response)));
         };
         let authenticated = matches!(identification, Identification::Authenticated { .. });
-        permit.classify(authenticated).map_err(|e| e.response())?;
+        permit
+            .classify(authenticated)
+            .map_err(|e| Box::new(e.response()))?;
         let (token, authentication) = match identification {
             Identification::Anonymous => return Ok(Authorized::default()),
-            Identification::Failed(error) => return Err(self.denied(route, request_uri, error)),
+            Identification::Failed(error) => {
+                return Err(Box::new(self.denied(route, request_uri, error)));
+            }
             Identification::Authenticated {
                 token,
                 authentication,
@@ -348,7 +352,11 @@ impl Proxy {
             .rule()
             .allows(Some(&authentication.authentication), &route.label)
         {
-            return Err(self.denied(route, request_uri, AuthorizationError::Denied));
+            return Err(Box::new(self.denied(
+                route,
+                request_uri,
+                AuthorizationError::Denied,
+            )));
         }
         let user = route
             .rule()

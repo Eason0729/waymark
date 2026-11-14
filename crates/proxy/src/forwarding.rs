@@ -250,7 +250,7 @@ pub(crate) async fn forward(
     };
     let gate = authorization.as_ref().map(|a| a.gate.clone());
     if let Err(response) = wait_for_authorization(gate.as_ref()).await {
-        return response;
+        return *response;
     }
     let upgrade = is_websocket_upgrade(request.headers());
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut request));
@@ -265,10 +265,10 @@ pub(crate) async fn forward(
     });
     let mut upstream = match send_to_backend(&backend, request, gate.as_ref()).await {
         Ok(upstream) => upstream,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if let Err(response) = wait_for_authorization(gate.as_ref()).await {
-        return response;
+        return *response;
     }
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
         let Some(downstream) = downstream else {
@@ -293,11 +293,13 @@ pub(crate) async fn forward(
     })
 }
 
-async fn wait_for_authorization(gate: Option<&Arc<StreamGate>>) -> Result<(), Response<Body>> {
+async fn wait_for_authorization(gate: Option<&Arc<StreamGate>>) -> Result<(), Box<Response<Body>>> {
     let Some(gate) = gate else {
         return Ok(());
     };
-    gate.wait().await.map_err(authorization_error)
+    gate.wait()
+        .await
+        .map_err(|error| Box::new(authorization_error(error)))
 }
 
 fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
@@ -357,14 +359,14 @@ async fn send_to_backend(
     backend: &Backend,
     request: Request<Body>,
     gate: Option<&Arc<StreamGate>>,
-) -> Result<Response<Incoming>, Response<Body>> {
+) -> Result<Response<Incoming>, Box<Response<Body>>> {
     let result = tokio::select! {
         biased;
         _ = backend.cancel.cancelled() => {
-            return Err(response(StatusCode::SERVICE_UNAVAILABLE, "Forwarding closed"));
+            return Err(Box::new(response(StatusCode::SERVICE_UNAVAILABLE, "Forwarding closed")));
         }
         error = async { gate.expect("guarded authorization").ended().await }, if gate.is_some() => {
-            return Err(authorization_error(error));
+            return Err(Box::new(authorization_error(error)));
         }
         result = backend.client.request(request) => result,
     };
@@ -377,7 +379,7 @@ async fn send_to_backend(
                 "Application connection failed"
             );
         }
-        response
+        Box::new(response)
     })
 }
 
