@@ -46,6 +46,8 @@ struct Fixture {
 struct Edge {
     client_id: String,
     context: CallContext,
+    /// The latest refresh token, after one rotation.
+    refresh_token: String,
 }
 impl Fixture {
     async fn new() -> Self {
@@ -116,6 +118,7 @@ impl Fixture {
         Edge {
             client_id: confirmation["client_id"].as_str().unwrap().into(),
             context: CallContext::with_access_token(refreshed["access_token"].as_str().unwrap()),
+            refresh_token: refreshed["refresh_token"].as_str().unwrap().into(),
         }
     }
     async fn add(&self, context: &CallContext, label: &str) -> Result<(), tonic::Status> {
@@ -147,6 +150,14 @@ impl Fixture {
         })
         .await
         .unwrap();
+    }
+    /// Why Core refuses to delete the installation.
+    async fn deletion_refusal(&self, client_id: &str) -> String {
+        self.core
+            .delete_installation(&self.admin, client_id)
+            .await
+            .unwrap_err()
+            .reason
     }
     async fn wait_active(&self, hostname: &str, active: bool) {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -469,4 +480,122 @@ async fn installation_details_report_the_session_and_cores_installation() {
     session.call.await.unwrap().unwrap();
     f.wait_connected(&edge.client_id, false).await;
     f.core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn installation_deletion_requires_three_seconds_disconnected() {
+    let f = Fixture::new().await;
+    let edge = f.install_edge("edge").await;
+    let api = waymark_interconnect::in_process(f.core.clone());
+    let session = Session::open(api.clone(), &edge.context);
+    f.wait_connected(&edge.client_id, true).await;
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert_eq!(
+        f.deletion_refusal(&edge.client_id).await,
+        "installation_connected"
+    );
+    drop(session.sender);
+    session.call.await.unwrap().unwrap();
+    f.wait_connected(&edge.client_id, false).await;
+    assert_eq!(
+        f.deletion_refusal(&edge.client_id).await,
+        "installation_recently_connected"
+    );
+    tokio::time::advance(Duration::from_millis(2999)).await;
+    assert_eq!(
+        f.deletion_refusal(&edge.client_id).await,
+        "installation_recently_connected"
+    );
+    // A new session starts a new full window.
+    let session = Session::open(api, &edge.context);
+    f.wait_connected(&edge.client_id, true).await;
+    drop(session.sender);
+    session.call.await.unwrap().unwrap();
+    f.wait_connected(&edge.client_id, false).await;
+    tokio::time::advance(Duration::from_millis(2999)).await;
+    assert_eq!(
+        f.deletion_refusal(&edge.client_id).await,
+        "installation_recently_connected"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    f.core
+        .delete_installation(&f.admin, &edge.client_id)
+        .await
+        .unwrap();
+    let unknown = f.core.installation(&f.dashboard, &edge.client_id).await;
+    assert_eq!(unknown.err().expect("deleted").code, "installation_unknown");
+    f.core.shutdown().await.unwrap();
+    running.abort();
+}
+
+#[tokio::test]
+async fn installation_deletion_needs_its_routes_deleted_first() {
+    let f = Fixture::new().await;
+    let edge = f.install_edge("edge").await;
+    f.add(&edge.context, "app").await.unwrap();
+    let pending = f.core.install().await.unwrap();
+    let core_installations: Vec<_> = f
+        .core
+        .list_installations(&f.dashboard)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|installation| installation.used_by_core)
+        .collect();
+    assert_eq!(core_installations.len(), 1);
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    // Past the window that starts with Core.
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(
+        f.deletion_refusal(&core_installations[0].id).await,
+        "installation_used_by_core"
+    );
+    assert_eq!(
+        f.deletion_refusal(pending["id"].as_str().unwrap()).await,
+        "installation_not_installed"
+    );
+    let missing = f.core.delete_installation(&f.admin, "missing").await;
+    assert_eq!(
+        missing.unwrap_err().code,
+        waymark_protocol::ErrorCode::NotFound
+    );
+    assert_eq!(
+        f.deletion_refusal(&edge.client_id).await,
+        "installation_has_routes"
+    );
+    let route = f.registration("app.example.test").await.unwrap();
+    f.core
+        .delete_registration(&f.admin, &route.id)
+        .await
+        .unwrap();
+    f.core
+        .delete_installation(&f.admin, &edge.client_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.add(&edge.context, "other").await.unwrap_err().code(),
+        tonic::Code::Unauthenticated
+    );
+    let refresh = f
+        .core
+        .refresh_installation(&edge.refresh_token, "after-deletion")
+        .await;
+    assert_eq!(refresh.unwrap_err().code, "refresh_token_invalid");
+    // The label is free for another client.
+    let next = f.edge("next").await;
+    f.add(&next, "app").await.unwrap();
+    f.core.shutdown().await.unwrap();
+    running.abort();
 }

@@ -7,7 +7,10 @@ mod migrations;
 mod records;
 mod refresh;
 pub(crate) use authentication::*;
-use entities::{client, local_access_token, provider_work, registration, tunnel, user};
+use entities::{
+    access_token, client, installation_request, local_access_token, provider_work,
+    refresh_response, registration, tunnel, user,
+};
 pub use records::AssignedTunnel;
 pub(crate) use records::*;
 pub(crate) use refresh::RefreshRotation;
@@ -185,6 +188,47 @@ impl Store {
             .into_active_model();
         value.revoked = Set(true);
         value.update(&tx).await.map_err(storage_error)?;
+        tx.commit().await.map_err(storage_error)
+    }
+
+    /// Whether an unexpired installation request has this ID.
+    pub async fn has_installation_request(
+        &self,
+        id: &str,
+        at: i64,
+    ) -> Result<bool, OperationError> {
+        Ok(installation_request::Entity::find_by_id(id)
+            .filter(installation_request::Column::ExpiresAt.gt(at))
+            .one(&self.db)
+            .await
+            .map_err(storage_error)?
+            .is_some())
+    }
+
+    /// Delete an installed client with its tokens and installation request.
+    // The caller holds the hub lock through the activity and route checks and this transaction.
+    pub async fn delete_client(&self, id: &str) -> Result<(), OperationError> {
+        let tx = self.db.begin().await.map_err(storage_error)?;
+        tx.execute_unprepared("UPDATE metadata SET value=value WHERE name='write_lock'")
+            .await
+            .map_err(storage_error)?;
+        access_token::Entity::delete_many()
+            .filter(access_token::Column::ClientId.eq(id))
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
+        refresh_response::Entity::delete_by_id(id)
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
+        installation_request::Entity::delete_by_id(id)
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
+        client::Entity::delete_by_id(id)
+            .exec(&tx)
+            .await
+            .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)
     }
 

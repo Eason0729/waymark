@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use waymark_protocol::OperationError;
 
-/// A deletion waits until a route has been offline this long.
+/// A deletion waits until a route or an installation has been offline this long.
 const OFFLINE_BEFORE_DELETION: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(crate) struct InterconnectSession {
@@ -33,6 +33,10 @@ pub(crate) struct InterconnectHub {
     /// The current Interconnect session of each client, by client ID.
     pub sessions: BTreeMap<String, InterconnectSession>,
     pub offline_since: BTreeMap<String, Instant>,
+    /// When each client's latest session ended, by client ID.
+    pub disconnected_since: BTreeMap<String, Instant>,
+    /// A client with no session since then counts as disconnected since then.
+    started_at: Instant,
 }
 impl InterconnectHub {
     pub fn new(registrations: BTreeMap<String, Registration>) -> Self {
@@ -45,6 +49,8 @@ impl InterconnectHub {
             registrations,
             sessions: BTreeMap::new(),
             offline_since,
+            disconnected_since: BTreeMap::new(),
+            started_at: Instant::now(),
         }
     }
 
@@ -74,6 +80,8 @@ impl InterconnectHub {
     /// Remove the client's session; its routes go offline.
     pub fn end_session(&mut self, client_id: &str) -> Option<InterconnectSession> {
         let session = self.sessions.remove(client_id)?;
+        self.disconnected_since
+            .insert(client_id.to_owned(), Instant::now());
         self.record_transitions(client_id, &session.active_hostnames, &HashSet::new());
         Some(session)
     }
@@ -112,5 +120,16 @@ impl InterconnectHub {
         self.sessions
             .get(client_id)
             .is_some_and(|session| !session.cancel.is_cancelled())
+    }
+
+    /// A session that is still closing counts as connected within the window.
+    pub fn recently_connected(&self, client_id: &str) -> bool {
+        self.sessions.contains_key(client_id)
+            || self
+                .disconnected_since
+                .get(client_id)
+                .unwrap_or(&self.started_at)
+                .elapsed()
+                < OFFLINE_BEFORE_DELETION
     }
 }

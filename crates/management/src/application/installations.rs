@@ -69,6 +69,48 @@ impl Core {
         Ok(())
     }
 
+    /// Delete an installed client only after three continuous seconds disconnected, without
+    /// waiting in the request. Its routes must be deleted first, and Core's own is kept.
+    pub async fn delete_installation(
+        &self,
+        acting_user_id: &str,
+        client_id: &str,
+    ) -> Result<(), OperationError> {
+        let mut hub = self.0.hub.lock().await;
+        self.require_admin(acting_user_id).await?;
+        if self.0.store.client(client_id).await?.is_none() {
+            let at = super::authentication::now(self);
+            return Err(
+                if self.0.store.has_installation_request(client_id, at).await? {
+                    error(ErrorCode::FailedPrecondition, "installation_not_installed")
+                } else {
+                    error(ErrorCode::NotFound, "installation_unknown")
+                },
+            );
+        }
+        let core_client = self.0.store.local_access_token().await?;
+        let refusal = if core_client.is_some_and(|core| core.client_id == client_id) {
+            Some("installation_used_by_core")
+        } else if hub.is_connected(client_id) {
+            Some("installation_connected")
+        } else if hub.recently_connected(client_id) {
+            Some("installation_recently_connected")
+        } else if hub.registrations.values().any(|r| r.client_id == client_id) {
+            Some("installation_has_routes")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            return Err(error(ErrorCode::FailedPrecondition, reason));
+        }
+        self.0.store.delete_client(client_id).await?;
+        hub.disconnected_since.remove(client_id);
+        self.close_connections(client_id);
+        self.0.provider_changed.notify_one();
+        tracing::info!(client_id, "Installation deleted by an administrator");
+        Ok(())
+    }
+
     /// Cancel the client's authenticated transports and forget already-closed ones.
     fn close_connections(&self, client_id: &str) {
         let mut connections = self.0.connections.lock().expect("connections");

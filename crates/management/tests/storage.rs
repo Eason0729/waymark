@@ -143,3 +143,58 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     restarted.shutdown().await.unwrap();
     running.abort();
 }
+
+#[tokio::test]
+async fn an_installation_gets_a_full_disconnected_window_after_restart() {
+    let dir = directory();
+    let path = dir.path().join("core.db");
+    let core = Core::open(config(), &path).await.unwrap();
+    let password = core
+        .initialize_authentication(
+            EncryptionKey::new([33; 32]),
+            AuthenticationPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .password;
+    let session = core
+        .sign_in("admin", &password, None)
+        .await
+        .unwrap()
+        .dashboard_token
+        .unwrap();
+    let admin = core.current_user(&session).await.unwrap().id;
+    let issued = core.install().await.unwrap();
+    let id = issued["id"].as_str().unwrap();
+    core.decide_installation(&session, id, true, Some("Edge"))
+        .await
+        .unwrap();
+    core.confirm_installation(issued["installation_token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    core.shutdown().await.unwrap();
+    drop(core);
+    let restarted = Core::open(config(), &path).await.unwrap();
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    // It may reconnect right after the restart.
+    assert_eq!(
+        restarted
+            .delete_installation(&admin, id)
+            .await
+            .unwrap_err()
+            .reason,
+        "installation_recently_connected"
+    );
+    tokio::time::advance(Duration::from_secs(3)).await;
+    restarted.delete_installation(&admin, id).await.unwrap();
+    restarted.shutdown().await.unwrap();
+    running.abort();
+}
