@@ -1,7 +1,9 @@
 //! Tunnel requests reuse the persisted assignment or the installation's stable provider name.
+//! A tunnel nothing uses any more, after its installation was deleted, is deleted at Cloudflare.
 use super::*;
 use crate::persistence::{AssignedTunnel, Installation};
 use std::future::Future;
+use uuid::Uuid;
 use waymark_protocol::CallContext;
 
 impl Core {
@@ -72,6 +74,47 @@ impl Core {
         Ok((client, tunnel))
     }
 
+    /// Delete each unused tunnel at Cloudflare, then forget it. A failed deletion, such as one
+    /// Cloudflare refuses while a connector is still attached, is retried later with backoff.
+    pub(super) async fn delete_unused_tunnels(
+        &self,
+        retries: &mut BTreeMap<String, retry::Retry>,
+    ) -> Result<(), OperationError> {
+        let unused = self.0.store.unused_tunnels().await?;
+        retries.retain(|id, _| unused.contains(id));
+        for id in unused {
+            if retries
+                .get(&id)
+                .is_some_and(|r| r.next > tokio::time::Instant::now())
+            {
+                continue;
+            }
+            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, self.delete_unused_tunnel(&id))
+                .await
+                .unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "provider_timeout")));
+            match outcome {
+                Ok(()) => {
+                    retries.remove(&id);
+                    tracing::info!(tunnel_id = id, "Unused tunnel deleted");
+                }
+                Err(e) if e.code == ErrorCode::Internal => return Err(e),
+                Err(e) => {
+                    tracing::warn!(tunnel_id = id, reason = %e.reason, "Tunnel deletion will retry");
+                    let retry = retry::Retry::failed(retries.get(&id));
+                    retries.insert(id, retry);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn delete_unused_tunnel(&self, id: &str) -> Result<(), OperationError> {
+        let provider = self.0.provider.get().expect("provider started");
+        let _execution = provider.operations.lock().await;
+        provider.delete_tunnel(id).await?;
+        self.0.store.forget_tunnel(id).await
+    }
+
     /// Bound provider I/O by `REQUEST_TIMEOUT`, the call's cancellation and service shutdown.
     async fn with_provider_deadline<T>(
         &self,
@@ -90,6 +133,24 @@ impl Core {
 }
 
 impl Provider {
+    /// Delete the tunnel unless Cloudflare lists it as deleted already.
+    async fn delete_tunnel(&self, tunnel_id: &str) -> Result<(), OperationError> {
+        let tunnel = Uuid::parse_str(tunnel_id)
+            .map_err(|_| error(ErrorCode::FailedPrecondition, "tunnel_id_invalid"))?;
+        let tunnels = self
+            .client
+            .tunnels(&self.config.account_id)
+            .await
+            .map_err(provider_error)?;
+        if tunnels.iter().any(|existing| existing.id == tunnel) {
+            self.client
+                .delete_tunnel(&self.config.account_id, tunnel)
+                .await
+                .map_err(provider_error)?;
+        }
+        Ok(())
+    }
+
     async fn tunnel(&self, client_id: &str) -> Result<AssignedTunnel, OperationError> {
         let name = format!("waymark-{client_id}");
         let tunnels = self

@@ -125,15 +125,20 @@ impl Core {
 /// Supervised provider loop: run a pass, then wait for new work or one second.
 async fn run_provider(core: Weak<CoreContext>, shutdown: CancellationToken, changed: Arc<Notify>) {
     let mut retries = BTreeMap::new();
+    let mut tunnel_retries = BTreeMap::new();
     loop {
         let Some(context) = core.upgrade() else {
             return;
         };
         let service = Core(context);
+        let pass = async {
+            service.provider_pass(&mut retries).await?;
+            service.delete_unused_tunnels(&mut tunnel_retries).await
+        };
         let outcome = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return,
-            result = service.provider_pass(&mut retries) => result,
+            result = pass => result,
         };
         if let Err(reason) = outcome {
             service.fail(reason).await;

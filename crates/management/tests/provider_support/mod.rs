@@ -54,14 +54,17 @@ pub fn scratch() -> tempfile::TempDir {
 pub struct RemoteState {
     pub proxy_service: Option<String>,
     pub dns: Vec<Value>,
-    tunnels: Vec<Value>,
+    pub tunnels: Vec<Value>,
     pub dns_creates: usize,
     pub dns_updates: usize,
     pub dns_deletes: usize,
     pub tunnel_creates: usize,
+    /// Tunnel deletion requests, refused ones included.
     pub tunnel_deletes: usize,
     pub lose_dns_reply: bool,
     pub lose_tunnel_reply: bool,
+    /// Refuse tunnel deletion, as Cloudflare does while a connector is attached.
+    pub connector_attached: bool,
     pub hold_dns_create: Option<Arc<Semaphore>>,
     /// Hostnames whose DNS record lookup always fails.
     pub unavailable_hostnames: Vec<String>,
@@ -200,9 +203,19 @@ async fn handle(
     if path.ends_with("/token") {
         return ok(json!("connector-secret"));
     }
-    if method == "DELETE" && path.contains("/cfd_tunnel/") {
+    if let Some((_, id)) = path.split_once("/cfd_tunnel/") {
+        assert_eq!(method, "DELETE");
         remote.tunnel_deletes += 1;
-        panic!("registration removal must not delete a tunnel");
+        if remote.connector_attached {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"success":false,"errors":[{"code":1022,"message":"Cannot delete tunnel with active connections"}],"messages":[]})),
+            )
+                .into_response();
+        }
+        let index = remote.tunnels.iter().position(|t| t["id"] == id).unwrap();
+        let record = remote.tunnels.remove(index);
+        return ok(record);
     }
     panic!("unexpected provider request {method} {path}")
 }

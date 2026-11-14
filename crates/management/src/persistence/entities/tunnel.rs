@@ -1,6 +1,7 @@
 use sea_orm::entity::prelude::*;
 
 /// Provider tunnel identity shared by permitted installations; connector credentials stay on installation records.
+/// A tunnel no installation or route uses is pending deletion at Cloudflare.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "tunnels")]
 pub struct Model {

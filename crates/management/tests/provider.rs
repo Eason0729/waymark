@@ -235,3 +235,87 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     );
     restarted.shutdown().await.unwrap();
 }
+
+/// Wait in real time, as the virtual clock may be paused, until the fake Cloudflare matches.
+async fn wait_remote(remote: &Remote, done: impl Fn(&RemoteState) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done(&*remote.state.lock().await) {
+        assert!(std::time::Instant::now() < deadline, "Cloudflare state");
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_installation_loses_its_tunnel_after_restart() {
+    let remote = Remote::start().await;
+    let scratch = scratch();
+    let path = scratch.path().join("core.db");
+    let core = management(Some(&path)).await;
+    let password = core
+        .initialize_authentication(
+            waymark_management::authentication::EncryptionKey::new([11; 32]),
+            waymark_management::authentication::AuthenticationPolicy::default(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .password;
+    let session = core
+        .sign_in("admin", &password, None)
+        .await
+        .unwrap()
+        .dashboard_token
+        .unwrap();
+    let admin = core.current_user(&session).await.unwrap().id;
+    let issued = core.install().await.unwrap();
+    let id = issued["id"].as_str().unwrap();
+    core.decide_installation(&session, id, true, Some("Edge"))
+        .await
+        .unwrap();
+    let confirmation = core
+        .confirm_installation(issued["installation_token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let refreshed = core
+        .refresh_installation(confirmation["refresh_token"].as_str().unwrap(), "edge")
+        .await
+        .unwrap();
+    let context = CallContext::with_access_token(refreshed["access_token"].as_str().unwrap());
+    core.start_provider(config(), remote.client.clone())
+        .await
+        .unwrap();
+    let route = Route {
+        label: "app".into(),
+    };
+    core.add_route(context.request(route).unwrap())
+        .await
+        .unwrap();
+    let route_id = core.registrations(&admin).await.unwrap()[0].id.clone();
+    core.delete_registration(&admin, &route_id).await.unwrap();
+    remote.state.lock().await.connector_attached = true;
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    // Past the window that starts with Core.
+    tokio::time::advance(Duration::from_secs(3)).await;
+    core.delete_installation(&admin, id).await.unwrap();
+    wait_remote(&remote, |state| state.tunnel_deletes == 1).await;
+    core.shutdown().await.unwrap();
+    drop(core);
+    // The unused tunnel is durable: the next Core deletes it.
+    remote.state.lock().await.connector_attached = false;
+    let restarted = management(Some(&path)).await;
+    restarted
+        .start_provider(config(), remote.client.clone())
+        .await
+        .unwrap();
+    wait_remote(&remote, |state| state.tunnels.is_empty()).await;
+    assert_eq!(remote.state.lock().await.tunnel_deletes, 2);
+    restarted.shutdown().await.unwrap();
+    running.abort();
+}

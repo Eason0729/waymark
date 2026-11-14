@@ -70,7 +70,8 @@ impl Core {
     }
 
     /// Delete an installed client only after three continuous seconds disconnected, without
-    /// waiting in the request. Its routes must be deleted first, and Core's own is kept.
+    /// waiting in the request. Its routes must be deleted first, and Core's own is kept. The
+    /// provider runner then deletes its tunnel at Cloudflare.
     pub async fn delete_installation(
         &self,
         acting_user_id: &str,

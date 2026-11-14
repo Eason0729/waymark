@@ -40,7 +40,7 @@ struct Fixture {
     admin: String,
     token: String,
     dashboard: String,
-    _remote: provider_support::Remote,
+    remote: provider_support::Remote,
 }
 /// An installed Edge client.
 struct Edge {
@@ -85,7 +85,7 @@ impl Fixture {
             admin,
             token,
             dashboard,
-            _remote: remote,
+            remote,
         }
     }
     /// Install and approve an Edge client; return its Interconnect context.
@@ -455,6 +455,18 @@ async fn deletion_requires_three_seconds_offline() {
     running.abort();
 }
 
+/// Wait in real time, as the virtual clock may be paused, until the fake Cloudflare matches.
+async fn wait_remote(
+    remote: &provider_support::Remote,
+    done: impl Fn(&provider_support::RemoteState) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done(&*remote.state.lock().await) {
+        assert!(std::time::Instant::now() < deadline, "Cloudflare state");
+        tokio::task::yield_now().await;
+    }
+}
+
 #[tokio::test]
 async fn installation_details_report_the_session_and_cores_installation() {
     let f = Fixture::new().await;
@@ -535,10 +547,21 @@ async fn installation_deletion_requires_three_seconds_disconnected() {
 }
 
 #[tokio::test]
-async fn installation_deletion_needs_its_routes_deleted_first() {
+async fn installation_deletion_needs_its_routes_deleted_and_removes_its_tunnel() {
     let f = Fixture::new().await;
     let edge = f.install_edge("edge").await;
     f.add(&edge.context, "app").await.unwrap();
+    let tunnel = format!("waymark-{}", edge.client_id);
+    assert!(
+        f.remote
+            .state
+            .lock()
+            .await
+            .tunnels
+            .iter()
+            .any(|t| t["name"] == tunnel),
+        "adding a route assigns a tunnel"
+    );
     let pending = f.core.install().await.unwrap();
     let core_installations: Vec<_> = f
         .core
@@ -580,6 +603,8 @@ async fn installation_deletion_needs_its_routes_deleted_first() {
         .delete_registration(&f.admin, &route.id)
         .await
         .unwrap();
+    // Cloudflare refuses to delete a tunnel while its connector is attached.
+    f.remote.state.lock().await.connector_attached = true;
     f.core
         .delete_installation(&f.admin, &edge.client_id)
         .await
@@ -596,6 +621,27 @@ async fn installation_deletion_needs_its_routes_deleted_first() {
     // The label is free for another client.
     let next = f.edge("next").await;
     f.add(&next, "app").await.unwrap();
+    wait_remote(&f.remote, |remote| remote.tunnel_deletes == 1).await;
+    assert!(
+        f.remote
+            .state
+            .lock()
+            .await
+            .tunnels
+            .iter()
+            .any(|t| t["name"] == tunnel),
+        "the refused deletion keeps the tunnel"
+    );
+    f.remote.state.lock().await.connector_attached = false;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    wait_remote(&f.remote, |remote| {
+        !remote.tunnels.iter().any(|t| t["name"] == tunnel)
+    })
+    .await;
+    let remote = f.remote.state.lock().await;
+    assert_eq!(remote.tunnel_deletes, 2);
+    assert_eq!(remote.tunnels.len(), 1, "the next client keeps its tunnel");
+    drop(remote);
     f.core.shutdown().await.unwrap();
     running.abort();
 }

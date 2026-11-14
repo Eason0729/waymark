@@ -205,7 +205,8 @@ impl Store {
             .is_some())
     }
 
-    /// Delete an installed client with its tokens and installation request.
+    /// Delete an installed client with its tokens and installation request. Its tunnel stays
+    /// in `tunnels`, unused, until Cloudflare deletes it.
     // The caller holds the hub lock through the activity and route checks and this transaction.
     pub async fn delete_client(&self, id: &str) -> Result<(), OperationError> {
         let tx = self.db.begin().await.map_err(storage_error)?;
@@ -230,6 +231,48 @@ impl Store {
             .await
             .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)
+    }
+
+    /// Tunnels that neither an installation nor a route uses.
+    pub async fn unused_tunnels(&self) -> Result<Vec<String>, OperationError> {
+        let tunnels = tunnel::Entity::find()
+            .all(&self.db)
+            .await
+            .map_err(storage_error)?;
+        let clients = client::Entity::find()
+            .all(&self.db)
+            .await
+            .map_err(storage_error)?;
+        let routes = registration::Entity::find()
+            .all(&self.db)
+            .await
+            .map_err(storage_error)?;
+        let used: std::collections::HashSet<_> = clients
+            .into_iter()
+            .filter_map(|client| client.tunnel_id)
+            .chain(routes.into_iter().map(|route| route.tunnel_id))
+            .collect();
+        Ok(tunnels
+            .into_iter()
+            .map(|tunnel| tunnel.id)
+            .filter(|id| !used.contains(id))
+            .collect())
+    }
+
+    /// Forget a tunnel Cloudflare no longer has, unless an installation uses it.
+    pub async fn forget_tunnel(&self, id: &str) -> Result<(), OperationError> {
+        let used = sea_orm::sea_query::Query::select()
+            .column(client::Column::TunnelId)
+            .from(client::Entity)
+            .and_where(client::Column::TunnelId.is_not_null())
+            .to_owned();
+        tunnel::Entity::delete_many()
+            .filter(tunnel::Column::Id.eq(id))
+            .filter(tunnel::Column::Id.not_in_subquery(used))
+            .exec(&self.db)
+            .await
+            .map_err(storage_error)?;
+        Ok(())
     }
 
     pub async fn tunnel(&self, client_id: &str) -> Result<Option<AssignedTunnel>, OperationError> {
