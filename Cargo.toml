@@ -89,3 +89,7 @@ excessive_nesting = "warn"
 [profile.dev]
 debug = "line-tables-only"
 
+# Third-party crates skip debug info; their backtrace frames lose file and line.
+[profile.dev.package."*"]
+debug = false
+
