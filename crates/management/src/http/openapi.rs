@@ -26,6 +26,7 @@ use utoipa::OpenApi;
     super::installations::list,
     super::installations::detail,
     super::installations::decision,
+    super::installations::delete,
     super::domains::list,
     super::domains::detail,
     super::domains::delete,

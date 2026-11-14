@@ -1172,3 +1172,81 @@ async fn installation_http_validates_inputs_and_uses_shared_public_limits() {
     );
     core.shutdown().await.unwrap();
 }
+
+async fn delete(f: &Fixture, id: &str, session: Option<&str>, csrf: bool) -> (StatusCode, Value) {
+    let path = format!("/web/installations/{id}");
+    let (status, value, _) = call(&f.router, "DELETE", &path, session, None, csrf).await;
+    (status, value)
+}
+
+#[tokio::test]
+async fn deleting_an_installation_removes_its_request_and_credentials() {
+    let f = Fixture::new(None).await;
+    let issued = install(&f.router).await;
+    let id = issued["id"].as_str().unwrap();
+    let token = issued["installation_token"].as_str().unwrap();
+    let path = format!("/web/installations/{id}");
+    let session = Some(f.session.as_str());
+    assert_eq!(
+        delete(&f, id, session, true).await.1["error"]["code"],
+        "installation_not_installed"
+    );
+    assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
+    let (status, confirmation, _) = confirm(&f.router, token).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, details, _) = call(&f.router, "GET", &path, Some(&f.session), None, false).await;
+    assert_eq!(details["connected"], false);
+    assert_eq!(details["used_by_core"], false);
+    tokio::time::pause();
+    // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
+    let running = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let (status, refused) = delete(&f, id, session, true).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "installation_recently_connected");
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert_eq!(delete(&f, id, None, true).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        delete(&f, id, session, false).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        delete(&f, id, session, true).await.0,
+        StatusCode::NO_CONTENT
+    );
+    // Within the request's lifetime: no detail, no list entry, no confirmation.
+    let (status, missing, _) = call(&f.router, "GET", &path, Some(&f.session), None, false).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"]["code"], "installation_unknown");
+    let (_, page, _) = call(
+        &f.router,
+        "GET",
+        "/web/installations",
+        Some(&f.session),
+        None,
+        false,
+    )
+    .await;
+    assert!(!page.to_string().contains(id));
+    assert_eq!(confirm(&f.router, token).await.0, StatusCode::GONE);
+    let refresh = json!({"refresh_token": confirmation["refresh_token"], "request_id": "after"});
+    let (status, _, _) = call(
+        &f.router,
+        "POST",
+        "/interconnect/refresh",
+        None,
+        Some(refresh),
+        false,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        delete(&f, id, session, true).await.0,
+        StatusCode::NO_CONTENT
+    );
+    f.core.shutdown().await.unwrap();
+    running.abort();
+}

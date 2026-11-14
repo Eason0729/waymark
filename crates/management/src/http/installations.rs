@@ -1,4 +1,4 @@
-use super::{PageQuery, body, dashboard_token, limited, page, valid_host};
+use super::{PageQuery, body, dashboard_token, limited, operation_error, page, valid_host};
 use crate::{
     Core,
     authentication::{AuthError, AuthResult, InstallationDetails},
@@ -17,6 +17,7 @@ use axum::{
 use http::{HeaderMap, StatusCode, header};
 use serde::Deserialize;
 use serde_json::Value;
+use waymark_protocol::ErrorCode;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,6 +155,34 @@ pub(super) async fn detail(
     Ok(Json(
         core.installation(&dashboard_token(&headers)?, &id).await?,
     ))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/web/installations/{id}",
+    operation_id = "delete_installation",
+    params(("id" = String, Path), ("X-Waymark-CSRF" = String, Header)),
+    responses((status = 204), (status = "default", body = super::ErrorResponse)),
+)]
+pub(super) async fn delete(
+    State(core): State<Core>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> AuthResult<StatusCode> {
+    let user = core.current_user(&dashboard_token(&headers)?).await?;
+    let reasons = [
+        "installation_not_installed",
+        "installation_used_by_core",
+        "installation_connected",
+        "installation_recently_connected",
+        "installation_has_routes",
+        "administrator_required",
+    ];
+    match core.delete_installation(&user.id, &id).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(error) if error.code == ErrorCode::NotFound => Ok(StatusCode::NO_CONTENT),
+        Err(error) => Err(operation_error(error, &reasons, "installation_unavailable")),
+    }
 }
 
 async fn refresh(

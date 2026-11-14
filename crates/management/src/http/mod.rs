@@ -247,7 +247,10 @@ pub fn router(service: Core) -> Router {
             "/web/domains/{id}",
             get(domains::detail).delete(domains::delete),
         )
-        .route("/web/installations/{id}", get(installations::detail))
+        .route(
+            "/web/installations/{id}",
+            get(installations::detail).delete(installations::delete),
+        )
         .route(
             "/web/installations/{id}/decision",
             post(installations::decision),
