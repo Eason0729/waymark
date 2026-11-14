@@ -116,7 +116,7 @@ pub(super) async fn list(
     query: Result<Query<PageQuery>, QueryRejection>,
 ) -> AuthResult<Json<super::Page<OAuthApproval>>> {
     let Query(query) = query.map_err(|_| AuthError::new(400, "invalid_query"))?;
-    if query.disabled.is_some() || query.user_id.is_some() {
+    if query.disabled.is_some() || query.user_id.is_some() || query.client_id.is_some() {
         return Err(AuthError::new(400, "invalid_query"));
     }
     let items = core

@@ -33,7 +33,9 @@ export const placeholderInstallation: Installation = {
 	client_id: uuid(2),
 	approved: true,
 	created_at: at,
-	approved_at: at
+	approved_at: at,
+	connected: false,
+	used_by_core: false
 };
 
 export const placeholderDomain: DomainRegistration = {

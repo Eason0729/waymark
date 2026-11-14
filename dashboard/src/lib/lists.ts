@@ -12,6 +12,14 @@ export const fetchInstallations = async (token?: string) =>
 export const fetchDomains = async (token?: string) =>
 	result(await api.GET('/web/domains', { params: { query: page(token) } }));
 
+/** The domains of one installation. */
+export const fetchInstallationDomains = (clientId: string) => async (token?: string) =>
+	result(
+		await api.GET('/web/domains', {
+			params: { query: { ...page(token, 10), client_id: clientId } }
+		})
+	);
+
 export const fetchUsers = async (token?: string) =>
 	result(await api.GET('/web/users', { params: { query: page(token) } }));
 

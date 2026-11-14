@@ -1,10 +1,12 @@
 //! Browser fixture: real Core handlers and static build on an ephemeral test installation.
 #![allow(clippy::too_many_lines, clippy::excessive_nesting)]
+#[allow(dead_code)]
+mod provider_support;
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::Path, time::SystemTime};
 use waymark_management::{
-    AssignedTunnel, Core, CoreConfig,
+    Core, CoreConfig,
     authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey, Proof},
 };
 use waymark_protocol::{CallContext, Interconnect, Labels, Route};
@@ -134,13 +136,12 @@ async fn serve_dashboard() {
         .unwrap();
     }
     let access_token = core
-        .bootstrap_local(
-            "Core",
-            Some(AssignedTunnel {
-                id: "test-tunnel".into(),
-                token: "connector".into(),
-            }),
-        )
+        .bootstrap_local("Core", Some(provider_support::tunnel()))
+        .await
+        .unwrap();
+    // A fake Cloudflare assigns other installations' tunnels and takes DNS work.
+    let remote = provider_support::Remote::start().await;
+    core.start_provider(provider_support::config(), remote.client.clone())
         .await
         .unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
@@ -184,6 +185,31 @@ async fn serve_dashboard() {
             .iter()
             .position(|h| *h == r.hostname)
     });
+    // An Edge that owns a domain and has never connected.
+    let edge = core.install().await.unwrap();
+    let edge_id = edge["id"].as_str().unwrap();
+    core.decide_installation(&session, edge_id, true, Some("Build server"))
+        .await
+        .unwrap();
+    let confirmation = core
+        .confirm_installation(edge["installation_token"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let refreshed = core
+        .refresh_installation(confirmation["refresh_token"].as_str().unwrap(), "edge")
+        .await
+        .unwrap();
+    let edge_context = CallContext::with_access_token(refreshed["access_token"].as_str().unwrap());
+    core.add_route(
+        edge_context
+            .request(Route {
+                label: "edge".into(),
+            })
+            .unwrap(),
+    )
+    .await
+    .unwrap();
     let mut oauth = serde_json::Map::new();
     for name in [
         "approve",
@@ -234,6 +260,7 @@ async fn serve_dashboard() {
         "forbidden": forbidden,
         "revoked_id": revoked_id,
         "registrations": registrations,
+        "edge": {"id": edge_id, "hostname": "edge.waymark.test"},
         "oauth": oauth,
     });
     use std::io::Write;
@@ -259,6 +286,7 @@ async fn serve_dashboard() {
     .unwrap();
     drop(activity);
     connection.abort();
+    drop(remote);
     let _ = std::fs::remove_file(path);
     core.shutdown().await.unwrap();
 }

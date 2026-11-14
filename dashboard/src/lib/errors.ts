@@ -59,6 +59,13 @@ export function message(error: unknown): string {
 		installation_revoked: 'This installation has been revoked.',
 		installation_decided: 'This installation request already has a different decision.',
 		installation_name_invalid: 'Enter a name of 1–200 characters without control characters.',
+		installation_not_installed: 'Only an installed installation can be deleted.',
+		installation_used_by_core: 'Core uses this installation, so it cannot be deleted.',
+		installation_connected: 'Stop its Edge or Devkit before deleting the installation.',
+		installation_recently_connected:
+			'The installation must stay disconnected for three seconds before deletion.',
+		installation_has_routes: 'Delete the domains of this installation first.',
+		installation_unavailable: 'Installations are unavailable. Please try again.',
 		session_invalid: 'Your session has expired. Sign in again.',
 		route_unknown: 'This registration no longer exists.',
 		route_active: 'Stop the service before deleting its registration.',

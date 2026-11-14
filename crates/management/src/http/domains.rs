@@ -21,8 +21,9 @@ fn error(error: OperationError) -> AuthError {
     operation_error(error, &reasons, "registration_unavailable")
 }
 
+/// `client_id` limits the list to one installation's registrations.
 #[utoipa::path(get, path = "/web/domains", operation_id = "list_registrations",
-    params(("page_size" = Option<usize>, Query), ("page_token" = Option<String>, Query)),
+    params(("page_size" = Option<usize>, Query), ("page_token" = Option<String>, Query), ("client_id" = Option<String>, Query)),
     responses((status = 200, body = super::Page<DomainRegistration>), (status = "default", body = super::ErrorResponse)))]
 pub(super) async fn list(
     State(core): State<Core>,
@@ -34,7 +35,14 @@ pub(super) async fn list(
     if query.disabled.is_some() || query.user_id.is_some() || query.revoked.is_some() {
         return Err(AuthError::new(400, "invalid_query"));
     }
-    page(core.registrations(&user.id).await.map_err(error)?, &query)
+    let registrations = core
+        .registrations(&user.id)
+        .await
+        .map_err(error)?
+        .into_iter()
+        .filter(|r| query.client_id.as_ref().is_none_or(|id| *id == r.client_id))
+        .collect();
+    page(registrations, &query)
 }
 
 #[utoipa::path(get, path = "/web/domains/{id}", operation_id = "get_registration", params(("id" = String, Path)),

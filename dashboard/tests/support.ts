@@ -34,6 +34,8 @@ export function fixture() {
 		admin_recovery_codes: string[];
 		revoked_id: string;
 		registrations: { id: string; hostname: string; client_id: string }[];
+		/** An Edge installation that owns one domain and has never connected. */
+		edge: { id: string; hostname: string };
 		approval: { id: string; installation_token: string };
 		denial: { id: string; installation_token: string };
 		forbidden: { id: string };

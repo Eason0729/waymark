@@ -12,6 +12,11 @@ export function installationStatus(item: Installation): Status {
 	return { label: 'Pending', tone: 'pending' };
 }
 
+export function connectionStatus(item: Installation): Status {
+	if (item.connected) return { label: 'Connected', tone: 'positive' };
+	return { label: 'Disconnected', tone: 'neutral' };
+}
+
 export function domainStatus(item: DomainRegistration): Status {
 	if (item.active) return { label: 'Active', tone: 'positive' };
 	return { label: 'Inactive', tone: 'neutral' };

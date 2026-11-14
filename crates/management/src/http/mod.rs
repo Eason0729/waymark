@@ -295,6 +295,7 @@ pub(crate) struct PageQuery {
     pub disabled: Option<bool>,
     pub user_id: Option<String>,
     pub revoked: Option<bool>,
+    pub client_id: Option<String>,
 }
 pub(crate) fn page<T: serde::Serialize>(
     items: Vec<T>,

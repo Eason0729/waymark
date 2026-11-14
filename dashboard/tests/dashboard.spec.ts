@@ -252,6 +252,65 @@ test('domain registrations enforce access and support inactive deletion', async 
 	await page.screenshot({ path: `${output}domains-mobile.png`, fullPage: true });
 });
 
+test('an installation is deleted once disconnected and without domains', async ({ page }) => {
+	const { edge } = fixture();
+	const path = `/web/installations/${edge.id}`;
+	await page.goto('/');
+	await login(page, 'member', fixture().user_password);
+	await expect(page).toHaveURL(`${origin}/account`);
+	expect((await api(page, path, 'DELETE')).status).toBe(403);
+	await page.getByRole('button', { name: 'Sign out' }).click();
+	await login(page);
+	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	const listed = async () =>
+		(await api(page, '/web/installations?page_size=200')).data.items as {
+			id: string;
+			used_by_core: boolean;
+		}[];
+	// Core's own installation lists its domains and offers no deletion.
+	const core = (await listed()).find((item) => item.used_by_core)!;
+	await page.goto(`/installations/${core.id}`);
+	const coreDrawer = page.getByRole('dialog', { name: 'Core' });
+	await expect(coreDrawer.getByText('Connected', { exact: true })).toBeVisible();
+	await expect(coreDrawer.getByRole('link', { name: 'running.waymark.test' })).toBeVisible();
+	await expect(coreDrawer.getByText('Core uses this installation')).toBeVisible();
+	await expect(coreDrawer.getByRole('button', { name: 'Delete installation' })).toHaveCount(0);
+	// The Edge's domain is listed, and blocks deletion until it is deleted.
+	const owned = await api(page, `/web/domains?client_id=${edge.id}`);
+	expect(owned.data.items.map((item: { hostname: string }) => item.hostname)).toEqual([
+		edge.hostname
+	]);
+	const refused = await api(page, path, 'DELETE');
+	expect([refused.status, refused.data.error.code]).toEqual([409, 'installation_has_routes']);
+	await page.goto(`/installations/${edge.id}`);
+	const drawer = page.getByRole('dialog', { name: 'Build server' });
+	await expect(drawer.getByText('Disconnected', { exact: true })).toBeVisible();
+	await expect(drawer.getByText('Delete its domains first')).toBeVisible();
+	await expect(drawer.getByRole('button', { name: 'Delete installation' })).toBeDisabled();
+	await page.screenshot({ path: `${output}installation-domains.png`, animations: 'disabled' });
+	await drawer.getByRole('link', { name: edge.hostname }).click();
+	await expect(page.getByRole('dialog', { name: edge.hostname })).toBeVisible();
+	await page.getByRole('button', { name: 'Delete registration' }).click();
+	await page
+		.getByRole('dialog', { name: 'Delete registration' })
+		.getByRole('button', { name: 'Delete', exact: true })
+		.click();
+	await expect(page).toHaveURL(`${origin}/`);
+	await page.goto(`/installations/${edge.id}`);
+	await expect(drawer.getByText('No domains')).toBeVisible();
+	await expect(drawer.getByText('Delete its domains first')).toHaveCount(0);
+	const remove = drawer.getByRole('button', { name: 'Delete installation' });
+	await expect(remove).toBeEnabled();
+	await remove.click();
+	const confirmation = page.getByRole('dialog', { name: 'Delete installation' });
+	await expect(confirmation).toContainText('Cloudflare tunnel');
+	await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
+	await expect(page).toHaveURL(`${origin}/`);
+	expect((await listed()).some((item) => item.id === edge.id)).toBe(false);
+	expect((await api(page, path)).status).toBe(404);
+	expect((await api(page, path, 'DELETE')).status).toBe(204);
+});
+
 test('detail drawers open over the same dashboard without reloading it', async ({ page }) => {
 	await page.goto('/');
 	await login(page);
