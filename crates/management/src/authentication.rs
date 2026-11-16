@@ -35,7 +35,7 @@ impl Default for AuthenticationPolicy {
             issuer: "Waymark".into(),
             minimum_password_length: 1,
             maximum_password_length: 1024,
-            session_lifetime: Duration::from_secs(86400),
+            session_lifetime: Duration::from_secs(14 * 86400),
             challenge_lifetime: Duration::from_secs(300),
             enrollment_lifetime: Duration::from_secs(600),
             installation_lifetime: Duration::from_secs(600),
