@@ -12,7 +12,7 @@
 
 	let { children }: LayoutProps = $props();
 	const accountTab = $derived(page.url.pathname.startsWith('/account'));
-	const signInPage = $derived(page.url.pathname === '/login');
+	const hideNavigation = $derived(['/login', '/mcp', '/approve'].includes(page.url.pathname));
 	const logout = new Action(async () => {
 		signOut.started = true;
 		try {
@@ -32,7 +32,7 @@
 		href="/favicon.svg"
 	/></svelte:head
 >
-{#if !signInPage}<header class="topbar">
+{#if !hideNavigation}<header class="topbar">
 		<a class="brand" href="/" aria-label="Waymark home"><Logo size={28} />waymark</a>
 		{#if session.user}
 			<nav aria-label="Main navigation">
