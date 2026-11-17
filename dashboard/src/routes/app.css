@@ -1,4 +1,6 @@
 :root {
+	/* Keep the page width unchanged when a dialog locks scrolling. */
+	scrollbar-gutter: stable;
 	font-family:
 		Inter,
 		-apple-system,

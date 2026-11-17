@@ -54,10 +54,8 @@
 </dialog>
 
 <style>
-	/* The scrollbar's space stays reserved so hiding it does not shift the page. */
 	:global(:root:has(dialog.dialog[open])) {
 		overflow: hidden;
-		scrollbar-gutter: stable;
 	}
 	.dialog {
 		position: fixed;
