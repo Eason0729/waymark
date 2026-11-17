@@ -112,6 +112,7 @@ test('consent requires browser binding and stays bound to the first account', as
 	const id = await consent(context, 'owner');
 	await page.goto(`/mcp?id=${id}`);
 	await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+	await page.goto('/account');
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
