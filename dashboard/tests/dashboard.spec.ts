@@ -366,7 +366,6 @@ test('detail values copy their text and stay on one line', async ({ page, contex
 	const id = drawer.getByRole('button', { name: domain.id, exact: true });
 	await id.click();
 	expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(domain.id);
-	// A long value takes its own line, unbroken, and is cut short instead of overflowing.
 	const value = id.locator('.value');
 	const lines = await value.evaluate((element) => element.getClientRects().length);
 	expect(lines).toBe(1);

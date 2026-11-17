@@ -48,9 +48,7 @@
 <style>
 	.item {
 		display: flex;
-		flex-wrap: wrap;
 		column-gap: 24px;
-		row-gap: 4px;
 		justify-content: space-between;
 		align-items: baseline;
 		padding: 12px 0;
@@ -69,10 +67,6 @@
 		text-align: right;
 		overflow-wrap: anywhere;
 	}
-	/* A copyable value that does not fit beside its label moves to its own line, and is cut
-	   short with an ellipsis if it still does not fit; it never breaks inside, such as at a
-	   hyphen. Clicking copies the full value, which is also its tooltip. Other values wrap, so
-	   a value to review, such as on a consent page, is shown in full. */
 	.copyable {
 		display: flex;
 		justify-content: flex-end;
