@@ -109,6 +109,7 @@
 	}
 	@media (max-width: 760px) {
 		.topbar {
+			height: 64px;
 			gap: 8px;
 			padding: 0 12px;
 		}
@@ -116,8 +117,17 @@
 		.account > span {
 			display: none;
 		}
-		nav a {
-			padding: 8px;
+		nav a,
+		.account button {
+			width: 44px;
+			height: 44px;
+			padding: 0;
+			justify-content: center;
+		}
+		nav :global(svg),
+		.account button :global(svg) {
+			width: 20px;
+			height: 20px;
 		}
 	}
 </style>
