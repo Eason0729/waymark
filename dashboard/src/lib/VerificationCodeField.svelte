@@ -46,3 +46,14 @@
 {#if allowRecovery}<button class="quiet" type="button" {disabled} onclick={switchMethod}
 		>{switchLabel}</button
 	>{/if}
+
+<style>
+	button {
+		margin-top: 8px;
+		background: var(--interactive-hover);
+		color: var(--foreground);
+	}
+	button:not(:disabled):hover {
+		opacity: 0.9;
+	}
+</style>
