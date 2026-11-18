@@ -7,7 +7,7 @@ use super::{
     hub::InterconnectSession,
     new_id,
 };
-use crate::{Core, authentication::AuthError};
+use crate::Core;
 use futures_util::StreamExt;
 use std::{
     collections::HashSet,
@@ -122,25 +122,10 @@ impl Core {
         self.authenticate_client(&context).await?;
         self.authentication()
             .map_err(|_| error(ErrorCode::Unavailable, "authentication_unavailable"))?;
-        let at = now(self);
-        let hash = digest(&input.token);
-        self.0
+        let authentication = self
+            .0
             .store
-            .transact_authentication(at, |snapshot| {
-                if let Some(session) = snapshot
-                    .browser_sessions
-                    .values()
-                    .find(|session| session.token_hash == hash && session.is_valid(at))
-                {
-                    let account = snapshot
-                        .accounts
-                        .get(&session.user_id)
-                        .filter(|account| account.enabled)
-                        .ok_or_else(|| AuthError::new(401, "token_invalid"))?;
-                    return Ok(sso_authentication(account, session.expires_at));
-                }
-                oauth_authentication(snapshot, &data_encoding::HEXLOWER.encode(&hash), at)
-            })
+            .service_authentication(digest(&input.token), now(self))
             .await
             .map_err(|e| {
                 let code = if e.status == 401 {
@@ -149,7 +134,24 @@ impl Core {
                     ErrorCode::Unavailable
                 };
                 error(code, e.code)
-            })
+            })?;
+        let user = User {
+            name: authentication.name,
+            admin: authentication.admin,
+        };
+        let identity = match authentication.label {
+            Some(label) => authentication::Identity::Mcp(McpAuthentication {
+                user: Some(user),
+                label: vec![label],
+            }),
+            None => authentication::Identity::User(user),
+        };
+        let expires_at = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(authentication.expires_at as u64);
+        Ok(Authentication {
+            identity: Some(identity),
+            expires_at: Some(expires_at.into()),
+        })
     }
 
     pub(crate) async fn logout_token(
@@ -165,52 +167,6 @@ impl Core {
             .await
             .map_err(|e| error(ErrorCode::Unavailable, e.code))
     }
-}
-
-fn sso_authentication(account: &crate::persistence::Account, expires_at: i64) -> Authentication {
-    let user = waymark_protocol::User {
-        name: account.name.clone(),
-        admin: account.admin,
-    };
-    let expires_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(expires_at as u64);
-    Authentication {
-        identity: Some(authentication::Identity::User(user)),
-        expires_at: Some(expires_at.into()),
-    }
-}
-
-fn oauth_authentication(
-    snapshot: &crate::persistence::AuthenticationSnapshot,
-    id: &str,
-    at: i64,
-) -> crate::authentication::AuthResult<Authentication> {
-    let invalid = || AuthError::new(401, "token_invalid");
-    let token = snapshot
-        .oauth_access_tokens
-        .get(id)
-        .filter(|token| !token.revoked && token.expires_at > at)
-        .ok_or_else(invalid)?;
-    let approval = snapshot
-        .oauth_approvals
-        .get(&token.approval_id)
-        .filter(|approval| {
-            !approval.revoked && approval.expires_at.is_none_or(|expiry| expiry > at)
-        })
-        .ok_or_else(invalid)?;
-    let account = snapshot
-        .accounts
-        .get(&approval.user_id)
-        .filter(|account| account.enabled)
-        .ok_or_else(invalid)?;
-    let mut authentication = sso_authentication(account, token.expires_at);
-    let Some(authentication::Identity::User(user)) = authentication.identity.take() else {
-        unreachable!()
-    };
-    authentication.identity = Some(authentication::Identity::Mcp(McpAuthentication {
-        user: Some(user),
-        label: vec![approval.label.clone()],
-    }));
-    Ok(authentication)
 }
 
 fn is_current(hub: &InterconnectHub, client_id: &str, session_id: &str) -> bool {
