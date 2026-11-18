@@ -1,8 +1,12 @@
 //! Identity lookup and cache lifetime; service rules are applied by authorization.
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    sync::RwLock,
+    sync::{Arc, RwLock, Weak},
     time::{Duration, SystemTime},
 };
 use tokio::{sync::watch, time::Instant};
@@ -33,16 +37,24 @@ pub(crate) struct Connection {
     pub connected: bool,
     pub disconnected_at: Option<Instant>,
 }
+type AuthenticationResult = Result<CachedAuthentication, AuthenticationError>;
+type PendingAuthentication = Shared<BoxFuture<'static, AuthenticationResult>>;
+
+enum AuthenticationLookup {
+    Cached(CachedAuthentication),
+    Pending {
+        version: u64,
+        future: Arc<PendingAuthentication>,
+    },
+}
+
 /// Lock-protected contents of [`AuthenticationCache`].
 struct CacheContents {
     connection: Connection,
     entries: HashMap<[u8; 32], CachedAuthentication>,
+    // Only callers keep the future alive. Dropping the last waiter cancels the lookup.
+    pending: HashMap<[u8; 32], Weak<PendingAuthentication>>,
     disconnected: HashMap<u64, Instant>,
-}
-/// Result of looking up a token before calling Interconnect `Authenticate`.
-enum CacheLookup {
-    Hit(CachedAuthentication),
-    Miss { version: u64, connection_id: u64 },
 }
 pub(crate) struct AuthenticationCache {
     contents: RwLock<CacheContents>,
@@ -60,6 +72,7 @@ impl Default for AuthenticationCache {
                     disconnected_at: Some(Instant::now()),
                 },
                 entries: HashMap::new(),
+                pending: HashMap::new(),
                 disconnected: HashMap::new(),
             }),
             changed,
@@ -75,22 +88,61 @@ impl CacheContents {
         self.connection.connected = false;
         self.connection.disconnected_at = Some(Instant::now());
         self.entries.clear();
+        self.pending.clear();
     }
-    fn lookup(&self, key: &[u8; 32]) -> Result<CacheLookup, AuthenticationError> {
+    fn lookup(&self, key: &[u8; 32]) -> Result<Option<CachedAuthentication>, AuthenticationError> {
         if !self.connection.connected {
             return Err(AuthenticationError::Unavailable);
         }
-        if let Some(entry) = self
+        Ok(self
             .entries
             .get(key)
             .filter(|e| e.reusable_until > Instant::now())
-        {
-            return Ok(CacheLookup::Hit(entry.clone()));
+            .cloned())
+    }
+    /// Join a lookup before polling the RPC future. Reclaim abandoned slots as the map grows.
+    fn lookup_or_start(
+        &mut self,
+        key: [u8; 32],
+        start: impl FnOnce(Connection) -> PendingAuthentication,
+    ) -> Result<AuthenticationLookup, AuthenticationError> {
+        if let Some(authentication) = self.lookup(&key)? {
+            return Ok(AuthenticationLookup::Cached(authentication));
         }
-        Ok(CacheLookup::Miss {
+        let future = self
+            .pending
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                if self.pending.len() >= CACHE_CAPACITY {
+                    self.pending.retain(|_, lookup| lookup.strong_count() > 0);
+                }
+                let future = Arc::new(start(self.connection));
+                self.pending.insert(key, Arc::downgrade(&future));
+                future
+            });
+        Ok(AuthenticationLookup::Pending {
             version: self.connection.version,
-            connection_id: self.connection.id,
+            future,
         })
+    }
+    fn finish(
+        &mut self,
+        key: [u8; 32],
+        pending: &Arc<PendingAuthentication>,
+        result: &AuthenticationResult,
+    ) {
+        // A later lookup may already have replaced this one after another waiter finished it.
+        if self
+            .pending
+            .get(&key)
+            .is_some_and(|active| active.ptr_eq(&Arc::downgrade(pending)))
+        {
+            self.pending.remove(&key);
+            if let Ok(authentication) = result {
+                self.remember(key, authentication);
+            }
+        }
     }
     /// Replies received after their cache lifetime still serve the original call.
     fn remember(&mut self, key: [u8; 32], authentication: &CachedAuthentication) {
@@ -131,6 +183,7 @@ impl AuthenticationCache {
         contents.connection.connected = true;
         contents.connection.disconnected_at = None;
         contents.entries.clear();
+        contents.pending.clear();
         self.changed.send_replace(contents.connection.version);
         contents.connection.id
     }
@@ -161,7 +214,7 @@ impl AuthenticationCache {
         let contents = self.contents.read().expect("authentication cache");
         run(contents.connection)
     }
-    /// Returns a reusable cached identity or asks Interconnect `Authenticate`.
+    /// Returns a cached identity or shares one Interconnect lookup with concurrent callers.
     /// A connection change during the call retries it until the grace deadline.
     pub async fn authenticate(
         &self,
@@ -169,38 +222,42 @@ impl AuthenticationCache {
         access_token: &str,
         token: &str,
         closed: &CancellationToken,
-    ) -> Result<CachedAuthentication, AuthenticationError> {
+    ) -> AuthenticationResult {
         let key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
         let mut changed = self.subscribe();
         let deadline = Instant::now() + GRACE;
         loop {
             changed.borrow_and_update();
-            let lookup = self
+            if let Some(authentication) = self
                 .contents
                 .read()
                 .expect("authentication cache")
-                .lookup(&key)?;
-            let (version, connection_id) = match lookup {
-                CacheLookup::Hit(entry) => return Ok(entry),
-                CacheLookup::Miss {
-                    version,
-                    connection_id,
-                } => (version, connection_id),
-            };
-            let sent = Instant::now();
-            if sent >= deadline {
+                .lookup(&key)?
+            {
+                return Ok(authentication);
+            }
+            if Instant::now() >= deadline || closed.is_cancelled() {
                 return Err(AuthenticationError::Unavailable);
             }
-            let context = CallContext {
-                access_token: Some(access_token.into()),
-                cancellation: closed.child_token(),
+            let lookup = self
+                .contents
+                .write()
+                .expect("authentication cache")
+                .lookup_or_start(key, |connection| {
+                    request_authentication(
+                        service.clone(),
+                        access_token.into(),
+                        token.into(),
+                        connection,
+                    )
+                    .boxed()
+                    .shared()
+                })?;
+            let (version, pending) = match lookup {
+                AuthenticationLookup::Cached(authentication) => return Ok(authentication),
+                AuthenticationLookup::Pending { version, future } => (version, future),
             };
-            let mut service = service.clone();
-            let request = context
-                .request(Token {
-                    token: token.into(),
-                })
-                .map_err(|_| AuthenticationError::Unavailable)?;
+            let joined_at = Instant::now();
             let result = tokio::select! {
                 biased;
                 _ = closed.cancelled() => return Err(AuthenticationError::Unavailable),
@@ -208,7 +265,7 @@ impl AuthenticationCache {
                     return Err(AuthenticationError::Unavailable);
                 }
                 _ = changed.changed() => continue,
-                result = service.authenticate(request) => result,
+                result = pending.as_ref().clone() => result,
             };
             let mut contents = self.contents.write().expect("authentication cache");
             if !contents.connection.connected {
@@ -217,12 +274,37 @@ impl AuthenticationCache {
             if contents.connection.version != version {
                 continue;
             }
-            let authentication = result.map_err(authentication_error)?.into_inner();
-            let result = cached_authentication(authentication, connection_id, version, sent)?;
-            contents.remember(key, &result);
-            return Ok(result);
+            contents.finish(key, &pending, &result);
+            match result {
+                Ok(authentication) if authentication.expires <= Instant::now() => {
+                    return Err(AuthenticationError::Invalid);
+                }
+                // A caller that joined an old, slow lookup still needs a fresh identity.
+                Ok(authentication) if authentication.reusable_until <= joined_at => continue,
+                result => return result,
+            }
         }
     }
+}
+
+async fn request_authentication(
+    mut service: waymark_interconnect::InterconnectClient,
+    access_token: String,
+    token: String,
+    connection: Connection,
+) -> AuthenticationResult {
+    let context = CallContext::with_access_token(access_token);
+    let _cancel = context.cancellation.clone().drop_guard();
+    let request = context
+        .request(Token { token })
+        .map_err(|_| AuthenticationError::Unavailable)?;
+    let sent = Instant::now();
+    let authentication = tokio::time::timeout_at(sent + GRACE, service.authenticate(request))
+        .await
+        .map_err(|_| AuthenticationError::Unavailable)?
+        .map_err(authentication_error)?
+        .into_inner();
+    cached_authentication(authentication, connection.id, connection.version, sent)
 }
 
 fn authentication_error(status: tonic::Status) -> AuthenticationError {

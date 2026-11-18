@@ -645,6 +645,72 @@ async fn cached_identity_expires_at_the_smaller_of_one_second_and_token_expiry()
         .unwrap();
     assert_eq!(api.calls(), 4);
 }
+#[tokio::test(start_paused = true)]
+async fn concurrent_misses_share_one_rpc_when_one_waiter_cancels() {
+    let cache = AuthenticationCache::default();
+    cache.connected();
+    let api = Api::user("alice", false);
+    let service = waymark_interconnect::in_process(api.clone());
+    let cancelled = CancellationToken::new();
+    let active = CancellationToken::new();
+    let (release, entered) = api.hold_next();
+    let first = cache.authenticate(&service, "installation", "token", &cancelled);
+    let second = cache.authenticate(&service, "installation", "token", &active);
+    tokio::pin!(first, second);
+
+    assert!(futures_util::poll!(&mut first).is_pending());
+    entered.await.unwrap();
+    assert!(futures_util::poll!(&mut second).is_pending());
+    assert_eq!(api.calls(), 1);
+
+    cache
+        .authenticate(&service, "installation", "other-token", &active)
+        .await
+        .unwrap();
+    assert_eq!(api.calls(), 2);
+
+    cancelled.cancel();
+    assert_eq!(
+        first.await.err(),
+        Some(crate::authentication::AuthenticationError::Unavailable)
+    );
+    release.send(()).unwrap();
+    second.await.unwrap();
+    cache
+        .authenticate(&service, "installation", "token", &active)
+        .await
+        .unwrap();
+    assert_eq!(api.calls(), 2);
+}
+#[tokio::test(start_paused = true)]
+async fn a_late_waiter_on_a_slow_lookup_retries_within_its_own_deadline() {
+    let cache = AuthenticationCache::default();
+    cache.connected();
+    let api = Api::user("alice", true);
+    let service = waymark_interconnect::in_process(api.clone());
+    let active = CancellationToken::new();
+    let (release, entered) = api.hold_next();
+    let first = cache.authenticate(&service, "installation", "token", &active);
+    let second = cache.authenticate(&service, "installation", "token", &active);
+    tokio::pin!(first, second);
+
+    assert!(futures_util::poll!(&mut first).is_pending());
+    entered.await.unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    api.set(Ok(user("alice", false)));
+    assert!(futures_util::poll!(&mut second).is_pending());
+    assert_eq!(api.calls(), 1);
+
+    release.send(()).unwrap();
+    let first = first.await.unwrap();
+    let second = second.await.unwrap();
+    assert_eq!(first.authentication.identity, user("alice", true).identity);
+    assert_eq!(
+        second.authentication.identity,
+        user("alice", false).identity
+    );
+    assert_eq!(api.calls(), 2);
+}
 #[tokio::test]
 async fn reconnection_discards_an_authentication_response_that_was_already_in_flight() {
     let cache = Arc::new(AuthenticationCache::default());
