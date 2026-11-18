@@ -1,8 +1,5 @@
-//! Keep one program running: restart it with backoff and let the OOM killers spare it.
-//! systemd-oomd kills whole cgroups, so each start runs in its own systemd user scope when
-//! available; the kernel OOM killer is steered toward descendants outside the program.
-use super::process_tree::{self, ProcessIdentity};
-use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+//! Give each program its own OOM kill group and restart it with backoff.
+use rustix::process::{Pid, Signal, kill_process_group};
 use std::{
     ffi::OsString,
     fs::OpenOptions,
@@ -10,6 +7,7 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
     process::{ExitStatus, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::{
@@ -23,14 +21,12 @@ const STABLE_RUN: Duration = Duration::from_secs(300);
 const MAXIMUM_BACKOFF: Duration = Duration::from_secs(60);
 /// Grace between SIGTERM and SIGKILL when stopping.
 const STOP_GRACE: Duration = Duration::from_secs(10);
-const DESCENDANT_SCAN: Duration = Duration::from_secs(1);
+static NEXT_SCOPE: AtomicU64 = AtomicU64::new(0);
 
 pub(super) struct Program {
     pub name: &'static str,
     /// The Unix socket the program listens on; a stale one is removed before each start.
     pub socket: PathBuf,
-    /// Installed program files; processes running an executable from here keep their OOM score.
-    pub directory: PathBuf,
     pub command: Vec<OsString>,
     pub environment: Vec<(OsString, OsString)>,
     pub log: PathBuf,
@@ -39,7 +35,7 @@ pub(super) struct Program {
 /// How programs are launched, as far as this machine supports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Launcher {
-    /// A transient systemd user scope per start; otherwise only a process group.
+    /// A transient systemd user scope per start, when available.
     pub systemd_scope: bool,
     /// util-linux `setpriv` sends SIGTERM to the program when this command dies.
     pub parent_death_signal: bool,
@@ -50,14 +46,22 @@ impl Launcher {
         let launcher = Self {
             systemd_scope: succeeds(
                 "systemd-run",
-                &["--user", "--scope", "--quiet", "--collect", "--", "true"],
+                &[
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--property=OOMPolicy=kill",
+                    "--",
+                    "true",
+                ],
             )
             .await,
             parent_death_signal: succeeds("setpriv", &["--pdeathsig", "TERM", "--", "true"]).await,
         };
         if !launcher.systemd_scope {
             eprintln!(
-                "systemd user scopes are unavailable; a systemd-oomd kill may stop Devkit too"
+                "systemd user scopes with OOMPolicy=kill are unavailable; using process groups for cleanup"
             );
         }
         if !launcher.parent_death_signal {
@@ -67,9 +71,13 @@ impl Launcher {
     }
 
     /// The command line that runs `command` under this launcher.
-    fn command_line(self, program: &Program) -> Vec<&std::ffi::OsStr> {
+    fn command_line<'a>(
+        self,
+        program: &'a Program,
+        scope: Option<&'a str>,
+    ) -> Vec<&'a std::ffi::OsStr> {
         let mut line: Vec<&std::ffi::OsStr> = Vec::new();
-        if self.systemd_scope {
+        if let Some(scope) = scope {
             // With --scope, systemd-run moves itself into the scope and execs the rest.
             line.extend(
                 [
@@ -78,6 +86,10 @@ impl Launcher {
                     "--scope",
                     "--quiet",
                     "--collect",
+                    "--property=OOMPolicy=kill",
+                    "--property=TimeoutStopSec=10s",
+                    "--unit",
+                    scope,
                     "--",
                 ]
                 .map(std::ffi::OsStr::new),
@@ -94,6 +106,7 @@ impl Launcher {
 async fn succeeds(program: &str, arguments: &[&str]) -> bool {
     Command::new(program)
         .args(arguments)
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -111,8 +124,16 @@ pub(super) async fn supervise(program: Program, launcher: Launcher, stop: Cancel
     let mut failures = 0;
     loop {
         let started = Instant::now();
-        let outcome = match spawn(&program, launcher) {
-            Ok(child) => run(child, &program, &stop).await,
+        let scope = launcher.systemd_scope.then(|| {
+            format!(
+                "waymark-devkit-{}-{}-{}.scope",
+                program.name,
+                std::process::id(),
+                NEXT_SCOPE.fetch_add(1, Ordering::Relaxed)
+            )
+        });
+        let outcome = match spawn(&program, launcher, scope.as_deref()) {
+            Ok(child) => run(child, scope.as_deref(), &stop).await,
             Err(error) => Err(error),
         };
         if stop.is_cancelled() {
@@ -140,24 +161,25 @@ pub(super) async fn supervise(program: Program, launcher: Launcher, stop: Cancel
     }
 }
 
-fn spawn(program: &Program, launcher: Launcher) -> io::Result<Child> {
+fn spawn(program: &Program, launcher: Launcher, scope: Option<&str>) -> io::Result<Child> {
     // A killed program leaves its socket behind, and binding over it fails.
     match std::fs::remove_file(&program.socket) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => (),
     }
-    let line = launcher.command_line(program);
-    let (executable, arguments) = line
-        .split_first()
-        .expect("program command names an executable");
-    let mut command = Command::new(executable);
     let log = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .open(&program.log)?;
-    command
-        .args(arguments)
+    // Set the score before the app can spawn anything. The shell then becomes the launcher.
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf 1000 > /proc/self/oom_score_adj; exec \"$@\"",
+            "devkit",
+        ])
+        .args(launcher.command_line(program, scope))
         .envs(program.environment.iter().map(|(k, v)| (k, v)))
         .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
         .stdin(Stdio::null())
@@ -170,36 +192,24 @@ fn spawn(program: &Program, launcher: Launcher) -> io::Result<Child> {
 /// Wait for the program to exit, or stop it; then end what it left behind.
 async fn run(
     mut child: Child,
-    program: &Program,
+    scope: Option<&str>,
     stop: &CancellationToken,
 ) -> io::Result<ExitStatus> {
     let pid = child
         .id()
         .and_then(|id| i32::try_from(id).ok())
         .ok_or_else(|| io::Error::other("program exited before supervision"))?;
-    let mut descendants = Vec::new();
-    let mut scan = tokio::time::interval(DESCENDANT_SCAN);
-    let status = loop {
-        tokio::select! {
-            status = child.wait() => break status?,
-            () = stop.cancelled() => {
-                descendants = process_tree::descendants(pid);
-                break terminate(&mut child, pid).await?;
-            }
-            _ = scan.tick() => {
-                descendants = process_tree::descendants(pid);
-                for process in &descendants {
-                    let _ = process_tree::prefer_for_oom_kill(*process, &program.directory);
-                }
-            }
-        }
+    let status = tokio::select! {
+        status = child.wait() => status,
+        () = stop.cancelled() => terminate(&mut child, pid).await,
     };
-    // Orphans leave the tree when the program exits; the last scan still names them.
-    signal_group(pid, Signal::KILL);
-    for process in descendants.into_iter().filter(|p| p.is_alive()) {
-        kill(process, Signal::KILL);
+    if let Some(scope) = scope {
+        // Stop the scope even when the app exits first. Its terminals can have their own sessions.
+        succeeds("systemctl", &["--user", "--quiet", "stop", scope]).await;
+    } else {
+        signal_group(pid, Signal::KILL);
     }
-    Ok(status)
+    status
 }
 
 async fn terminate(child: &mut Child, pid: i32) -> io::Result<ExitStatus> {
@@ -216,12 +226,6 @@ async fn terminate(child: &mut Child, pid: i32) -> io::Result<ExitStatus> {
 fn signal_group(leader: i32, signal: Signal) {
     if let Some(group) = Pid::from_raw(leader) {
         let _ = kill_process_group(group, signal);
-    }
-}
-
-fn kill(process: ProcessIdentity, signal: Signal) {
-    if let Some(pid) = Pid::from_raw(process.pid) {
-        let _ = kill_process(pid, signal);
     }
 }
 

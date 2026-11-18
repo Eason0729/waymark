@@ -6,7 +6,6 @@ fn shell(directory: &Path, script: &str) -> Program {
     Program {
         name: "test-program",
         socket: directory.join("program.sock"),
-        directory: directory.join("program"),
         command: vec!["sh".into(), "-c".into(), script.into()],
         environment: vec![("DIRECTORY".into(), directory.into())],
         log: directory.join("program.log"),
@@ -49,36 +48,35 @@ async fn restarts_an_exited_program() {
 }
 
 #[tokio::test]
-async fn stop_ends_descendants_and_steers_the_oom_killer() {
+async fn program_and_child_inherit_the_launch_score() {
+    let own_score = fs::read_to_string("/proc/self/oom_score_adj").unwrap();
     let directory = scratch_directory();
     let program = shell(
         directory.path(),
-        "sleep 60 & echo $! > \"$DIRECTORY/child\"; \
-         setsid sleep 60 & echo $! > \"$DIRECTORY/session\"; wait",
+        "read score < /proc/self/oom_score_adj; echo \"$score\" > \"$DIRECTORY/score\"; \
+         sleep 60 & echo $! > \"$DIRECTORY/child\"; wait",
     );
     let stop = CancellationToken::new();
     let supervisor = tokio::spawn(supervise(program, Launcher::detect().await, stop.clone()));
-    let read = |name: &str| -> Option<i32> {
-        fs::read_to_string(directory.path().join(name))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-    };
-    wait_for(|| read("child").is_some() && read("session").is_some()).await;
-    let (child, session) = (read("child").unwrap(), read("session").unwrap());
-    wait_for(|| {
-        fs::read_to_string(format!("/proc/{child}/oom_score_adj"))
-            .is_ok_and(|score| score.trim() == "1000")
-    })
-    .await;
+    let child = directory.path().join("child");
+    let read_pid = || fs::read_to_string(&child).ok()?.trim().parse::<i32>().ok();
+    wait_for(|| read_pid().is_some()).await;
+    let child = read_pid().unwrap();
+    let program_score = fs::read_to_string(directory.path().join("score")).unwrap();
+    let child_score = fs::read_to_string(format!("/proc/{child}/oom_score_adj")).unwrap();
     stop.cancel();
     supervisor.await.unwrap();
-    wait_for(|| gone(child) && gone(session)).await;
+    wait_for(|| gone(child)).await;
+    assert_eq!(program_score.trim(), "1000");
+    assert_eq!(child_score.trim(), "1000");
+    assert_eq!(
+        fs::read_to_string("/proc/self/oom_score_adj").unwrap(),
+        own_score
+    );
 }
 
 #[tokio::test]
-async fn each_start_runs_in_its_own_systemd_scope() {
+async fn each_start_runs_in_its_own_oom_scope_and_cleans_up_detached_processes() {
     let launcher = Launcher::detect().await;
     if !launcher.systemd_scope {
         eprintln!("skipped: no systemd user scopes");
@@ -87,17 +85,31 @@ async fn each_start_runs_in_its_own_systemd_scope() {
     let directory = scratch_directory();
     let program = shell(
         directory.path(),
-        "cat /proc/self/cgroup >> \"$DIRECTORY/cgroups\"; exit 1",
+        "cat /proc/self/cgroup >> \"$DIRECTORY/cgroups\"; \
+         setsid sleep 60 & echo $! >> \"$DIRECTORY/children\"; \
+         test ! -e \"$DIRECTORY/restarted\" || wait; \
+         touch \"$DIRECTORY/restarted\"; exit 1",
     );
     let stop = CancellationToken::new();
     let supervisor = tokio::spawn(supervise(program, launcher, stop.clone()));
     let cgroups = directory.path().join("cgroups");
-    wait_for(|| fs::read_to_string(&cgroups).is_ok_and(|c| c.lines().count() >= 2)).await;
+    let children = directory.path().join("children");
+    wait_for(|| fs::read_to_string(&children).is_ok_and(|c| c.lines().count() >= 2)).await;
+    let children = fs::read_to_string(&children).unwrap();
+    let mut children = children.lines().map(|pid| pid.parse::<i32>().unwrap());
+    let first = children.next().unwrap();
+    let second = children.next().unwrap();
+    let cgroups = fs::read_to_string(cgroups).unwrap();
+    let cgroups: Vec<_> = cgroups.lines().take(2).collect();
+    let cgroup = cgroups[1].strip_prefix("0::").unwrap();
+    let oom_group = fs::read_to_string(format!("/sys/fs/cgroup{cgroup}/memory.oom.group"));
+    let cleaned_up_before_restart = gone(first);
     stop.cancel();
     supervisor.await.unwrap();
+    wait_for(|| gone(second)).await;
+    assert!(cleaned_up_before_restart);
+    assert_eq!(oom_group.unwrap().trim(), "1");
     let own = fs::read_to_string("/proc/self/cgroup").unwrap();
-    let cgroups = fs::read_to_string(&cgroups).unwrap();
-    let cgroups: Vec<_> = cgroups.lines().take(2).collect();
     assert!(
         cgroups
             .iter()

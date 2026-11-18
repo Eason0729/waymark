@@ -3,7 +3,6 @@
 //! Both listen on Unix sockets in the installation's private runtime directory, because
 //! their own authentication is off and loopback is open to every local user.
 mod mcp_forwarder;
-mod process_tree;
 mod supervisor;
 
 use crate::daemon::{
@@ -81,7 +80,6 @@ fn t3_code(state: &Path, socket: PathBuf, mcp_endpoint: &str) -> io::Result<Prog
     Ok(Program {
         name: "t3-code",
         socket: socket.clone(),
-        directory: program.clone(),
         command: vec![
             program.join("node").into(),
             program.join("dist/bin.mjs").into(),
@@ -122,7 +120,6 @@ fn code_server(state: &Path, socket: PathBuf) -> io::Result<Program> {
     Ok(Program {
         name: "code-server",
         socket,
-        directory: program.clone(),
         command,
         environment: Vec::new(),
         log: log_file(state, "code-server")?,

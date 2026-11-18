@@ -27,7 +27,9 @@ devkit start --user alice
 
 `just devkit-install [STATE_DIR]` also installs both programs under `<state>/programs`: T3 Code v0.1.9 built from source with the patches in `programs/t3-code` (needs Volta, which fetches the pinned Node and pnpm), and the code-server v4.145.2 release, checked against its SHA-256. Rerun it after changing a pin or patch, then restart `start`. While developing Waymark, `just devkit-programs` installs them into `target/waymark/devkit`.
 
-Their state lives in `<state>/t3-code` and `<state>/code-server`, and their output in `<state>/logs`. Each program runs in its own systemd user scope when one is available, so systemd-oomd kills only that program. Descendants that do not run the program's own executables, such as an agent's build, get the highest OOM score. A program that stops is restarted after 1 s, doubling up to a minute. Programs start once Core accepts both labels, and util-linux `setpriv` stops them if `start` itself dies.
+Their state lives in `<state>/t3-code` and `<state>/code-server`, and their output in `<state>/logs`. Programs start once Core accepts both labels. When available, util-linux `setpriv` sends `SIGTERM` to each program if `start` dies.
+
+Each program starts with `oom_score_adj=1000`, which its descendants inherit. This makes the program and its descendants preferred victims of the kernel OOM killer. When systemd user scopes are available, each program gets its own scope with `OOMPolicy=kill`. An OOM kill in the scope takes down the entire program, including its language servers and terminals. Devkit cleans up the scope and starts the program again after 1 s, doubling the delay up to a minute. Without a systemd user scope, Devkit cleans up the program's process group and restarts when the main process exits.
 
 Both programs listen on Unix sockets in the private `$XDG_RUNTIME_DIR` directory, so only Waymark and processes of the same local user reach them. Agents in T3 Code call its MCP endpoint over HTTP; `start` forwards only `/mcp`, which checks its own per-session token, from a loopback port to T3 Code's socket.
 
