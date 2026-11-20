@@ -317,6 +317,51 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
 }
 
 #[tokio::test]
+async fn refresh_issues_a_derived_installation_secret() {
+    let dir = directory();
+    let path = dir.path().join("core.db");
+    let f = Fixture::new(Some(&path)).await;
+    let mut installations = Vec::new();
+    for _ in 0..2 {
+        let issued = install(&f.router).await;
+        let id = issued["id"].as_str().unwrap();
+        assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
+        let token = issued["installation_token"].as_str().unwrap();
+        let confirmation = confirm(&f.router, token).await.1;
+        let refresh_token = confirmation["refresh_token"].as_str().unwrap();
+        let first = f
+            .core
+            .refresh_installation(refresh_token, "first")
+            .await
+            .unwrap();
+        let refresh_token = first["refresh_token"].as_str().unwrap();
+        let second = f
+            .core
+            .refresh_installation(refresh_token, "second")
+            .await
+            .unwrap();
+        assert_eq!(first["installation_secret"], second["installation_secret"]);
+        installations.push(second);
+    }
+    let secret = |i: usize| installations[i]["installation_secret"].as_str().unwrap();
+    assert_ne!(secret(0), secret(1));
+
+    f.core.shutdown().await.unwrap();
+    drop(f);
+    // Derived from the encryption key, so no state file holds it.
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        for i in 0..2 {
+            assert!(
+                !bytes
+                    .windows(secret(i).len())
+                    .any(|w| w == secret(i).as_bytes())
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn denied_and_expired_installations_never_confirm_and_retries_keep_current_authority() {
     let f = Fixture::new(None).await;
     let denied = install(&f.router).await;

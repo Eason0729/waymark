@@ -22,7 +22,7 @@ fn refresh_context(client_id: &str) -> String {
 
 impl Core {
     /// Rotate an installation's refresh token. A retry with the same `request_id` returns the
-    /// same tokens.
+    /// same tokens. The response also issues the installation secret.
     pub async fn refresh_installation(
         &self,
         refresh_token: &str,
@@ -46,7 +46,12 @@ impl Core {
         let bytes = authentication
             .key
             .unseal(&refresh_context(&client_id), &response)?;
-        serde_json::from_slice(&bytes).map_err(|_| AuthError::unavailable())
+        let mut response: Value =
+            serde_json::from_slice(&bytes).map_err(|_| AuthError::unavailable())?;
+        // Derived rather than sealed with the rotation, so a rotation saved before Core issued
+        // installation secrets carries it too.
+        response["installation_secret"] = authentication.key.installation_secret(&client_id).into();
+        Ok(response)
     }
 }
 

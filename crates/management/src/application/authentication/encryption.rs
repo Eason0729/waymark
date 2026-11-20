@@ -49,6 +49,13 @@ impl EncryptionKey {
         mac.finalize().into_bytes().to_vec()
     }
 
+    /// The secret Core shares with the installation `client_id` for Core authentication.
+    /// It is derived rather than stored, so it moves with the key.
+    pub(crate) fn installation_secret(&self, client_id: &str) -> String {
+        let digest = self.keyed_digest(format!("installation_secret:{client_id}").as_bytes());
+        data_encoding::BASE64URL_NOPAD.encode(&digest)
+    }
+
     fn cipher(&self) -> AuthResult<XChaCha20Poly1305> {
         XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| AuthError::unavailable())
     }

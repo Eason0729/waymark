@@ -70,7 +70,7 @@ API for communication in Waymark, modeled after client–server.
 |---|---|---|
 | `POST /interconnect/install` | Empty body | `id`, `installation_token`, `url`, `expires_at` |
 | `POST /interconnect/confirm` | `installation_token` | `client_id`, `refresh_token` |
-| `POST /interconnect/refresh` | `refresh_token`, `request_id` | `refresh_token`, `access_token`, `expires_at` |
+| `POST /interconnect/refresh` | `refresh_token`, `request_id` | `refresh_token`, `access_token`, `expires_at`, `installation_secret` |
 
 1. The client requests an installation token and approval URL(`/approve?id={id}`).
 2. An administrator opens the URL and approves the installation.
@@ -78,6 +78,8 @@ API for communication in Waymark, modeled after client–server.
 4. Refresh issues an access token and rotates the refresh token.
 
 Access tokens last one week. Refresh invalidates the previous refresh token.
+
+Core derives each installation secret from its encryption key.
 
 Client authentication uses plain HTTP. The remaining operations use gRPC over WebSocket. Authentication identifies the client; all authenticated clients use the same API, without a client permission model.
 
