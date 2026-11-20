@@ -83,5 +83,6 @@ Approve the installation in the dashboard. The proxy exposes `http://127.0.0.1:1
 ## Project documentation
 
 - [Specification](spec.md): system behavior and protocol contract.
+- [Feature map](feature-map.md): implemented capabilities, code locations, and existing test coverage.
 - [Core](crates/core/README.md), [Edge](crates/edge/README.md), and [Devkit](crates/devkit/README.md): program setup and operation.
 - [Management](crates/management/README.md), [proxy](crates/proxy/README.md), and [Docker discovery](crates/docker/README.md): implementation details.

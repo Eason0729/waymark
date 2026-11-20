@@ -1,4 +1,4 @@
-# Waymark Spec
+# Waymark Feature Map
 
 Waymark is a centralized distributed reverse proxy system. Core owns the system state; Edge and Devkit proxy traffic where the services run.
 
@@ -96,61 +96,9 @@ Upgrade: websocket
 Sec-WebSocket-Protocol: waymark.interconnect.v1
 ```
 
-Core authentication: the `101` response carries `Waymark-Core-Proof`, an HMAC of the challenge under the installation secret. The client refuses a Core whose proof fails.
-
-Binary WebSocket messages carry the gRPC HTTP/2 byte stream.
-
 :::info
 The access token is checked when establishing the connection; later expiry does not end it, but revocation does.
 :::
-
-```protobuf
-syntax = "proto3";
-package waymark.interconnect.v1;
-import "google/protobuf/empty.proto";
-import "google/protobuf/timestamp.proto";
-
-service Interconnect {
-  rpc GetTunnel(google.protobuf.Empty) returns (Tunnel);
-  rpc AddRoute(Route) returns (google.protobuf.Empty);
-  rpc Connect(stream Labels) returns (google.protobuf.Empty);
-  // the token revocation is delayed for 1 second, allowing client to cache the token for 1 second.
-  rpc Authenticate(Token) returns (Authentication);
-  rpc Logout(Token) returns (google.protobuf.Empty);
-}
-
-message Labels{
-  // specific DNS label
-  repeated string labels = 1;
-}
-message Token {
-  string token = 1;
-}
-message Tunnel {
-  string token = 2;
-}
-message Route {
-  // specific DNS label
-  string label = 1;
-}
-message User {
-  string name = 2;
-  bool admin = 3;
-}
-message McpAuthentication {
-  User user = 1;
-  // specific DNS label
-  repeated string label = 2;
-}
-message Authentication {
-  reserved 2;
-  oneof identity {
-    User user = 1;
-    McpAuthentication mcp = 5;
-  }
-  google.protobuf.Timestamp expires_at = 3;
-}
-```
 
 :::info
 Route are idempotent operations serialized by Core.
@@ -162,9 +110,11 @@ Here is how conflict is solved:
 - deletion from user: delete the route if the route has not cliented connected.
 :::
 
+See `crates/protocol/proto/waymark/interconnect/v1/interconnect.proto`
+
 ## Cookies and Bearer Token
 
-To simplify the authentication implementation, we use simple Cookies and Bearer Token:
+Use simple Cookies and Bearer Token:
 - Domain Cookie: `waymark_session`, `Domain={zone}; Path=/; Secure; HttpOnly; SameSite=Lax`
 - Dashboard Cookie: `waymark_dashboard`, `Domain={reserved label}.{zone}; Path=/; Secure; HttpOnly; SameSite=Lax`
 - Bearer Token: for MCP
@@ -172,7 +122,7 @@ To simplify the authentication implementation, we use simple Cookies and Bearer 
 ### Login Flow for Cookie
 
 :::info
-dashboard use frontend to check if login because middleware cannot do such complex login
+dashboard use frontend to check instead of redirect on cookie miss.
 :::
 
 1. middleware redirect to `{reserved label}.{zone};`
@@ -219,12 +169,6 @@ Both commands share a background daemon per installation. The first command star
 A lock serializes daemon startup and shutdown; IPC uses a Unix socket under `$XDG_RUNTIME_DIR`.
 
 ## Dashboard
-
-:::info
-While people often use enrollment and registration interchangeably, they refer to distinct steps...
-
-北美豆包都會查字典了，你也可以！
-:::
 
 Dashboard handle user enrollmenet(by admin), token/cookie revocation.
 
