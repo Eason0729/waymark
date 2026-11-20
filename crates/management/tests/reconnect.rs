@@ -23,20 +23,21 @@ use waymark_management::{
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
 
-#[tokio::test]
-async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy_connection() {
+fn directory() -> tempfile::TempDir {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/edge-start/reconnect");
     std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
-    let db_path = dir.path().join("core.sqlite");
-    let state_path = dir.path().join("edge.json");
+    tempfile::tempdir_in(root).unwrap()
+}
+
+/// Core with its database at `db_path`, and an administrator's dashboard session.
+async fn open_core(db_path: &std::path::Path) -> (Core, String) {
     let core = Core::open(
         CoreConfig {
             zone: "example.test".into(),
             hostname: "login.example.test".into(),
         },
-        &db_path,
+        db_path,
     )
     .await
     .unwrap();
@@ -54,48 +55,34 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
         .unwrap()
         .dashboard_token
         .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream = listener.local_addr().unwrap();
-    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("http://{}", relay.local_addr().unwrap());
-    let (disconnect, _) = tokio::sync::watch::channel(0u64);
-    let disconnect_connections = disconnect.clone();
-    let relay_task = tokio::spawn(async move {
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            let (mut incoming, _) = relay.accept().await.unwrap();
-            let mut disconnected = disconnect_connections.subscribe();
-            connections.spawn(async move {
-                let mut outgoing = tokio::net::TcpStream::connect(upstream).await.unwrap();
-                tokio::select! {
-                    _ = disconnected.changed() => (),
-                    _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing) => (),
-                }
-            });
-        }
-    });
-    let upgrades = Arc::new(AtomicUsize::new(0));
-    let refreshes = Arc::new(AtomicUsize::new(0));
-    let count_upgrades = upgrades.clone();
-    let count_refreshes = refreshes.clone();
-    let address = origin.clone();
-    let router = waymark_management::http::router(core.clone())
+    (core, session.to_string())
+}
+
+/// Requests served by [`router`] on each Interconnect path.
+#[derive(Clone, Default)]
+struct Requests {
+    upgrades: Arc<AtomicUsize>,
+    refreshes: Arc<AtomicUsize>,
+}
+
+/// Core's HTTP and Interconnect routes as reached through `origin`, counting `requests`.
+fn router(core: &Core, origin: String, requests: Requests) -> axum::Router {
+    waymark_management::http::router(core.clone())
         .merge(waymark_interconnect::router(
             core.clone(),
             core.rate_limiter(),
         ))
         .layer(middleware::from_fn(
             move |mut request: Request, next: Next| {
-                let upgrades = count_upgrades.clone();
-                let refreshes = count_refreshes.clone();
-                let origin = address.clone();
+                let requests = requests.clone();
+                let origin = origin.clone();
                 async move {
                     let path = request.uri().path().to_owned();
                     if path == "/interconnect" {
-                        upgrades.fetch_add(1, Ordering::SeqCst);
+                        requests.upgrades.fetch_add(1, Ordering::SeqCst);
                     }
                     if path == "/interconnect/refresh" {
-                        refreshes.fetch_add(1, Ordering::SeqCst);
+                        requests.refreshes.fetch_add(1, Ordering::SeqCst);
                     }
                     request
                         .headers_mut()
@@ -116,7 +103,52 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
                     Response::from_parts(parts, Body::from(serde_json::to_vec(&value).unwrap()))
                 }
             },
-        ));
+        ))
+}
+
+/// Install a client at `state_path` through Core's approval flow.
+async fn install(core: &Core, session: &str, origin: &str, state_path: &std::path::Path) -> String {
+    let mut installation = Installation::open(origin, state_path).unwrap();
+    let url = installation.approval_url().await.unwrap().unwrap();
+    let id = url.split("id=").nth(1).unwrap().to_owned();
+    core.decide_installation(session, &id, true, Some("Edge reconnect test"))
+        .await
+        .unwrap();
+    assert!(installation.confirm().await.unwrap());
+    installation.access_token().await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy_connection() {
+    let dir = directory();
+    let db_path = dir.path().join("core.sqlite");
+    let state_path = dir.path().join("edge.json");
+    let (core, session) = open_core(&db_path).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = listener.local_addr().unwrap();
+    let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", relay.local_addr().unwrap());
+    let (disconnect, _) = tokio::sync::watch::channel(0u64);
+    let disconnect_connections = disconnect.clone();
+    let relay_task = tokio::spawn(async move {
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            let (mut incoming, _) = relay.accept().await.unwrap();
+            let mut disconnected = disconnect_connections.subscribe();
+            connections.spawn(async move {
+                let mut outgoing = tokio::net::TcpStream::connect(upstream).await.unwrap();
+                tokio::select! {
+                    _ = disconnected.changed() => (),
+                    _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing) => (),
+                }
+            });
+        }
+    });
+    let requests = Requests::default();
+    let upgrades = requests.upgrades.clone();
+    let refreshes = requests.refreshes.clone();
+    let router = router(&core, origin.clone(), requests);
     let server = tokio::spawn(async move {
         axum::serve(
             listener,
@@ -125,15 +157,8 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
         .await
         .unwrap();
     });
-    let mut installation = Installation::open(&origin, &state_path).unwrap();
-    let url = installation.approval_url().await.unwrap().unwrap();
-    let id = url.split("id=").nth(1).unwrap();
-    core.decide_installation(&session, id, true, Some("Edge reconnect test"))
-        .await
-        .unwrap();
-    assert!(installation.confirm().await.unwrap());
-    installation.access_token().await.unwrap();
-    drop(installation);
+    let id = install(&core, &session, &origin, &state_path).await;
+    let id = id.as_str();
     // Reach the client's renewal margin shortly, while Core's original token remains valid.
     let mut saved: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
     saved["access"]["expires_at"] = (OffsetDateTime::now_utc() + time::Duration::seconds(302))
