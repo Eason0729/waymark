@@ -9,6 +9,7 @@ use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tower::ServiceExt;
+use waymark_interconnect::core_authentication;
 use waymark_management::{
     Core, CoreConfig,
     authentication::{AccountCommand, AccountRequest, AuthenticationPolicy, EncryptionKey},
@@ -316,8 +317,31 @@ async fn public_installation_requires_an_administrator_decision_and_recovers_con
     f.core.shutdown().await.unwrap();
 }
 
+/// An Interconnect upgrade request from `access_token`, with an optional Core challenge.
+fn upgrade(access_token: &str, challenge: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder()
+        .uri("/interconnect")
+        .header("connection", "Upgrade")
+        .header("upgrade", "websocket")
+        .header("sec-websocket-version", "13")
+        .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .header(
+            "sec-websocket-protocol",
+            waymark_interconnect::websocket::SUBPROTOCOL,
+        )
+        .header(waymark_interconnect::websocket::VERSION_HEADER, "1")
+        .header("authorization", format!("Waymark {access_token}"))
+        .extension(ConnectInfo(
+            "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    if let Some(challenge) = challenge {
+        builder = builder.header(core_authentication::CHALLENGE_HEADER, challenge);
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
 #[tokio::test]
-async fn refresh_issues_a_derived_installation_secret() {
+async fn refresh_issues_the_installation_secret_and_each_upgrade_proves_it() {
     let dir = directory();
     let path = dir.path().join("core.db");
     let f = Fixture::new(Some(&path)).await;
@@ -345,6 +369,26 @@ async fn refresh_issues_a_derived_installation_secret() {
     }
     let secret = |i: usize| installations[i]["installation_secret"].as_str().unwrap();
     assert_ne!(secret(0), secret(1));
+
+    let interconnect = waymark_interconnect::router(f.core.clone(), f.core.rate_limiter());
+    let access_token = installations[0]["access_token"].as_str().unwrap();
+    let response = interconnect
+        .clone()
+        .oneshot(upgrade(access_token, None))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let challenge = core_authentication::challenge();
+    let response = interconnect
+        .oneshot(upgrade(access_token, Some(&challenge)))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    let proof = response.headers()[core_authentication::PROOF_HEADER]
+        .to_str()
+        .unwrap();
+    assert!(core_authentication::verify(secret(0), &challenge, proof));
+    assert!(!core_authentication::verify(secret(1), &challenge, proof));
 
     f.core.shutdown().await.unwrap();
     drop(f);
@@ -1001,6 +1045,7 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
         let mut api = waymark_interconnect::connect_websocket(
             format!("ws://{address}/interconnect"),
             first["access_token"].as_str().unwrap().into(),
+            first["installation_secret"].as_str().unwrap().into(),
         )
         .await
         .unwrap();
@@ -1045,7 +1090,8 @@ async fn websocket_calls_survive_token_expiry_and_revocation_still_ends_the_conn
             assert!(
                 waymark_interconnect::connect_websocket(
                     format!("ws://{address}/interconnect"),
-                    first["access_token"].as_str().unwrap().into()
+                    first["access_token"].as_str().unwrap().into(),
+                    first["installation_secret"].as_str().unwrap().into(),
                 )
                 .await
                 .is_err()

@@ -21,6 +21,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use waymark_interconnect::installation::Installation;
 use waymark_management::{Core, CoreConfig};
+use waymark_protocol::CoreAuthentication;
 
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/d");
@@ -73,6 +74,13 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
     })
     .await
     .unwrap();
+    // A running Core always has its key; installation secrets derive from it.
+    core.initialize_authentication(
+        waymark_management::authentication::EncryptionKey::new([7; 32]),
+        waymark_management::authentication::AuthenticationPolicy::default(),
+    )
+    .await
+    .unwrap();
     let access_token = core
         .bootstrap_local(
             "Devkit",
@@ -109,7 +117,7 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
         .unwrap();
     });
     let state = directory.path().join("devkit.json");
-    let value = json!({"core":origin,"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
+    let value = json!({"core":origin,"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"installation_secret":core.installation_secret(&access_token.client_id).unwrap(),"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
     std::fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut commands = Vec::new();

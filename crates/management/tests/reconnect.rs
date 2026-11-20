@@ -22,6 +22,7 @@ use waymark_management::{
     Core, CoreConfig,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
+use waymark_protocol::CoreAuthentication;
 
 fn directory() -> tempfile::TempDir {
     let root =
@@ -117,6 +118,17 @@ async fn install(core: &Core, session: &str, origin: &str, state_path: &std::pat
     assert!(installation.confirm().await.unwrap());
     installation.access_token().await.unwrap();
     id
+}
+
+fn read_state(path: &std::path::Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Write a state file readable only by its owner, as the client requires.
+fn write_state(path: &std::path::Path, state: &Value) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, serde_json::to_vec(state).unwrap()).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
 #[tokio::test]
@@ -227,6 +239,106 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
     drop(api);
     relay_task.abort();
     let _ = relay_task.await;
+    server.abort();
+    let _ = server.await;
+    core.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_client_dials_only_a_core_that_proves_its_installation_secret() {
+    let dir = directory();
+    let db_path = dir.path().join("core.sqlite");
+    let state_path = dir.path().join("edge.json");
+    let (core, session) = open_core(&db_path).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let requests = Requests::default();
+    let router = router(&core, origin.clone(), requests.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let client_id = install(&core, &session, &origin, &state_path).await;
+    let secret = core.installation_secret(&client_id).unwrap();
+    assert_eq!(read_state(&state_path)["installation_secret"], secret);
+    let sso = || {
+        tonic::Request::new(waymark_protocol::Token {
+            token: "unknown".into(),
+        })
+    };
+    // A dropped channel releases its state file lock in the background, so each case gets a copy.
+    let connect = |state: &Value, name: &str| {
+        let path = dir.path().join(name);
+        write_state(&path, state);
+        async move {
+            let api =
+                waymark_interconnect::connect_installation(Installation::load(&path).unwrap())
+                    .await
+                    .unwrap()
+                    .0;
+            (api, path)
+        }
+    };
+    let counts = || {
+        (
+            requests.refreshes.load(Ordering::SeqCst),
+            requests.upgrades.load(Ordering::SeqCst),
+        )
+    };
+
+    // A record saved before Core issued installation secrets refreshes to pin one.
+    let mut legacy = read_state(&state_path);
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("installation_secret");
+    let (refreshes, upgrades) = counts();
+    let (mut api, legacy_path) = connect(&legacy, "legacy.json").await;
+    assert_eq!(
+        api.authenticate(sso()).await.unwrap_err().message(),
+        "token_invalid"
+    );
+    assert_eq!(counts(), (refreshes + 1, upgrades + 1));
+    let pinned = read_state(&legacy_path);
+    assert_eq!(pinned["installation_secret"], secret);
+    drop(api);
+
+    // A server that cannot answer the Core challenge is refused and never dialed again.
+    let mut other = pinned.clone();
+    other["installation_secret"] = "another Core's secret".into();
+    let (refreshes, upgrades) = counts();
+    let (mut api, _) = connect(&other, "other.json").await;
+    for _ in 0..2 {
+        let refused = api.authenticate(sso()).await.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Unavailable);
+        assert_eq!(refused.message(), "core_authentication_failed");
+    }
+    assert_eq!(counts(), (refreshes, upgrades + 1));
+    drop(api);
+
+    // A refresh that issues a different installation secret is refused before any dial.
+    other["access"]["expires_at"] = OffsetDateTime::now_utc().format(&Rfc3339).unwrap().into();
+    let other_path = dir.path().join("rotated.json");
+    write_state(&other_path, &other);
+    let (refreshes, upgrades) = counts();
+    let refused =
+        waymark_interconnect::connect_installation(Installation::load(&other_path).unwrap())
+            .await
+            .unwrap_err();
+    assert_eq!(
+        refused.reason,
+        waymark_interconnect::installation::Error::CoreAuthenticationFailed.to_string()
+    );
+    assert_eq!(counts(), (refreshes + 1, upgrades));
+    assert_eq!(
+        read_state(&other_path)["installation_secret"],
+        "another Core's secret"
+    );
+
     server.abort();
     let _ = server.await;
     core.shutdown().await.unwrap();

@@ -18,6 +18,7 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use waymark_interconnect::installation::Installation;
 use waymark_management::{Core, CoreConfig};
+use waymark_protocol::CoreAuthentication;
 
 #[tokio::test]
 async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_termination() {
@@ -29,6 +30,13 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
         zone: "example.test".into(),
         hostname: "login.example.test".into(),
     })
+    .await
+    .unwrap();
+    // A running Core always has its key; the installation secret derives from it.
+    core.initialize_authentication(
+        waymark_management::authentication::EncryptionKey::new([7; 32]),
+        waymark_management::authentication::AuthenticationPolicy::default(),
+    )
     .await
     .unwrap();
     // Invalid connector credentials fail in Go's parser before any Cloudflare network operation.
@@ -70,7 +78,7 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
         .unwrap();
     });
     let path = dir.path().join("edge.json");
-    let saved = json!({"core":format!("{origin}/"),"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
+    let saved = json!({"core":format!("{origin}/"),"pending":null,"client_id":access_token.client_id,"refresh_token":"unused","request_id":null,"installation_secret":core.installation_secret(&access_token.client_id).unwrap(),"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
     std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let command = || {

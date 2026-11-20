@@ -1,5 +1,5 @@
 //! Authenticated HTTP upgrade and gRPC over the resulting WebSocket.
-use crate::websocket;
+use crate::{core_authentication, websocket};
 use axum::{Router, body::Body, routing::get};
 use futures_util::StreamExt;
 use http::{Request, Response, StatusCode, header};
@@ -9,8 +9,10 @@ use std::io;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
 use waymark_http::{RateLimiter, RequestPermit, ScheduledIo};
 use waymark_protocol::interconnect_server::InterconnectServer;
-use waymark_protocol::{CallContext, ClientAuthentication, Interconnect, OperationError};
-pub fn router<T: Interconnect + ClientAuthentication + Clone>(
+use waymark_protocol::{
+    CallContext, ClientAuthentication, CoreAuthentication, Interconnect, OperationError,
+};
+pub fn router<T: Interconnect + ClientAuthentication + CoreAuthentication + Clone>(
     service: T,
     limiter: RateLimiter,
 ) -> Router {
@@ -26,9 +28,9 @@ fn rejected(status: StatusCode) -> Response<Body> {
         .expect("fixed response")
 }
 
-/// Validate and authenticate the upgrade request, then serve the Interconnect session
-/// in a background task once the WebSocket handshake completes.
-async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
+/// Validate and authenticate the upgrade request, answer the client's Core challenge, then
+/// serve the Interconnect session in a background task once the WebSocket handshake completes.
+async fn upgrade<T: Interconnect + ClientAuthentication + CoreAuthentication + Clone>(
     service: T,
     limiter: RateLimiter,
     mut request: Request<Body>,
@@ -43,6 +45,9 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     if !is_interconnect_upgrade(&request) {
         return reject_unauthenticated(permit, StatusCode::BAD_REQUEST);
     }
+    let Some(challenge) = core_challenge(&request).map(str::to_owned) else {
+        return reject_unauthenticated(permit, StatusCode::BAD_REQUEST);
+    };
     let Some(token) = access_token(&request) else {
         return reject_unauthenticated(permit, StatusCode::UNAUTHORIZED);
     };
@@ -58,11 +63,18 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     };
     let context = connection.context;
     let guard = context.cancellation.clone().drop_guard();
+    let proof = match service.installation_secret(&connection.client_id) {
+        Ok(secret) => core_authentication::proof(&secret, &challenge),
+        Err(error) => {
+            tracing::error!(reason = %error.reason, "Core cannot answer the Core challenge");
+            return reject_unauthenticated(permit, authentication_failure_status(&error));
+        }
+    };
     if let Err(e) = permit.classify(true) {
         return e.response();
     }
     let upgraded = hyper::upgrade::on(&mut request);
-    let Some(response) = switching_protocols(request) else {
+    let Some(response) = switching_protocols(request, &proof) else {
         return rejected(StatusCode::BAD_REQUEST);
     };
     tokio::spawn(async move {
@@ -95,6 +107,15 @@ fn is_interconnect_upgrade(request: &Request<Body>) -> bool {
     request.uri().query().is_none() && subprotocol && version == Some("1")
 }
 
+/// The well-formed Core challenge the client sent.
+fn core_challenge(request: &Request<Body>) -> Option<&str> {
+    request
+        .headers()
+        .get(core_authentication::CHALLENGE_HEADER)
+        .and_then(|h| h.to_str().ok())
+        .filter(|challenge| core_authentication::is_challenge(challenge))
+}
+
 /// The installation access token from `Authorization: Waymark <token>`.
 fn access_token(request: &Request<Body>) -> Option<&str> {
     request
@@ -121,8 +142,9 @@ fn reject_unauthenticated(mut permit: RequestPermit, status: StatusCode) -> Resp
     rejected(status)
 }
 
-/// The `101 Switching Protocols` response that selects the Interconnect subprotocol.
-fn switching_protocols(request: Request<Body>) -> Option<Response<Body>> {
+/// The `101 Switching Protocols` response that selects the Interconnect subprotocol and
+/// carries Core's proof.
+fn switching_protocols(request: Request<Body>, proof: &str) -> Option<Response<Body>> {
     let response = tungstenite::handshake::server::create_response(&request.map(|_| ())).ok()?;
     let mut response = response.map(|_| Body::empty());
     response.headers_mut().insert(
@@ -132,6 +154,10 @@ fn switching_protocols(request: Request<Body>) -> Option<Response<Body>> {
     response.headers_mut().insert(
         websocket::VERSION_HEADER,
         http::HeaderValue::from_static("1"),
+    );
+    response.headers_mut().insert(
+        core_authentication::PROOF_HEADER,
+        http::HeaderValue::from_str(proof).ok()?,
     );
     Some(response)
 }

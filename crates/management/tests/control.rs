@@ -9,7 +9,7 @@ use waymark_management::{
     AssignedTunnel, Core,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
-use waymark_protocol::{CallContext, Interconnect, interconnect::*};
+use waymark_protocol::{CallContext, CoreAuthentication, Interconnect, interconnect::*};
 
 /// A client's `Connect` stream: each send reports the client's active labels.
 struct Session {
@@ -37,6 +37,7 @@ struct Fixture {
     core: Core,
     /// Core's own client.
     context: CallContext,
+    client_id: String,
     admin: String,
     token: String,
     dashboard: String,
@@ -82,6 +83,7 @@ impl Fixture {
         Self {
             core,
             context: CallContext::with_access_token(access_token.access_token),
+            client_id: access_token.client_id,
             admin,
             token,
             dashboard,
@@ -195,7 +197,8 @@ async fn websocket_client_preserves_the_interconnect_contract() {
     assert!(
         waymark_interconnect::connect_websocket(
             format!("ws://{address}/interconnect"),
-            "invalid".into()
+            "invalid".into(),
+            "invalid".into(),
         )
         .await
         .is_err()
@@ -203,6 +206,7 @@ async fn websocket_client_preserves_the_interconnect_contract() {
     let remote = waymark_interconnect::connect_websocket(
         format!("ws://{address}/interconnect"),
         f.context.access_token.clone().unwrap(),
+        f.core.installation_secret(&f.client_id).unwrap(),
     )
     .await
     .unwrap();

@@ -10,6 +10,7 @@ pub use client::{
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
+use subtle::ConstantTimeEq;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use url::Url;
 use waymark_protocol::InstallationAccessToken;
@@ -32,6 +33,8 @@ pub enum Error {
     Transport(String),
     #[error("Core rejected the installation request (HTTP {0})")]
     Rejected(u16),
+    #[error("Core authentication failed: Core issued a different installation secret")]
+    CoreAuthenticationFailed,
 }
 /// An installation token awaiting approval, with its approval URL.
 #[derive(Serialize, Deserialize)]
@@ -54,6 +57,8 @@ struct InstallationRecord {
     refresh_token: Option<String>,
     request_id: Option<String>,
     access: Option<Access>,
+    /// Pinned by the first refresh; records saved before Core issued one lack it.
+    installation_secret: Option<String>,
 }
 #[derive(Deserialize)]
 struct Created {
@@ -71,6 +76,7 @@ struct Rotation {
     refresh_token: String,
     access_token: String,
     expires_at: String,
+    installation_secret: String,
 }
 
 pub struct Installation {
@@ -229,9 +235,11 @@ impl Installation {
         Ok(true)
     }
     /// Persist the old token and request ID before rotating. Restart retries that exact operation.
+    /// A record without an installation secret refreshes to obtain one.
     pub async fn access_token(&mut self) -> Result<InstallationAccessToken, Error> {
         if self.record.request_id.is_none() {
             if let Some(access) = &self.record.access
+                && self.record.installation_secret.is_some()
                 && expires(&access.expires_at)?
                     > OffsetDateTime::now_utc() + time::Duration::minutes(5)
             {
@@ -261,10 +269,21 @@ impl Installation {
         let value: Rotation = decode(response).await?;
         if value.refresh_token.is_empty()
             || value.access_token.is_empty()
+            || value.installation_secret.is_empty()
             || expires(&value.expires_at)? <= OffsetDateTime::now_utc()
         {
             return Err(Error::InvalidResponse);
         }
+        if let Some(pinned) = &self.record.installation_secret
+            && !bool::from(
+                pinned
+                    .as_bytes()
+                    .ct_eq(value.installation_secret.as_bytes()),
+            )
+        {
+            return Err(Error::CoreAuthenticationFailed);
+        }
+        self.record.installation_secret = Some(value.installation_secret);
         self.record.refresh_token = Some(value.refresh_token);
         self.record.access = Some(Access {
             access_token: value.access_token,
@@ -273,6 +292,11 @@ impl Installation {
         self.record.request_id = None;
         self.save()?;
         self.current_access_token()
+    }
+    /// The secret Core proves it holds on each connection; present once [`Self::access_token`]
+    /// succeeds.
+    pub fn installation_secret(&self) -> Option<&str> {
+        self.record.installation_secret.as_deref()
     }
     fn current_access_token(&self) -> Result<InstallationAccessToken, Error> {
         let access = self.record.access.as_ref().ok_or(Error::InvalidState)?;

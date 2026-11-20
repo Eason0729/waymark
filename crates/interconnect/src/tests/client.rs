@@ -1,5 +1,8 @@
 use super::*;
-use std::{sync::atomic::AtomicUsize, time::SystemTime};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::SystemTime,
+};
 use tokio::io::DuplexStream;
 use tokio_util::sync::CancellationToken;
 use waymark_protocol::interconnect::*;

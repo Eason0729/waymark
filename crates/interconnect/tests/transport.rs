@@ -114,7 +114,7 @@ async fn public_transport_requires_wss_and_the_protocol_path() {
         "https://example.com/interconnect",
         "wss://example.com/other",
     ] {
-        let error = connect_websocket(url, "test".into())
+        let error = connect_websocket(url, "test".into(), "test".into())
             .await
             .expect_err("invalid URL accepted");
         assert_eq!(error.code, ErrorCode::InvalidArgument);

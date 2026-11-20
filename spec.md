@@ -79,7 +79,7 @@ API for communication in Waymark, modeled after client–server.
 
 Access tokens last one week. Refresh invalidates the previous refresh token.
 
-Core derives each installation secret from its encryption key.
+Core derives each installation secret from its encryption key. The client pins it on its first refresh.
 
 Client authentication uses plain HTTP. The remaining operations use gRPC over WebSocket. Authentication identifies the client; all authenticated clients use the same API, without a client permission model.
 
@@ -89,11 +89,14 @@ Client authentication uses plain HTTP. The remaining operations use gRPC over We
 
 ```http
 Authorization: Waymark <access_token>
+Waymark-Core-Challenge: <random>
 Waymark-Interconnect-Version: 1
 Connection: Upgrade
 Upgrade: websocket
 Sec-WebSocket-Protocol: waymark.interconnect.v1
 ```
+
+Core authentication: the `101` response carries `Waymark-Core-Proof`, an HMAC of the challenge under the installation secret. The client refuses a Core whose proof fails.
 
 Binary WebSocket messages carry the gRPC HTTP/2 byte stream.
 

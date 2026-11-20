@@ -96,3 +96,8 @@ pub trait ClientAuthentication: Send + Sync + 'static {
         context: CallContext,
     ) -> Result<AuthenticatedConnection, OperationError>;
 }
+
+/// The secrets Core proves it holds to each installation.
+pub trait CoreAuthentication: Send + Sync + 'static {
+    fn installation_secret(&self, client_id: &str) -> Result<String, OperationError>;
+}

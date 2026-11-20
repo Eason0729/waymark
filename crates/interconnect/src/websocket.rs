@@ -4,6 +4,7 @@ use std::{
     task::{Context, Poll},
 };
 
+use crate::core_authentication;
 use bytes::{Buf, Bytes};
 use futures_util::{Sink, Stream};
 use tokio::{
@@ -197,11 +198,24 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(WebSocketIo::new(socket))
 }
 
+/// Why [`dial`] failed.
+#[derive(Debug, thiserror::Error)]
+pub enum DialError {
+    #[error(transparent)]
+    WebSocket(#[from] tungstenite::Error),
+    /// The server accepted the upgrade without proving it holds the installation secret.
+    #[error("Core authentication failed")]
+    CoreAuthenticationFailed,
+}
+
+/// Open the Interconnect WebSocket, authenticating Core with `installation_secret`.
 pub async fn dial(
     url: &str,
     access_token: &str,
-) -> Result<WebSocketIo<tokio_tungstenite::MaybeTlsStream<TcpStream>>, tungstenite::Error> {
+    installation_secret: &str,
+) -> Result<WebSocketIo<tokio_tungstenite::MaybeTlsStream<TcpStream>>, DialError> {
     use tungstenite::client::IntoClientRequest;
+    let challenge = core_authentication::challenge();
     let mut request = url.into_client_request()?;
     request.headers_mut().insert(
         "sec-websocket-protocol",
@@ -210,6 +224,10 @@ pub async fn dial(
     request
         .headers_mut()
         .insert(VERSION_HEADER, http::HeaderValue::from_static("1"));
+    request.headers_mut().insert(
+        core_authentication::CHALLENGE_HEADER,
+        http::HeaderValue::from_str(&challenge).expect("Base64URL header value"),
+    );
     request.headers_mut().insert(
         "authorization",
         format!("Waymark {access_token}").parse().map_err(|_| {
@@ -236,7 +254,16 @@ pub async fn dial(
             tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(
                 tungstenite::error::SubProtocolError::NoSubProtocol,
             ),
-        ));
+        )
+        .into());
+    }
+    let proof = response
+        .headers()
+        .get(core_authentication::PROOF_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !core_authentication::verify(installation_secret, &challenge, proof) {
+        return Err(DialError::CoreAuthenticationFailed);
     }
     Ok(WebSocketIo::new(socket))
 }

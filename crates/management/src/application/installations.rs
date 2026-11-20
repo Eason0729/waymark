@@ -202,3 +202,12 @@ impl waymark_protocol::ClientAuthentication for Core {
         })
     }
 }
+
+impl waymark_protocol::CoreAuthentication for Core {
+    fn installation_secret(&self, client_id: &str) -> Result<String, OperationError> {
+        let authentication = self
+            .authentication()
+            .map_err(|_| error(ErrorCode::Unavailable, "authentication_unavailable"))?;
+        Ok(authentication.key.installation_secret(client_id))
+    }
+}

@@ -4,14 +4,11 @@
 //! resumes from suspend, the TCP connection to Core may be half-open. HTTP/2 PINGs detect it,
 //! which fails pending calls with UNAVAILABLE; the next call dials again.
 use crate::installation::{self, Installation};
-use crate::websocket::WebSocketIo;
+use crate::websocket::{DialError, WebSocketIo};
 use hyper_util::rt::TokioIo;
 use std::{
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -141,10 +138,11 @@ async fn bounded_dial<T>(
     transport.map(TokioIo::new)
 }
 
-/// Dial the Interconnect WebSocket with a fixed access token.
+/// Dial the Interconnect WebSocket with fixed credentials.
 fn dial_websocket(
     url: String,
     access_token: String,
+    installation_secret: String,
 ) -> impl Fn() -> futures_util::future::BoxFuture<
     'static,
     io::Result<WebSocketIo<MaybeTlsStream<TcpStream>>>,
@@ -154,8 +152,9 @@ fn dial_websocket(
     move || {
         let url = url.clone();
         let access_token = access_token.clone();
+        let installation_secret = installation_secret.clone();
         Box::pin(async move {
-            crate::websocket::dial(&url, &access_token)
+            crate::websocket::dial(&url, &access_token, &installation_secret)
                 .await
                 .map_err(io::Error::other)
         })
@@ -166,24 +165,31 @@ fn dial_websocket(
 pub fn connect_websocket_lazy(
     uri: http::Uri,
     access_token: String,
+    installation_secret: String,
 ) -> Result<InterconnectClient, OperationError> {
     validate_url(&uri)?;
     Ok(client(LIVENESS.lazy_channel(dial_websocket(
         uri.to_string(),
         access_token,
+        installation_secret,
     ))))
 }
 
 pub async fn connect_websocket(
     url: impl Into<String>,
     access_token: String,
+    installation_secret: String,
 ) -> Result<InterconnectClient, OperationError> {
     let url = url.into();
     let uri: http::Uri = url.parse().map_err(|_| invalid_url())?;
     validate_url(&uri)?;
     let channel: Channel = LIVENESS
         .endpoint()
-        .connect_with_connector(LIVENESS.connector(dial_websocket(url, access_token)))
+        .connect_with_connector(LIVENESS.connector(dial_websocket(
+            url,
+            access_token,
+            installation_secret,
+        )))
         .await
         .map_err(|_| OperationError::new(ErrorCode::Unavailable, "transport_unavailable"))?;
     Ok(client(channel))
@@ -209,13 +215,13 @@ pub async fn connect_installation(
             transport_rejection.clone(),
         )
     });
-    // HTTP/2 otherwise hides an upgrade rejection behind UNAVAILABLE, causing endless retries.
+    // HTTP/2 otherwise hides a refused dial behind UNAVAILABLE, causing endless retries.
     let service = tower::service_fn(move |request: http::Request<tonic::body::Body>| {
         let channel = channel.clone();
         let rejection = rejection.clone();
         async move {
-            if rejection.is_set() {
-                return Err(access_token_rejected());
+            if let Some(status) = rejection.status() {
+                return Err(status);
             }
             channel
                 .oneshot(request)
@@ -241,64 +247,96 @@ fn interconnect_url(core: &Url) -> Result<Url, OperationError> {
     Ok(url)
 }
 
-/// Open one WebSocket with a current access token, recording any rejection.
+/// Open one WebSocket with current credentials, authenticating Core. Records a failure that
+/// dialing again cannot fix.
 async fn dial_installation(
     installation: Arc<tokio::sync::Mutex<Installation>>,
     url: Url,
     rejection: RejectionLatch,
 ) -> io::Result<WebSocketIo<MaybeTlsStream<TcpStream>>> {
-    let access_token = installation
-        .lock()
-        .await
-        .access_token()
-        .await
-        .map_err(|error| {
-            tracing::warn!(%error, "Could not obtain an Interconnect access token");
-            if matches!(error, installation::Error::Rejected(401 | 403 | 410)) {
-                rejection.set();
+    let (access_token, installation_secret) =
+        credentials(&installation).await.map_err(|error| {
+            tracing::warn!(%error, "Could not obtain Interconnect credentials");
+            if let Some(status) = credential_refusal(&error) {
+                rejection.set(status);
             }
             io::Error::other(installation_error(error))
         })?;
-    let result = crate::websocket::dial(url.as_str(), &access_token.access_token).await;
-    match &result {
-        Ok(_) => tracing::info!(%url, "Interconnect WebSocket connected"),
-        Err(tungstenite::Error::Http(response)) => {
-            let status = response.status();
-            tracing::warn!(%url, %status, "Core refused the Interconnect WebSocket");
-            if matches!(status.as_u16(), 401 | 403) {
-                rejection.set();
+    let socket = crate::websocket::dial(url.as_str(), &access_token, &installation_secret)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%url, %error, "Could not open the Interconnect WebSocket");
+            if let Some(status) = dial_refusal(&error) {
+                rejection.set(status);
             }
-        }
-        Err(error) => tracing::warn!(%url, %error, "Could not reach Core's Interconnect WebSocket"),
-    }
-    result.map_err(io::Error::other)
+            io::Error::other(error)
+        })?;
+    tracing::info!(%url, "Interconnect WebSocket connected");
+    Ok(socket)
 }
 
-/// Set once Core rejects the installation access token; it is never cleared.
+/// The access token and installation secret for one dial.
+async fn credentials(
+    installation: &tokio::sync::Mutex<Installation>,
+) -> Result<(String, String), installation::Error> {
+    let mut installation = installation.lock().await;
+    let access_token = installation.access_token().await?.access_token;
+    let installation_secret = installation
+        .installation_secret()
+        .ok_or(installation::Error::InvalidState)?;
+    Ok((access_token, installation_secret.to_owned()))
+}
+
+/// The status for a credential failure that dialing again cannot fix.
+fn credential_refusal(error: &installation::Error) -> Option<tonic::Status> {
+    match error {
+        installation::Error::Rejected(401 | 403 | 410) => Some(access_token_rejected()),
+        installation::Error::CoreAuthenticationFailed => Some(core_authentication_failed()),
+        _ => None,
+    }
+}
+
+/// The status for a dial failure that dialing again cannot fix.
+fn dial_refusal(error: &DialError) -> Option<tonic::Status> {
+    match error {
+        DialError::WebSocket(tungstenite::Error::Http(response))
+            if matches!(response.status().as_u16(), 401 | 403) =>
+        {
+            Some(access_token_rejected())
+        }
+        DialError::CoreAuthenticationFailed => Some(core_authentication_failed()),
+        DialError::WebSocket(_) => None,
+    }
+}
+
+/// Holds the status of the first refused dial; it is never cleared.
 #[derive(Clone, Default)]
-struct RejectionLatch(Arc<AtomicBool>);
+struct RejectionLatch(Arc<OnceLock<tonic::Status>>);
 
 impl RejectionLatch {
-    fn set(&self) {
-        self.0.store(true, Ordering::Release);
+    fn set(&self, status: tonic::Status) {
+        let _ = self.0.set(status);
     }
 
-    fn is_set(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+    fn status(&self) -> Option<tonic::Status> {
+        self.0.get().cloned()
     }
 
-    /// Report an access token rejection when the transport saw one.
+    /// Report the refusal when the transport saw one.
     fn transport_status(&self) -> tonic::Status {
-        if self.is_set() {
-            access_token_rejected()
-        } else {
-            tonic::Status::unavailable("interconnect_transport_failed")
-        }
+        self.status()
+            .unwrap_or_else(|| tonic::Status::unavailable("interconnect_transport_failed"))
     }
 }
 
 fn access_token_rejected() -> tonic::Status {
     tonic::Status::unauthenticated("access_token_rejected")
+}
+
+/// UNAVAILABLE, not UNAUTHENTICATED: a proxy would otherwise reject the user credentials it
+/// asked Core to check.
+fn core_authentication_failed() -> tonic::Status {
+    tonic::Status::unavailable("core_authentication_failed")
 }
 
 fn installation_error(error: installation::Error) -> OperationError {
