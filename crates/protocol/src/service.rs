@@ -81,11 +81,18 @@ impl fmt::Debug for CallContext {
     }
 }
 
+/// An Interconnect connection whose access token Core accepted.
+pub struct AuthenticatedConnection {
+    pub client_id: String,
+    /// Attached to every call on the connection; it owns the connection's lifetime.
+    pub context: CallContext,
+}
+
 /// Authentication and lifetime of the outer HTTP WebSocket connection.
 #[async_trait::async_trait]
 pub trait ClientAuthentication: Send + Sync + 'static {
     async fn authenticate_connection(
         &self,
         context: CallContext,
-    ) -> Result<CallContext, OperationError>;
+    ) -> Result<AuthenticatedConnection, OperationError>;
 }

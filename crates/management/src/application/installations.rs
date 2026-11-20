@@ -5,7 +5,7 @@ use super::{error, new_id};
 use crate::Core;
 use crate::{InstallationAccessToken, persistence::Installation};
 use sha2::{Digest, Sha256};
-use waymark_protocol::{CallContext, ErrorCode, OperationError};
+use waymark_protocol::{AuthenticatedConnection, CallContext, ErrorCode, OperationError};
 
 impl Core {
     /// Used by Core initialization, not exposed as a remotely callable operation.
@@ -186,7 +186,7 @@ impl waymark_protocol::ClientAuthentication for Core {
     async fn authenticate_connection(
         &self,
         context: CallContext,
-    ) -> Result<CallContext, OperationError> {
+    ) -> Result<AuthenticatedConnection, OperationError> {
         let _hub = self.0.hub.lock().await;
         let client = self.authenticate_presented_access_token(&context).await?;
         let context = CallContext {
@@ -195,7 +195,10 @@ impl waymark_protocol::ClientAuthentication for Core {
         };
         let mut connections = self.0.connections.lock().expect("connections");
         connections.retain(|(_, connection)| !connection.is_cancelled());
-        connections.push((client.client_id, context.cancellation.clone()));
-        Ok(context)
+        connections.push((client.client_id.clone(), context.cancellation.clone()));
+        Ok(AuthenticatedConnection {
+            client_id: client.client_id,
+            context,
+        })
     }
 }

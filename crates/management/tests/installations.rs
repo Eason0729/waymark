@@ -701,7 +701,8 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
             first["access_token"].as_str().unwrap(),
         ))
         .await
-        .unwrap();
+        .unwrap()
+        .context;
     let second = f
         .core
         .refresh_installation(first["refresh_token"].as_str().unwrap(), "second")
@@ -730,7 +731,8 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
                 response["access_token"].as_str().unwrap(),
             ))
             .await
-            .unwrap();
+            .unwrap()
+            .context;
         connection.cancellation.cancel();
     }
     assert_eq!(
@@ -877,7 +879,8 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
             first["access_token"].as_str().unwrap(),
         ))
         .await
-        .unwrap();
+        .unwrap()
+        .context;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(86400)).await;
     tokio::time::resume();
@@ -892,7 +895,8 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
             second["access_token"].as_str().unwrap(),
         ))
         .await
-        .unwrap();
+        .unwrap()
+        .context;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(6 * 86400 + 1)).await;
     tokio::time::resume();
@@ -926,7 +930,8 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
             second["access_token"].as_str().unwrap(),
         ))
         .await
-        .unwrap();
+        .unwrap()
+        .context;
     f.core.revoke_installation(&f.admin, id).await.unwrap();
     assert!(old.cancellation.is_cancelled());
     assert!(newer.cancellation.is_cancelled());

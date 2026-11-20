@@ -46,16 +46,17 @@ async fn upgrade<T: Interconnect + ClientAuthentication + Clone>(
     let Some(token) = access_token(&request) else {
         return reject_unauthenticated(permit, StatusCode::UNAUTHORIZED);
     };
-    let context = match service
+    let connection = match service
         .authenticate_connection(CallContext::with_access_token(token))
         .await
     {
-        Ok(c) => c,
+        Ok(connection) => connection,
         Err(error) => {
             tracing::info!(reason = %error.reason, "Interconnect connection rejected");
             return reject_unauthenticated(permit, authentication_failure_status(&error));
         }
     };
+    let context = connection.context;
     let guard = context.cancellation.clone().drop_guard();
     if let Err(e) = permit.classify(true) {
         return e.response();
