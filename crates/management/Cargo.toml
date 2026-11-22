@@ -42,7 +42,6 @@ mime_guess.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["signal", "test-util"] }
-cloudflare-rest.workspace = true
 rcgen.workspace = true
 tokio-rustls.workspace = true
 hyper-util.workspace = true

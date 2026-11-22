@@ -3,12 +3,21 @@
 //! Mutating requests are not retried automatically. After an ambiguous failure,
 //! callers should inspect Cloudflare's state before deciding whether to retry.
 
-use cloudflare_rest::types as t;
-use std::num::NonZeroU64;
+use std::time::Duration;
+
+use reqwest::{
+    Method, Url,
+    header::{AUTHORIZATION, HeaderMap, HeaderValue},
+};
+use rustls_platform_verifier::BuilderVerifierExt;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
-/// Results requested per page; `next_page` accepts at most this many.
-const PAGE_SIZE: NonZeroU64 = NonZeroU64::new(100).unwrap();
+const API: &str = "https://api.cloudflare.com/client/v4";
+/// Results requested per page; Cloudflare accepts at most 100.
+const PAGE_SIZE: usize = 100;
+const MAX_PAGES: usize = 1_000;
 
 /// A Cloudflare API request or response could not be used.
 #[derive(Debug, thiserror::Error)]
@@ -19,12 +28,12 @@ pub enum Error {
     /// A supplied identifier, hostname, or service URL is invalid.
     #[error("invalid {0}")]
     InvalidInput(&'static str),
-    /// Cloudflare rejected a request or the request failed in transit.
+    /// The request failed in transit.
     #[error("Cloudflare {operation} failed: {source}")]
     Request {
         operation: &'static str,
         #[source]
-        source: Box<dyn std::error::Error + Send + Sync>,
+        source: reqwest::Error,
     },
     /// Cloudflare returned a success response that lacks required information.
     #[error("invalid Cloudflare response for {0}")]
@@ -66,134 +75,44 @@ impl std::fmt::Display for ProviderErrors<'_> {
 }
 
 /// Error code and message returned by Cloudflare.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProviderError {
     pub code: i64,
     pub message: String,
 }
 
-trait ProviderMessages {
-    fn errors(&self) -> Vec<ProviderError>;
+/// Cloudflare's response envelope.
+#[derive(Deserialize)]
+struct Envelope<T> {
+    success: Option<bool>,
+    #[serde(default)]
+    errors: Vec<ProviderError>,
+    result: Option<T>,
+    result_info: Option<ResultInfo>,
 }
 
-macro_rules! provider_messages {
-    ($($ty:ty),+ $(,)?) => {$ (
-        impl ProviderMessages for $ty {
-            fn errors(&self) -> Vec<ProviderError> {
-                self.0.iter().map(|item| ProviderError {
-                    code: item.code,
-                    message: item.message.clone(),
-                }).collect()
-            }
-        }
-    )+};
-}
-provider_messages!(t::DnsRecordsMessages, t::TunnelMessages, t::TunnelMessages2);
-
-/// Error bodies of rejected requests.
-trait FailureBody {
-    fn errors(&self) -> Vec<ProviderError>;
-}
-macro_rules! failure_bodies {
-    ($($ty:ty),+ $(,)?) => {$ (
-        impl FailureBody for $ty {
-            fn errors(&self) -> Vec<ProviderError> {
-                self.errors.iter().map(|item| ProviderError {
-                    code: item.code,
-                    message: item.message.clone(),
-                }).collect()
-            }
-        }
-    )+};
-}
-failure_bodies!(
-    t::DnsRecordsApiResponseCommonFailure,
-    t::TunnelApiResponseCommonFailure,
-    t::TunnelApiResponseCommonFailure2,
-);
-/// Cloudflare documents no error list for a rejected DNS record deletion.
-impl FailureBody for t::DeleteDnsRecordResponse {
-    fn errors(&self) -> Vec<ProviderError> {
-        Vec::new()
-    }
-}
-
-/// Keep only Cloudflare's status and error list from a rejection; response headers are noise.
-fn request<T: FailureBody + std::fmt::Debug + Send + Sync + 'static>(
-    operation: &'static str,
-    error: progenitor_client::Error<T>,
-) -> Error {
-    match error {
-        progenitor_client::Error::ErrorResponse(response) => Error::Rejected {
-            operation,
-            status: response.status().as_u16(),
-            errors: response.into_inner().errors(),
-        },
-        error => Error::Request {
-            operation,
-            source: Box::new(error),
-        },
-    }
-}
-fn success(
-    ok: bool,
-    operation: &'static str,
-    messages: &impl ProviderMessages,
-) -> Result<(), Error> {
-    if ok {
-        Ok(())
-    } else {
-        Err(Error::Unsuccessful {
-            operation,
-            errors: messages.errors(),
-        })
-    }
-}
-fn account(id: &str) -> Result<t::TunnelAccountId, Error> {
-    id.parse().map_err(|_| Error::InvalidInput("account ID"))
-}
-fn zone(id: &str) -> Result<t::DnsRecordsIdentifier, Error> {
-    id.parse()
-        .map_err(|_| Error::InvalidInput("DNS identifier"))
+#[derive(Deserialize)]
+struct ResultInfo {
+    per_page: Option<f64>,
 }
 
 /// Cloudflare's tunnel information; operations remain on [`Cloudflare`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Tunnel {
     pub id: Uuid,
     pub name: Option<String>,
     pub status: Option<String>,
 }
-impl TryFrom<t::TunnelCfdTunnel> for Tunnel {
-    type Error = Error;
-    fn try_from(value: t::TunnelCfdTunnel) -> Result<Self, Error> {
-        Ok(Self {
-            id: value.id.ok_or(Error::InvalidResponse("tunnel ID"))?.0,
-            name: value.name.map(|v| v.0),
-            status: value.status.map(|v| v.to_string()),
-        })
-    }
-}
 
 /// DNS record data returned by Cloudflare, including its ID and record type.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct DnsRecord {
     pub id: String,
     pub name: String,
+    #[serde(rename = "type")]
     pub record_type: String,
     pub content: Option<String>,
     pub proxied: Option<bool>,
-}
-impl From<t::DnsRecordsDnsRecordResponse> for DnsRecord {
-    fn from(value: t::DnsRecordsDnsRecordResponse) -> Self {
-        Self {
-            id: value.id.to_string(),
-            name: value.name.to_string(),
-            record_type: value.type_.to_string(),
-            content: value.content,
-            proxied: value.proxied.map(|v| v.0),
-        }
-    }
 }
 
 /// A public hostname and its HTTP service, reached through a URL or Unix socket.
@@ -203,21 +122,118 @@ pub struct HttpRoute {
     pub service: String,
 }
 
+#[derive(Serialize)]
+struct IngressRule {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hostname: Option<String>,
+    service: String,
+}
+
 /// Client for DNS records and remotely managed Cloudflare tunnels.
 #[derive(Clone)]
 pub struct Cloudflare {
-    client: cloudflare_rest::Client,
+    http: reqwest::Client,
+    base: String,
 }
 impl Cloudflare {
     /// Create an HTTPS client authenticated with a Cloudflare API token.
+    /// Redirects and automatic retries are disabled; the caller owns recovery.
     pub fn new(token: &str) -> Result<Self, Error> {
-        Ok(Self::from_client(
-            cloudflare_rest::client(token).map_err(Error::Configuration)?,
+        Ok(Self::with_client(
+            API,
+            http_client(token).map_err(Error::Configuration)?,
         ))
     }
-    /// Use a configured REST client, for example with a local test server.
-    pub fn from_client(client: cloudflare_rest::Client) -> Self {
-        Self { client }
+
+    /// Use a configured HTTP client and API base URL, for example a local test server.
+    pub fn with_client(base: impl Into<String>, http: reqwest::Client) -> Self {
+        let mut base = base.into();
+        base.truncate(base.trim_end_matches('/').len());
+        Self { http, base }
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        operation: &'static str,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<Envelope<T>, Error> {
+        let url = Url::parse(&format!("{}{path}", self.base))
+            .map_err(|_| Error::InvalidInput("Cloudflare URL"))?;
+        let mut request = self.http.request(method, url).query(query);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|source| Error::Request { operation, source })?;
+        let status = response.status();
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|source| Error::Request { operation, source })?;
+        if !status.is_success() {
+            // Keep only Cloudflare's status and error list; other bodies carry no detail.
+            let errors = serde_json::from_slice::<Envelope<Value>>(&bytes)
+                .map(|body| body.errors)
+                .unwrap_or_default();
+            return Err(Error::Rejected {
+                operation,
+                status: status.as_u16(),
+                errors,
+            });
+        }
+        let envelope: Envelope<T> =
+            serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse(operation))?;
+        match envelope.success {
+            Some(true) => Ok(envelope),
+            Some(false) => Err(Error::Unsuccessful {
+                operation,
+                errors: envelope.errors,
+            }),
+            None => Err(Error::InvalidResponse(operation)),
+        }
+    }
+
+    async fn result<T: DeserializeOwned>(
+        &self,
+        operation: &'static str,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<T, Error> {
+        self.send(operation, method, path, &[], body)
+            .await?
+            .result
+            .ok_or(Error::InvalidResponse(operation))
+    }
+
+    async fn list<T: DeserializeOwned>(
+        &self,
+        operation: &'static str,
+        path: &str,
+        filters: &[(&str, String)],
+    ) -> Result<Vec<T>, Error> {
+        let mut all = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let mut query = filters.to_vec();
+            query.push(("page", page.to_string()));
+            query.push(("per_page", PAGE_SIZE.to_string()));
+            let response = self
+                .send::<Vec<T>>(operation, Method::GET, path, &query, None)
+                .await?;
+            let items = response.result.unwrap_or_default();
+            let count = items.len();
+            all.extend(items);
+            let per_page = response.result_info.and_then(|info| info.per_page);
+            if !next_page(count, per_page, operation)? {
+                return Ok(all);
+            }
+        }
+        Err(Error::InvalidResponse(operation))
     }
 
     /// Create a remotely managed tunnel. Its token and ingress are separate operations.
@@ -225,95 +241,54 @@ impl Cloudflare {
         if name.is_empty() {
             return Err(Error::InvalidInput("tunnel name"));
         }
-        let body = t::CreateTunnelBody {
-            config_src: Some(t::TunnelConfigSrc::Cloudflare),
-            name: t::TunnelTunnelName(name.into()),
-            tunnel_secret: None,
-        };
-        let r = self
-            .client
-            .create_tunnel(&account(account_id)?, &body)
+        let path = format!("/accounts/{}/cfd_tunnel", account(account_id)?);
+        let body = json!({"name": name, "config_src": "cloudflare"});
+        self.result("create tunnel", Method::POST, &path, Some(body))
             .await
-            .map_err(|e| request("create tunnel", e))?
-            .into_inner();
-        success(r.success, "create tunnel", &r.errors)?;
-        r.result.try_into()
     }
+
     /// Retrieve a tunnel by ID.
     pub async fn tunnel(&self, account_id: &str, id: Uuid) -> Result<Tunnel, Error> {
-        let r = self
-            .client
-            .get_tunnel(&account(account_id)?, &t::TunnelTunnelId(id))
-            .await
-            .map_err(|e| request("get tunnel", e))?
-            .into_inner();
-        success(r.success, "get tunnel", &r.errors)?;
-        r.result.try_into()
+        let path = format!("/accounts/{}/cfd_tunnel/{id}", account(account_id)?);
+        self.result("get tunnel", Method::GET, &path, None).await
     }
+
     /// Retrieve the credential used to run a remotely managed tunnel.
     pub async fn tunnel_token(&self, account_id: &str, id: Uuid) -> Result<String, Error> {
-        let r = self
-            .client
-            .get_tunnel_token(&account(account_id)?, &t::TunnelTunnelId(id))
+        let path = format!("/accounts/{}/cfd_tunnel/{id}/token", account(account_id)?);
+        self.result("get tunnel token", Method::GET, &path, None)
             .await
-            .map_err(|e| request("get tunnel token", e))?
-            .into_inner();
-        success(r.success, "get tunnel token", &r.errors)?;
-        Ok(r.result.0)
     }
+
     /// Delete a tunnel by ID. Cloudflare may require active connections to stop first.
     pub async fn delete_tunnel(&self, account_id: &str, id: Uuid) -> Result<(), Error> {
-        let r = self
-            .client
-            .delete_tunnel(&account(account_id)?, &t::TunnelTunnelId(id))
+        let path = format!("/accounts/{}/cfd_tunnel/{id}", account(account_id)?);
+        self.send::<Value>("delete tunnel", Method::DELETE, &path, &[], None)
             .await
-            .map_err(|e| request("delete tunnel", e))?
-            .into_inner();
-        success(r.success, "delete tunnel", &r.errors)
+            .map(drop)
     }
+
     /// List non-deleted tunnels, fetching all pages.
     pub async fn tunnels(&self, account_id: &str) -> Result<Vec<Tunnel>, Error> {
-        let account = account(account_id)?;
-        let mut page = NonZeroU64::MIN;
-        let mut all = Vec::new();
-        loop {
-            let r = self
-                .client
-                .list_tunnels(
-                    &account,
-                    None,
-                    None,
-                    None,
-                    Some(false),
-                    None,
-                    Some(&t::TunnelPageNumber(page)),
-                    Some(&t::TunnelPerPage(PAGE_SIZE)),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await
-                .map_err(|e| request("list tunnels", e))?
-                .into_inner();
-            success(r.success, "list tunnels", &r.errors)?;
-            let count = r.result.len();
-            all.extend(
-                r.result
-                    .into_iter()
-                    .map(Tunnel::try_from)
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            let per_page = r.result_info.and_then(|info| info.per_page);
-            if !next_page(count, per_page, "list tunnels")? {
-                break;
-            }
-            page = page
-                .checked_add(1)
-                .ok_or(Error::InvalidResponse("tunnel pagination"))?;
-        }
-        Ok(all)
+        self.list_tunnels(account_id, &[]).await
     }
+
+    pub async fn tunnels_named(&self, account_id: &str, name: &str) -> Result<Vec<Tunnel>, Error> {
+        self.list_tunnels(account_id, &[("name", name.to_owned())])
+            .await
+    }
+
+    async fn list_tunnels(
+        &self,
+        account_id: &str,
+        filters: &[(&str, String)],
+    ) -> Result<Vec<Tunnel>, Error> {
+        let path = format!("/accounts/{}/cfd_tunnel", account(account_id)?);
+        let mut query = vec![("is_deleted", "false".to_owned())];
+        query.extend_from_slice(filters);
+        self.list("list tunnels", &path, &query).await
+    }
+
     /// Replace the entire remotely managed tunnel configuration with these HTTP(S)
     /// routes and a final 404 rule. Existing ingress and origin settings are replaced.
     pub async fn replace_http_routes(
@@ -328,21 +303,18 @@ impl Cloudflare {
                 return Err(Error::InvalidInput("route hostname"));
             }
             validate_http_service(&route.service)?;
-            ingress.push(t::TunnelIngressRule {
+            ingress.push(IngressRule {
                 hostname: Some(route.hostname.clone()),
-                path: None,
                 service: route.service.clone(),
-                origin_request: None,
             });
         }
-        ingress.push(t::TunnelIngressRule {
+        ingress.push(IngressRule {
             hostname: None,
-            path: None,
             service: "http_status:404".into(),
-            origin_request: None,
         });
         self.replace_ingress(account_id, id, ingress).await
     }
+
     /// Replace the entire remotely managed tunnel configuration with one
     /// catch-all HTTP(S) service. Existing ingress and origin settings are replaced.
     pub async fn replace_http_service(
@@ -352,114 +324,48 @@ impl Cloudflare {
         service: &str,
     ) -> Result<(), Error> {
         validate_http_service(service)?;
-        self.replace_ingress(
-            account_id,
-            id,
-            vec![t::TunnelIngressRule {
-                hostname: None,
-                path: None,
-                service: service.into(),
-                origin_request: None,
-            }],
-        )
-        .await
+        let ingress = vec![IngressRule {
+            hostname: None,
+            service: service.into(),
+        }];
+        self.replace_ingress(account_id, id, ingress).await
     }
 
     async fn replace_ingress(
         &self,
         account_id: &str,
         id: Uuid,
-        ingress: Vec<t::TunnelIngressRule>,
+        ingress: Vec<IngressRule>,
     ) -> Result<(), Error> {
-        let body = t::UpdateTunnelConfigurationBody {
-            config: Some(t::TunnelConfig {
-                ingress,
-                origin_request: None,
-                warp_routing: None,
-            }),
-        };
-        let account = account_id
-            .parse()
-            .map_err(|_| Error::InvalidInput("account ID"))?;
-        let r = self
-            .client
-            .update_tunnel_configuration(&account, &t::TunnelTunnelId2(id), &body)
-            .await
-            .map_err(|e| request("replace tunnel configuration", e))?
-            .into_inner();
-        success(r.success, "replace tunnel configuration", &r.errors)?;
-        if r.result.is_none() {
-            return Err(Error::InvalidResponse("replace tunnel configuration"));
-        }
-        Ok(())
+        let path = format!(
+            "/accounts/{}/cfd_tunnel/{id}/configurations",
+            account(account_id)?
+        );
+        let body = json!({"config": {"ingress": ingress}});
+        self.result::<Value>(
+            "replace tunnel configuration",
+            Method::PUT,
+            &path,
+            Some(body),
+        )
+        .await
+        .map(drop)
     }
+
     /// List DNS records, optionally filtering by exact hostname, fetching all pages.
     pub async fn dns_records(
         &self,
         zone_id: &str,
         hostname: Option<&str>,
     ) -> Result<Vec<DnsRecord>, Error> {
-        let zone = zone(zone_id)?;
-        let mut page = NonZeroU64::MIN;
-        let mut all = Vec::new();
-        loop {
-            let r = self
-                .client
-                .list_dns_records(
-                    &zone,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    hostname,
-                    None,
-                    None,
-                    Some(&t::DnsRecordsPage(page)),
-                    Some(&t::DnsRecordsPerPage(PAGE_SIZE)),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-                .await
-                .map_err(|e| request("list DNS records", e))?
-                .into_inner();
-            success(r.success, "list DNS records", &r.errors)?;
-            let count = r.result.len();
-            all.extend(r.result.into_iter().map(DnsRecord::from));
-            let per_page = r.result_info.and_then(|info| info.per_page);
-            if !next_page(count, per_page, "list DNS records")? {
-                break;
-            }
-            page = page
-                .checked_add(1)
-                .ok_or(Error::InvalidResponse("DNS pagination"))?;
-        }
-        Ok(all)
+        let path = format!("/zones/{}/dns_records", identifier(zone_id)?);
+        let filters: Vec<_> = hostname
+            .map(|name| ("name.exact", name.to_owned()))
+            .into_iter()
+            .collect();
+        self.list("list DNS records", &path, &filters).await
     }
+
     /// Create a proxied CNAME to a tunnel. Existing records are not modified.
     pub async fn create_tunnel_dns_record(
         &self,
@@ -467,31 +373,19 @@ impl Cloudflare {
         hostname: &str,
         tunnel_id: Uuid,
     ) -> Result<DnsRecord, Error> {
+        let path = format!("/zones/{}/dns_records", identifier(zone_id)?);
         let body = dns_body(hostname, tunnel_id)?;
-        let r = self
-            .client
-            .create_dns_record(&zone(zone_id)?, None, &body)
+        self.result("create DNS record", Method::POST, &path, Some(body))
             .await
-            .map_err(|e| request("create DNS record", e))?
-            .into_inner();
-        success(r.success, "create DNS record", &r.errors)?;
-        Ok(r.result
-            .ok_or(Error::InvalidResponse("create DNS record"))?
-            .into())
     }
+
     /// Retrieve a DNS record by ID.
     pub async fn dns_record(&self, zone_id: &str, record_id: &str) -> Result<DnsRecord, Error> {
-        let r = self
-            .client
-            .get_dns_record(&zone(zone_id)?, &zone(record_id)?, None)
+        let path = record_path(zone_id, record_id)?;
+        self.result("get DNS record", Method::GET, &path, None)
             .await
-            .map_err(|e| request("get DNS record", e))?
-            .into_inner();
-        success(r.success, "get DNS record", &r.errors)?;
-        Ok(r.result
-            .ok_or(Error::InvalidResponse("get DNS record"))?
-            .into())
     }
+
     /// Replace the specified DNS record with a proxied CNAME to a tunnel.
     pub async fn replace_tunnel_dns_record(
         &self,
@@ -500,79 +394,96 @@ impl Cloudflare {
         hostname: &str,
         tunnel_id: Uuid,
     ) -> Result<DnsRecord, Error> {
+        let path = record_path(zone_id, record_id)?;
         let body = dns_body(hostname, tunnel_id)?;
-        let r = self
-            .client
-            .update_dns_record(&zone(zone_id)?, &zone(record_id)?, None, &body)
+        self.result("replace DNS record", Method::PUT, &path, Some(body))
             .await
-            .map_err(|e| request("replace DNS record", e))?
-            .into_inner();
-        success(r.success, "replace DNS record", &r.errors)?;
-        Ok(r.result
-            .ok_or(Error::InvalidResponse("replace DNS record"))?
-            .into())
     }
+
     /// Delete the specified DNS record; no hostname-based deletion is performed.
     pub async fn delete_dns_record(&self, zone_id: &str, record_id: &str) -> Result<(), Error> {
-        let r = self
-            .client
-            .delete_dns_record(&zone(zone_id)?, &zone(record_id)?)
+        let path = record_path(zone_id, record_id)?;
+        self.result::<Value>("delete DNS record", Method::DELETE, &path, None)
             .await
-            .map_err(|e| request("delete DNS record", e))?
-            .into_inner();
-        if r.result.is_none() {
-            return Err(Error::InvalidResponse("delete DNS record"));
-        }
-        Ok(())
+            .map(drop)
     }
+}
+
+fn http_client(token: &str) -> Result<reqwest::Client, Box<dyn std::error::Error + Send + Sync>> {
+    if token.is_empty() {
+        return Err("Cloudflare API token is empty".into());
+    }
+    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
+    value.set_sensitive(true);
+    let headers = HeaderMap::from_iter([(AUTHORIZATION, value)]);
+    let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_platform_verifier()?
+    .with_no_client_auth();
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()?)
+}
+
+/// Cloudflare account, zone, and DNS record identifiers are 32 hexadecimal characters.
+fn identifier(id: &str) -> Result<&str, Error> {
+    if id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(Error::InvalidInput("DNS identifier"))
+    }
+}
+
+fn account(id: &str) -> Result<&str, Error> {
+    identifier(id).map_err(|_| Error::InvalidInput("account ID"))
+}
+
+fn record_path(zone_id: &str, record_id: &str) -> Result<String, Error> {
+    Ok(format!(
+        "/zones/{}/dns_records/{}",
+        identifier(zone_id)?,
+        identifier(record_id)?
+    ))
 }
 
 fn validate_http_service(service: &str) -> Result<(), Error> {
-    let url = reqwest::Url::parse(service).map_err(|_| Error::InvalidInput("HTTP service URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.path() != "/"
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        if url.scheme() == "unix"
-            && url.host().is_none()
-            && url.path().starts_with('/')
-            && url.path() != "/"
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-        {
-            return Ok(());
-        }
-        return Err(Error::InvalidInput("HTTP service URL"));
+    let url = Url::parse(service).map_err(|_| Error::InvalidInput("HTTP service URL"))?;
+    let plain = url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    let http =
+        matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.path() == "/";
+    let unix = url.scheme() == "unix"
+        && url.host().is_none()
+        && url.path().starts_with('/')
+        && url.path() != "/";
+    if plain && (http || unix) {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput("HTTP service URL"))
     }
-    Ok(())
 }
 
-fn dns_body(hostname: &str, id: Uuid) -> Result<t::DnsRecordsDnsRecordPost, Error> {
+fn dns_body(hostname: &str, id: Uuid) -> Result<Value, Error> {
     if !valid_hostname(hostname) {
         return Err(Error::InvalidInput("DNS hostname"));
     }
-    Ok(t::DnsRecordsDnsRecordPost {
-        name: hostname
-            .parse()
-            .map_err(|_| Error::InvalidInput("DNS hostname"))?,
-        type_: t::DnsRecordsType::Cname,
-        content: Some(format!("{id}.cfargotunnel.com")),
-        proxied: Some(t::DnsRecordsProxied(true)),
-        // TTL 1 is automatic.
-        ttl: Some(t::DnsRecordsTtl(NonZeroU64::MIN)),
-        comment: None,
-        priority: None,
-        settings: None,
-        tags: None,
-        data: Default::default(),
-        extra: Default::default(),
-    })
+    // TTL 1 is automatic.
+    Ok(json!({
+        "type": "CNAME",
+        "name": hostname,
+        "content": format!("{id}.cfargotunnel.com"),
+        "proxied": true,
+        "ttl": 1,
+    }))
 }
 
 fn valid_hostname(hostname: &str) -> bool {
@@ -591,9 +502,12 @@ fn valid_hostname(hostname: &str) -> bool {
 }
 
 fn next_page(count: usize, per_page: Option<f64>, operation: &'static str) -> Result<bool, Error> {
-    let per_page = per_page.unwrap_or(100.0);
+    if count == 0 {
+        return Ok(false);
+    }
+    let per_page = per_page.unwrap_or(PAGE_SIZE as f64);
     if !per_page.is_finite()
-        || !(1.0..=100.0).contains(&per_page)
+        || !(1.0..=PAGE_SIZE as f64).contains(&per_page)
         || per_page.fract() != 0.0
         || count as f64 > per_page
     {
@@ -604,7 +518,6 @@ fn next_page(count: usize, per_page: Option<f64>, operation: &'static str) -> Re
     Ok(count as f64 == per_page)
 }
 
-#[allow(clippy::too_many_lines, clippy::excessive_nesting)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,15 +540,9 @@ mod tests {
     }
 
     #[test]
-    fn unsuccessful_responses_keep_provider_errors() {
-        let messages = t::DnsRecordsMessages(vec![t::DnsRecordsMessagesItem {
-            code: 10000,
-            message: "authentication error".into(),
-            documentation_url: None,
-            source: None,
-        }]);
-        assert!(matches!(success(false, "list DNS records", &messages),
-            Err(Error::Unsuccessful { operation: "list DNS records", errors })
-            if errors == vec![ProviderError { code: 10000, message: "authentication error".into() }]));
+    fn identifiers_are_validated_before_building_paths() {
+        assert!(identifier("0123456789abcdef0123456789abcdef").is_ok());
+        assert!(identifier("../zones").is_err());
+        assert!(identifier("0123456789abcdef0123456789abcdeg").is_err());
     }
 }

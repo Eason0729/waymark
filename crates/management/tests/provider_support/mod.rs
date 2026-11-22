@@ -87,13 +87,13 @@ impl Remote {
         let router = Router::new().fallback(handle).with_state(state.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/client/v4", listener.local_addr().unwrap());
-        let client = Cloudflare::from_client(cloudflare_rest::Client::new_with_client(
-            &url,
+        let client = Cloudflare::with_client(
+            url,
             reqwest::Client::builder()
                 .retry(reqwest::retry::never())
                 .build()
                 .unwrap(),
-        ));
+        );
         let task = tokio::spawn(async move {
             axum::serve(listener, router).await.unwrap();
         });

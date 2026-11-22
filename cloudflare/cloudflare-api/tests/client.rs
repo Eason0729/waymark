@@ -12,14 +12,20 @@ const TUNNEL: &str = "9c0a7922-53da-4a1f-9865-937a6bc93398";
 async fn server(
     responses: Vec<(u16, Value)>,
 ) -> (Cloudflare, tokio::task::JoinHandle<Vec<String>>) {
+    server_at("/client/v4", responses).await
+}
+async fn server_at(
+    path: &str,
+    responses: Vec<(u16, Value)>,
+) -> (Cloudflare, tokio::task::JoinHandle<Vec<String>>) {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/client/v4", listener.local_addr().unwrap());
+    let base = format!("http://{}{path}", listener.local_addr().unwrap());
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
-    let client = Cloudflare::from_client(cloudflare_rest::Client::new_with_client(&base, http));
+    let client = Cloudflare::with_client(base, http);
     let task = tokio::spawn(async move {
         let mut requests = Vec::new();
         for (status, response) in responses {
@@ -235,6 +241,33 @@ async fn retrieves_token_and_deletes_only_the_specified_record() {
 }
 
 #[tokio::test]
+async fn filtered_empty_pages_end_and_delete_failures_keep_their_status() {
+    let mut empty = ok(json!([]));
+    empty["result_info"] = json!({"page":1,"per_page":0});
+    let (client, requests) = server(vec![
+        (200, empty),
+        (502, json!({"message":"provider unavailable"})),
+        (404, json!({"success":false,"errors":[{"code":81044,"message":"record not found"}],"messages":[]})),
+    ]).await;
+    assert!(
+        client
+            .tunnels_named(ACCOUNT, "waymark-test")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        client.delete_dns_record(ZONE, RECORD).await,
+        Err(Error::Rejected { status: 502, .. })
+    ));
+    assert!(matches!(
+        client.delete_dns_record(ZONE, RECORD).await,
+        Err(Error::Rejected { status: 404, errors, .. }) if errors[0].code == 81044
+    ));
+    assert!(query(&requests.await.unwrap()[0]).contains(&"name=waymark-test"));
+}
+
+#[tokio::test]
 async fn a_success_http_status_does_not_hide_a_failed_operation() {
     let (client, requests) = server(vec![(
         200,
@@ -249,6 +282,34 @@ async fn a_success_http_status_does_not_hide_a_failed_operation() {
         })
     ));
     assert_eq!(requests.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_success_http_status_without_success_is_invalid() {
+    let (client, requests) = server(vec![(200, json!({})), (200, json!({}))]).await;
+    assert!(matches!(
+        client.dns_records(ZONE, None).await,
+        Err(Error::InvalidResponse("list DNS records"))
+    ));
+    assert!(matches!(
+        client
+            .delete_tunnel(ACCOUNT, Uuid::parse_str(TUNNEL).unwrap())
+            .await,
+        Err(Error::InvalidResponse(_))
+    ));
+    assert_eq!(requests.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_base_url_with_a_trailing_slash_is_joined_once() {
+    let (client, requests) = server_at("/client/v4/", vec![(200, ok(json!("token")))]).await;
+    client
+        .tunnel_token(ACCOUNT, Uuid::parse_str(TUNNEL).unwrap())
+        .await
+        .unwrap();
+    assert!(requests.await.unwrap()[0].starts_with(&format!(
+        "GET /client/v4/accounts/{ACCOUNT}/cfd_tunnel/{TUNNEL}/token "
+    )));
 }
 
 #[tokio::test]
@@ -300,4 +361,16 @@ async fn replaces_configuration_with_a_catch_all_http_service() {
         body(&requests[0])["config"]["ingress"],
         json!([{"service":"http://127.0.0.1:3000"}])
     );
+}
+
+#[tokio::test]
+async fn redirects_are_rejected() {
+    let (client, requests) = server(vec![(307, json!({}))]).await;
+    assert!(matches!(
+        client
+            .tunnel_token(ACCOUNT, Uuid::parse_str(TUNNEL).unwrap())
+            .await,
+        Err(Error::Rejected { status: 307, .. })
+    ));
+    assert_eq!(requests.await.unwrap().len(), 1);
 }
