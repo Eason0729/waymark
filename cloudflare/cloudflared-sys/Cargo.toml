@@ -16,3 +16,6 @@ unsafe_op_in_unsafe_fn = "deny"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "deny"
+await_holding_lock = "deny"
+too_many_lines = "warn"
+excessive_nesting = "warn"
