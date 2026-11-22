@@ -40,6 +40,29 @@ func TestStopWaitsForFinalCallback(t *testing.T) {
 	}
 }
 
+func TestShutdownSignalsGraceBeforeCancellingTunnel(t *testing.T) {
+	parent, stop := context.WithCancel(context.Background())
+	daemon, stopDaemon := context.WithCancel(context.WithoutCancel(parent))
+	defer stopDaemon()
+	grace := 25 * time.Millisecond
+	graceful := requestGracefulShutdown(parent, daemon, stopDaemon, grace)
+	started := time.Now()
+	stop()
+	select {
+	case <-graceful:
+	case <-time.After(time.Second):
+		t.Fatal("the supervisor did not receive the graceful shutdown signal")
+	}
+	select {
+	case <-daemon.Done():
+		if time.Since(started) < grace {
+			t.Fatal("the daemon cancelled before the grace period elapsed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the daemon did not cancel after the grace period")
+	}
+}
+
 func TestPanicBecomesTerminalFailure(t *testing.T) {
 	var mutex sync.Mutex
 	var last uint32

@@ -27,6 +27,9 @@ import (
 	"github.com/rs/zerolog"
 )
 
+const reportedVersion = "2026.10.3"
+const gracePeriod = 3 * time.Second
+
 // connectorConfig holds decoded tunnel credentials and the local ingress service value.
 type connectorConfig struct {
 	credentials connection.Credentials
@@ -99,14 +102,22 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 		notify(status, uint32(len(connected)))
 	}))
 	selector, err := features.NewFeatureSelector(ctx, cfg.credentials.AccountTag, nil, false, &log)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil {
 		return failure(failureFeatures, err)
 	}
-	clientConfig, err := client.NewConfig("2026.10.3", runtime.GOOS+"_"+runtime.GOARCH, selector)
+	clientConfig, err := client.NewConfig(reportedVersion, runtime.GOOS+"_"+runtime.GOARCH, selector)
 	if err != nil {
 		return failure(failureClientConfig, err)
 	}
-	orchestrator, dialer, err := newOrchestrator(ctx, cfg.service, &log)
+	daemonCtx, stopDaemon := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopDaemon()
+	orchestrator, dialer, err := newOrchestrator(daemonCtx, cfg.service, &log)
+	if ctx.Err() != nil {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -127,9 +138,9 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 	}
 	region := cfg.credentials.Endpoint
 	tunnelConfig := &supervisor.TunnelConfig{
-		ClientConfig: clientConfig, GracePeriod: 3 * time.Second, Region: region,
+		ClientConfig: clientConfig, GracePeriod: gracePeriod, Region: region,
 		EdgeIPVersion: allregions.Auto, HAConnections: 4, Log: &log, Observer: observer,
-		ReportedVersion: "2026.10.3", Retries: 5, MaxEdgeAddrRetries: 8,
+		ReportedVersion: reportedVersion, Retries: 5, MaxEdgeAddrRetries: 8,
 		NamedTunnel:      &connection.TunnelProperties{Credentials: cfg.credentials},
 		ProtocolSelector: protocol, EdgeTLSConfigs: tlsConfigs,
 		RPCTimeout: 5 * time.Second, WriteStreamTimeout: 30 * time.Second,
@@ -137,7 +148,8 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 		QUICStreamLevelFlowControlLimit:     6 * 1024 * 1024,
 		NoPrechecks:                         true, OriginDNSService: dns, OriginDialerService: dialer,
 	}
-	err = supervisor.StartTunnelDaemon(ctx, tunnelConfig, orchestrator, signal.New(make(chan struct{})), make(chan struct{}))
+	gracefulShutdown := requestGracefulShutdown(ctx, daemonCtx, stopDaemon, gracePeriod)
+	err = supervisor.StartTunnelDaemon(daemonCtx, tunnelConfig, orchestrator, signal.New(make(chan struct{})), gracefulShutdown)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -145,6 +157,25 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 		return failure(failureTunnel, err)
 	}
 	return nil
+}
+
+func requestGracefulShutdown(parent, daemon context.Context, stopDaemon context.CancelFunc, grace time.Duration) <-chan struct{} {
+	gracefulShutdown := make(chan struct{})
+	go func() {
+		select {
+		case <-parent.Done():
+			close(gracefulShutdown)
+			deadline := time.NewTimer(grace)
+			defer deadline.Stop()
+			select {
+			case <-deadline.C:
+				stopDaemon()
+			case <-daemon.Done():
+			}
+		case <-daemon.Done():
+		}
+	}()
+	return gracefulShutdown
 }
 
 func newOrchestrator(ctx context.Context, service string, log *zerolog.Logger) (*orchestration.Orchestrator, *ingress.OriginDialerService, error) {
