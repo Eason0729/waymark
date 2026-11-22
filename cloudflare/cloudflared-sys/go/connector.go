@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/url"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/cloudflare/cloudflared/client"
@@ -82,11 +81,8 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 	observer := connection.NewObserver(&log)
 	// The committed observer patch adds Close so callback storage can be released safely.
 	defer observer.Close()
-	var mutex sync.Mutex
 	connected := make(map[uint8]bool)
 	observer.RegisterSink(connection.EventSinkFunc(func(event connection.Event) {
-		mutex.Lock()
-		defer mutex.Unlock()
 		switch event.EventType {
 		case connection.Connected:
 			connected[event.Index] = true
