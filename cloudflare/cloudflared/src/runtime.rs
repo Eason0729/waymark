@@ -267,6 +267,19 @@ impl Drop for Connector {
 mod tests {
     use super::*;
 
+    #[test]
+    fn native_lifecycle_rejects_an_unknown_handle() {
+        // SAFETY: Each function checks the numeric handle before accessing connector state.
+        let statuses = unsafe {
+            [
+                sys::wm_tunnel_stop(0),
+                sys::wm_tunnel_wait(0),
+                sys::wm_tunnel_release(0),
+            ]
+        };
+        assert_eq!(statuses, [sys::WM_UNKNOWN_HANDLE as i32; 3]);
+    }
+
     #[tokio::test]
     async fn malformed_credentials_fail_before_network_start() {
         let result = Connector::start(
