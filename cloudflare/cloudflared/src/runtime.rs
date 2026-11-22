@@ -94,12 +94,26 @@ impl Drop for StopOnDrop {
     }
 }
 
+struct CallbackSender(*mut watch::Sender<ConnectorEvent>);
+
+// SAFETY: `watch::Sender<ConnectorEvent>` is `Send + Sync`, and ownership of the
+// allocation moves exclusively to the completion thread which drops it only after
+// `wm_tunnel_wait` guarantees no further callbacks can run.
+unsafe impl Send for CallbackSender {}
+
+impl Drop for CallbackSender {
+    fn drop(&mut self) {
+        // SAFETY: Allocated with `Box::into_raw` in `Connector::start` and dropped once.
+        unsafe { drop(Box::from_raw(self.0)) };
+    }
+}
+
 unsafe extern "C" fn status(context: usize, native: u32, connections: u32) {
     // The callback runs only library code. Abort on an unexpected panic rather
     // than unwinding through C/Go or silently losing the connector's state.
     if std::panic::catch_unwind(|| {
-        // SAFETY: The completion thread owns this Box, allocated before start.
-        // It drops the Box only after wm_tunnel_wait reports callback quiescence.
+        // SAFETY: The completion thread owns this allocation, created with `Box::into_raw`
+        // before start and dropped only after `wm_tunnel_wait` reports callback quiescence.
         let sender = unsafe { &*(context as *const watch::Sender<ConnectorEvent>) };
         let event = match native {
             sys::WM_CONNECTING => ConnectorEvent::Connecting,
@@ -136,8 +150,9 @@ impl Connector {
         let token = CString::new(config.token).map_err(|_| ConnectorError::InvalidString)?;
         let service = CString::new(config.service).map_err(|_| ConnectorError::InvalidString)?;
         let (event_sender, events) = watch::channel(ConnectorEvent::Connecting);
-        let callback_data = Box::new(event_sender);
-        let context = callback_data.as_ref() as *const watch::Sender<ConnectorEvent> as usize;
+        let callback_ptr = Box::into_raw(Box::new(event_sender));
+        let context = callback_ptr as usize;
+        let callback_data = CallbackSender(callback_ptr);
         let (completion_sender, completion) = watch::channel(None);
         let (handle_sender, handle_receiver) = mpsc::sync_channel::<Option<u64>>(1);
         // Allocate the native waiter before starting Go. It remains independent
