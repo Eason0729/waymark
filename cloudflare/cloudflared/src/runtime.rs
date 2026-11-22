@@ -160,8 +160,8 @@ impl Connector {
                 };
                 // SAFETY: Wait has completed, so release cannot free a running connector.
                 let released = native_result(unsafe { sys::wm_tunnel_release(handle) });
-                drop(callback_data);
                 completion_sender.send_replace(Some(outcome.and(released)));
+                drop(callback_data);
             })
             .map_err(|e| ConnectorError::Worker(e.to_string()))?;
         let mut handle = 0;
@@ -225,6 +225,7 @@ impl Connector {
     /// Log connection changes until the connector completes, or shut it down when `stop` fires.
     pub async fn run(mut self, stop: &CancellationToken) -> Result<(), ConnectorError> {
         let mut events = self.subscribe();
+        let mut events_open = true;
         loop {
             tokio::select! {
                 biased;
@@ -235,8 +236,9 @@ impl Connector {
                     }
                     return result;
                 }
-                changed = events.changed() => {
+                changed = events.changed(), if events_open => {
                     if changed.is_err() {
+                        events_open = false;
                         continue;
                     }
                     match *events.borrow_and_update() {
