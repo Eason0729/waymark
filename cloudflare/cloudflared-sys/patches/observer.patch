@@ -60,7 +60,24 @@
  }
  
  func (o *Observer) logConnecting(connIndex uint8, address net.IP, protocol Protocol) {
-@@ -105,12 +125,22 @@
+@@ -99,18 +119,34 @@
+ func (o *Observer) sendEvent(e Event) {
+-	select {
+-	case o.tunnelEventChan <- e:
+-		break
+-	default:
+-		o.log.Warn().Msg("observer channel buffer is full")
++	select {
++	case <-o.stop:
++		return
++	default:
++	}
++	select {
++	case <-o.stop:
++	case o.tunnelEventChan <- e:
++		break
++	default:
++		o.log.Warn().Msg("observer channel buffer is full")
  	}
  }
  
