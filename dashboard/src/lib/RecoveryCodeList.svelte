@@ -12,7 +12,7 @@
 	<h2 id="recovery-title">Save your recovery codes</h2>
 	<p class="muted">Shown once. Each code works once.</p>
 	<ul class="recovery-codes">
-		{#each codes as item}<li><code>{text(item)}</code></li>{/each}
+		{#each codes as item, index (item.code ?? index)}<li><code>{text(item)}</code></li>{/each}
 	</ul>
 	<button class="secondary" onclick={onsaved}>I saved my codes</button>
 </section>

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { api, csrf, result, type Challenge } from '#lib/api.js';
+	import { api, ApiError, csrf, result, type Challenge } from '#lib/api.js';
+	import { message } from '#lib/errors.js';
 	import { Action } from '#lib/action.svelte.js';
 	import BusyButton from '#lib/BusyButton.svelte';
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
@@ -40,23 +41,63 @@
 		window.location.assign(value.redirect_url);
 	}
 	async function signIn() {
-		const returnUrl = page.url.searchParams.get('return_url');
+		if (destination === undefined) return;
 		const value = result(
 			await api.POST('/web/session', {
 				params: { header: csrf },
-				body: { name, password, ...(returnUrl ? { return_url: returnUrl } : {}) }
+				body: { name, password, ...(destination ? { return_url: destination } : {}) }
 			})
 		);
 		password = '';
 		if ('challenge_id' in value) {
 			challenge = value;
 			code = '';
+			recovery = false;
 		} else window.location.assign(value.redirect_url);
+	}
+
+	const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+	const destination = $derived(
+		loginDestination(page.url.hostname, page.url.searchParams.get('return_url'))
+	);
+	function loginDestination(hostname: string, raw: string | null): string | null | undefined {
+		if (!raw) return null;
+		try {
+			const target = new URL(raw);
+			const sameHost = target.hostname === hostname;
+			const labels = hostname.split('.');
+			const zone =
+				labels.length > 1 &&
+				!/^\d+(?:\.\d+){3}$/.test(hostname) &&
+				labels.every((label) => dnsLabel.test(label))
+					? labels.slice(1).join('.')
+					: '';
+			const siblingLabel =
+				zone && target.hostname.endsWith(`.${zone}`)
+					? target.hostname.slice(0, -(zone.length + 1))
+					: '';
+			const login =
+				sameHost && decodeURIComponent(target.pathname).replace(/\/+$/, '') === '/login';
+			if (
+				target.protocol === 'https:' &&
+				!target.port &&
+				!target.username &&
+				!target.password &&
+				(sameHost || dnsLabel.test(siblingLabel)) &&
+				!login
+			) {
+				return target.href;
+			}
+		} catch {
+			return undefined;
+		}
+		return undefined;
 	}
 	const submit = new Action(() => (challenge ? verify(challenge) : signIn()));
 	function backToSignIn() {
 		challenge = null;
 		code = '';
+		recovery = false;
 		submit.error = '';
 	}
 </script>
@@ -113,11 +154,16 @@
 							disabled={submit.busy}
 						/>
 					{/if}
-					<ErrorMessage error={submit.error} />
+					<ErrorMessage
+						error={destination === undefined
+							? message(new ApiError(400, 'return_url_invalid'))
+							: submit.error}
+					/>
 					<BusyButton
 						class="primary"
 						type="submit"
 						busy={submit.busy}
+						disabled={destination === undefined}
 						label={submitLabel}
 						busyLabel="Signing in…"
 					/>

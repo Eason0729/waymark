@@ -40,10 +40,6 @@ test('approval returns through login, names the installation, and survives reloa
 	await expect(page.getByRole('heading', { name: 'Installation approved' })).toBeVisible();
 	await page.getByRole('main').getByRole('link', { name: 'Dashboard', exact: true }).click();
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
-	const more = page.getByRole('button', { name: 'Load more' });
-	await expect(more).toBeVisible();
-	await more.click();
-	await expect(more).toHaveCount(0);
 	await expect(page.getByRole('link', { name: '家用 laptop', exact: true })).toBeVisible();
 	await page.screenshot({ path: `${output}installations-desktop.png`, fullPage: false });
 	await page.getByRole('link', { name: '家用 laptop', exact: true }).click();
@@ -94,10 +90,20 @@ test('rejects invalid passwords and external return URLs', async ({ page }) => {
 	await page.goto('/login');
 	await login(page, 'admin', 'wrong password');
 	await expect(page.getByRole('alert')).toContainText('incorrect');
-	await page.goto('/login?return_url=https%3A%2F%2Fevil.test%2F');
-	await login(page);
-	await expect(page.getByRole('alert')).toContainText('return address');
-	await expect(page).toHaveURL(new RegExp('^https://login\\.waymark\\.test/'));
+	for (const destination of [
+		'https://evil.test/',
+		'https://-app.waymark.test/',
+		'https://app-.waymark.test/',
+		`https://${'a'.repeat(64)}.waymark.test/`,
+		`${origin}/%6cogin/?return_url=loop`
+	]) {
+		await page.goto(`/login?return_url=${encodeURIComponent(destination)}`);
+		await expect(page.getByRole('alert')).toContainText('return address');
+		await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeDisabled();
+	}
+	await page.goto('/login?return_url=');
+	await expect(page.getByRole('alert')).toHaveCount(0);
+	await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
 });
 
 test('MFA supports recovery codes and authenticator codes', async ({ page }) => {
@@ -187,16 +193,13 @@ test('domain registrations enforce access and support inactive deletion', async 
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
 	await expect(page.getByRole('link', { name: retained.hostname, exact: true })).toBeVisible();
-	const first = await api(page, '/web/domains?page_size=1');
-	expect(first.status).toBe(200);
-	expect(first.data.items).toHaveLength(1);
-	expect(first.data.next_page_token).toBeTruthy();
-	const second = await api(
-		page,
-		`/web/domains?page_size=1&page_token=${encodeURIComponent(first.data.next_page_token)}`
+	const listed = await api(page, '/web/domains');
+	expect(listed.status).toBe(200);
+	expect(listed.data.map((item: { id: string }) => item.id)).toEqual(
+		expect.arrayContaining([retained.id, running.id, removable.id])
 	);
-	expect(second.data.items[0].id).not.toBe(first.data.items[0].id);
 	expect((await api(page, `/web/domains/${running.id}`, 'DELETE')).status).toBe(409);
+	expect((await api(page, `/web/domains/${running.id}?force=true`, 'DELETE')).status).toBe(409);
 	expect((await api(page, `/web/domains/${running.id}`)).data.active).toBe(true);
 	await page.goto(`/domains/${running.id}`);
 	await expect(page.getByRole('button', { name: 'Delete registration' })).toBeDisabled();
@@ -216,7 +219,9 @@ test('domain registrations enforce access and support inactive deletion', async 
 		() => page.keyboard.press('Escape'),
 		() => page.mouse.click(8, 8)
 	];
+	const recentlyOnline = () => api(page, '/__test/recent-route', 'POST');
 	for (const cancel of leave) {
+		expect((await recentlyOnline()).status).toBe(200);
 		await page.getByRole('button', { name: 'Delete registration' }).click();
 		await expect(confirmation).toBeVisible();
 		await expect(confirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
@@ -225,11 +230,15 @@ test('domain registrations enforce access and support inactive deletion', async 
 		// Only the confirmation closes; the drawer stays open.
 		await expect(page.getByRole('heading', { name: removable.hostname })).toBeVisible();
 	}
-	expect(deletions).toEqual([]);
+	expect(deletions.map((url) => new URL(url).searchParams.get('force'))).toEqual(
+		Array(leave.length).fill('false')
+	);
 	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(200);
+	expect((await recentlyOnline()).status).toBe(200);
 	await page.getByRole('button', { name: 'Delete registration' }).click();
 	await confirmation.getByRole('button', { name: 'Delete', exact: true }).click();
 	await expect(page).toHaveURL(`${origin}/`);
+	expect(new URL(deletions.at(-1)!).searchParams.get('force')).toBe('true');
 	expect((await api(page, `/web/domains/${removable.id}`)).status).toBe(404);
 	expect((await api(page, `/web/domains/${removable.id}`, 'DELETE')).status).toBe(204);
 	expect((await api(page, '/web/domains/missing')).status).toBe(404);
@@ -263,7 +272,7 @@ test('an installation is deleted once disconnected and without domains', async (
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
 	const listed = async () =>
-		(await api(page, '/web/installations?page_size=200')).data.items as {
+		(await api(page, '/web/installations')).data as {
 			id: string;
 			used_by_core: boolean;
 		}[];
@@ -276,10 +285,10 @@ test('an installation is deleted once disconnected and without domains', async (
 	await expect(coreDrawer.getByText('Core uses this installation')).toBeVisible();
 	await expect(coreDrawer.getByRole('button', { name: 'Delete installation' })).toHaveCount(0);
 	// The Edge's domain is listed, and blocks deletion until it is deleted.
-	const owned = await api(page, `/web/domains?client_id=${edge.id}`);
-	expect(owned.data.items.map((item: { hostname: string }) => item.hostname)).toEqual([
-		edge.hostname
-	]);
+	const owned = (await api(page, '/web/domains')).data.filter(
+		(item: { client_id: string }) => item.client_id === edge.id
+	);
+	expect(owned.map((item: { hostname: string }) => item.hostname)).toEqual([edge.hostname]);
 	const refused = await api(page, path, 'DELETE');
 	expect([refused.status, refused.data.error.code]).toEqual([409, 'installation_has_routes']);
 	await page.goto(`/installations/${edge.id}`);
@@ -291,16 +300,13 @@ test('an installation is deleted once disconnected and without domains', async (
 	await drawer.getByRole('link', { name: edge.hostname }).click();
 	await expect(page.getByRole('dialog', { name: edge.hostname })).toBeVisible();
 	await page.getByRole('button', { name: 'Delete registration' }).click();
-	await page
-		.getByRole('dialog', { name: 'Delete registration' })
-		.getByRole('button', { name: 'Delete', exact: true })
-		.click();
 	await expect(page).toHaveURL(`${origin}/`);
 	await page.goto(`/installations/${edge.id}`);
 	await expect(drawer.getByText('No domains')).toBeVisible();
 	await expect(drawer.getByText('Delete its domains first')).toHaveCount(0);
 	const remove = drawer.getByRole('button', { name: 'Delete installation' });
 	await expect(remove).toBeEnabled();
+	expect((await api(page, '/__test/recent-installation', 'POST')).status).toBe(200);
 	await remove.click();
 	const confirmation = page.getByRole('dialog', { name: 'Delete installation' });
 	await expect(confirmation).toContainText('Cloudflare tunnel');
@@ -328,8 +334,6 @@ test('detail drawers open over the same dashboard without reloading it', async (
 	const lists: string[] = [];
 	page.on('request', (request) => {
 		const url = new URL(request.url());
-		// The user drawer counts enabled administrators with its own request.
-		if (url.searchParams.get('disabled') === 'false') return;
 		if (/^\/web\/(installations|domains|users|oauth\/approvals)$/.test(url.pathname))
 			lists.push(url.pathname);
 	});
@@ -348,7 +352,8 @@ test('detail drawers open over the same dashboard without reloading it', async (
 	expect(await page.evaluate(() => (window as unknown as { removed: string[] }).removed)).toEqual(
 		[]
 	);
-	expect(lists).toEqual([]);
+	// Only the user drawer requests a list: it counts enabled administrators.
+	expect(lists).toEqual(['/web/users']);
 });
 
 test('detail values copy their text and stay on one line', async ({ page, context }) => {

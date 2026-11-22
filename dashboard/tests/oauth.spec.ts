@@ -33,6 +33,10 @@ test('SSO consent returns a code and lists a revocable approval', async ({ page,
 	await expect(page.getByText('Example approve', { exact: true })).toBeVisible();
 	await expect(page.getByText('running', { exact: true })).toBeVisible();
 	await expect(page.locator('strong').filter({ hasText: 'member' })).toBeVisible();
+	const returnAddress = page.getByRole('button', { name: 'https://client.example/callback' });
+	await expect(returnAddress).toHaveAttribute('aria-expanded', 'false');
+	await returnAddress.click();
+	await expect(returnAddress).toHaveAttribute('aria-expanded', 'true');
 	await page.screenshot({ path: `${output}oauth-consent.png`, fullPage: true });
 	await page.getByRole('button', { name: 'Approve', exact: true }).click();
 	await expect(page).toHaveURL(/^https:\/\/client.example\/callback\?/);
@@ -44,16 +48,17 @@ test('SSO consent returns a code and lists a revocable approval', async ({ page,
 	const approval = page.getByRole('article').filter({ hasText: 'Example approve' });
 	await expect(approval).toBeVisible();
 	const list = await api(page, '/web/oauth/approvals');
-	expect(
-		list.data.items.every((item: { user: { name: string } }) => item.user.name === 'member')
-	).toBe(true);
+	expect(list.data.every((item: { user: { name: string } }) => item.user.name === 'member')).toBe(
+		true
+	);
 	expect(JSON.stringify(list.data)).not.toMatch(
 		/binding_token|code_challenge|redirect_url|access_token|refresh_token/
 	);
 	await approval.getByRole('button', { name: 'Revoke approval' }).click();
 	await expect(approval.getByText('Revoked', { exact: true })).toBeVisible();
 	await page.goto(`/mcp?id=${id}`);
-	await expect(page.getByRole('alert')).toContainText('can no longer be completed');
+	await expect(page.getByText('Access was approved.')).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Approve', exact: true })).toHaveCount(0);
 });
 
 test('denial preserves state and creates no approval', async ({ page, context }) => {
@@ -69,7 +74,7 @@ test('denial preserves state and creates no approval', async ({ page, context })
 	await page.goto('/account');
 	await expect(page.getByRole('heading', { name: 'MCP access', exact: true })).toBeVisible();
 	expect(
-		(await api(page, '/web/oauth/approvals')).data.items.some(
+		(await api(page, '/web/oauth/approvals')).data.some(
 			(a: { client_name: string }) => a.client_name === 'Example deny'
 		)
 	).toBe(false);
@@ -101,7 +106,7 @@ test('lost consent response retries the same code', async ({ page, context }) =>
 	await expect(page).toHaveURL(redirects[0]);
 });
 
-test('consent requires browser binding and stays bound to the first account', async ({
+test('consent requires browser binding and binds the account that makes the decision', async ({
 	page,
 	context
 }) => {
@@ -116,6 +121,12 @@ test('consent requires browser binding and stays bound to the first account', as
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await login(page);
 	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	await page.goto(`/mcp?id=${id}`);
+	await page.getByRole('button', { name: 'Deny', exact: true }).click();
+	await expect(page).toHaveURL(/^https:\/\/client.example\/callback\?/);
+	await page.goto('/account');
+	await page.getByRole('button', { name: 'Sign out' }).click();
+	await signIn(page);
 	await page.goto(`/mcp?id=${id}`);
 	await expect(page.getByRole('alert')).toContainText('different signed-in account');
 });

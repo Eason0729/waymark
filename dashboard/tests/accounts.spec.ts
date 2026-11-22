@@ -97,7 +97,7 @@ test('administrators enroll users, manage access, and reset credentials', async 
 	await access.getByLabel('Administrator', { exact: true }).check();
 	await access.getByRole('button', { name: 'Save access' }).click();
 	await expect(access.getByRole('status')).toHaveText('Change saved.');
-	let user = (await api(page, '/web/users')).data.items.find(
+	let user = (await api(page, '/web/users')).data.find(
 		(u: { name: string }) => u.name === 'dashboard-user'
 	);
 	expect(user.admin).toBe(true);
@@ -256,7 +256,7 @@ test('users revoke sessions and expired sessions return to sign-in', async ({ pa
 	await login(page, 'sessions-user', userPassword);
 	await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible();
 	expect(
-		(await api(page, '/web/sessions')).data.items.filter((s: { revoked: boolean }) => s.revoked)
+		(await api(page, '/web/sessions')).data.filter((s: { revoked: boolean }) => s.revoked)
 	).toHaveLength(1);
 	const form = page.getByRole('form', { name: 'Password', exact: true });
 	await form.getByLabel('New password', { exact: true }).fill('An unused private password!');
@@ -331,7 +331,7 @@ test('the only enabled administrator cannot be demoted, disabled or deleted', as
 	await adminLogin(page);
 	const me = (await api(page, '/web/me')).data as { id: string };
 	type Account = { id: string; admin: boolean; disabled: boolean };
-	const users = (await api(page, '/web/users?page_size=200')).data.items as Account[];
+	const users = (await api(page, '/web/users')).data as Account[];
 	const others = users.filter((user) => user.admin && !user.disabled && user.id !== me.id);
 	const setDisabled = async (disabled: boolean) => {
 		for (const user of others)

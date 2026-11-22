@@ -1,14 +1,14 @@
 check: dashboard-check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
-    cargo clippy --package waymark-core --package waymark-edge --package waymark-devkit --all-targets --features development --locked -- -D warnings
+    cargo clippy --all-targets --features development --locked -- -D warnings
     cargo test --workspace --locked
     just test-go
 
 test-go:
     WAYMARK_GO_TEST=1 cargo check --package cloudflared-sys --locked
 
-test: dashboard-build
+test:
     cargo test --workspace --locked
 
 fmt:
@@ -31,32 +31,32 @@ dashboard-dev:
     #!/usr/bin/env bash
     set -euo pipefail
     pnpm --dir dashboard generate
-    cargo build --package waymark-management --example dashboard_dev --locked
+    cargo build -p xtask --locked
     trap 'kill 0' EXIT
-    cargo run --quiet --package waymark-management --example dashboard_dev --locked &
+    cargo run --quiet -p xtask --locked -- dashboard-dev &
     pnpm --dir dashboard dev
 
 core-build: dashboard-build
-    cargo build --package waymark-core --bin core --features development --locked
+    cargo build --bin core --features development --locked
 
 # State lives in target/waymark/<program> with the development feature.
 core-start: core-build
-    cargo run --package waymark-core --bin core --features development --locked -- start
+    cargo run --bin core --features development --locked -- start
 
 edge *args:
-    cargo run --package waymark-edge --bin edge --features development --locked -- {{args}}
+    cargo run --bin edge --features development --locked -- {{args}}
 
 devkit *args:
-    cargo run --package waymark-devkit --bin devkit --features development --locked -- {{args}}
+    cargo run --bin devkit --features development --locked -- {{args}}
 
 # Install Devkit and the programs `devkit start` runs, with state in $XDG_DATA_HOME/waymark or ~/.local/share/waymark.
 devkit-install state_dir="":
-    cargo install --path crates/devkit --locked
-    state='{{state_dir}}'; crates/devkit/programs/install.sh "${state:-${XDG_DATA_HOME:-$HOME/.local/share}/waymark}/programs" target/devkit-programs
+    cargo install --path . --bin devkit --locked
+    state='{{state_dir}}'; data_home="${XDG_DATA_HOME:-}"; case "$data_home" in /*) ;; *) data_home="$HOME/.local/share" ;; esac; devkit/install-programs.sh "${state:-$data_home/waymark}/programs" target/devkit-programs
 
 # Install the programs `just devkit start` runs into target/waymark/devkit.
 devkit-programs:
-    crates/devkit/programs/install.sh target/waymark/devkit/programs target/devkit-programs
+    devkit/install-programs.sh target/waymark/devkit/programs target/devkit-programs
 
 image-build:
     docker build --target core --tag waymark-core:local .

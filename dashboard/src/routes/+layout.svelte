@@ -17,12 +17,11 @@
 		signOut.started = true;
 		try {
 			result(await api.DELETE('/web/session', { params: { header: csrf } }));
-		} catch (e) {
+			session.user = null;
+			await goto('/login');
+		} finally {
 			signOut.started = false;
-			throw e;
 		}
-		session.user = null;
-		await goto('/login');
 	});
 </script>
 

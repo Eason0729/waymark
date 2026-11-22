@@ -8,7 +8,7 @@
 	},
 	"scripts": {
 		"dev": "vite dev",
-		"generate": "cargo run --manifest-path ../Cargo.toml -p waymark-management --example export_dashboard_api --locked && openapi-typescript ../target/dashboard/openapi.json -o ../target/dashboard/api.ts",
+		"generate": "cargo run --manifest-path ../Cargo.toml -p xtask --locked -- export-dashboard-api && openapi-typescript ../target/dashboard/openapi.json -o ../target/dashboard/api.ts",
 		"build": "pnpm generate && vite build",
 		"check": "pnpm generate && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.tests.json",
 		"format": "prettier --write .",

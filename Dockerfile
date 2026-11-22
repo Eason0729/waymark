@@ -50,7 +50,7 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
     && pnpm --dir dashboard install --frozen-lockfile \
     && pnpm --dir dashboard build \
     && cargo build --release --locked --target "$(cat /rust-target)" \
-        --package waymark-core --bin core \
+        --bin core \
     && cp "/build/target/$(cat /rust-target)/release/core" /build/core
 
 FROM build AS edge-build
@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir -p /build/target/scratch \
     && cargo build --release --locked --target "$(cat /rust-target)" \
-        --package waymark-edge --bin edge \
+        --bin edge \
     && cp "/build/target/$(cat /rust-target)/release/edge" /build/edge
 
 FROM debian:bookworm-slim AS runtime

@@ -4,7 +4,7 @@ import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig, type Plugin } from 'vite';
 
-/** Keep in sync with crates/management/examples/dashboard_dev.rs. */
+/** Keep in sync with xtask/src/dashboard_dev.rs. */
 const backend = { host: '127.0.0.1', port: 18748 };
 const managementOrigin = 'https://login.waymark.test';
 

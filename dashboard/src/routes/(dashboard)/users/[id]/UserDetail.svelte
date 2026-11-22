@@ -3,7 +3,7 @@
 	import { api, csrf, result, type AccountSecurity, type Proof, type User } from '#lib/api.js';
 	import { Action } from '#lib/action.svelte.js';
 	import { currentUser, session } from '#lib/session.svelte.js';
-	import { closeDetail, dashboardLists } from '#lib/dashboard.svelte.js';
+	import { closeDetail, dashboardLists } from '#lib/dashboard.js';
 	import AccountForm from '#lib/AccountForm.svelte';
 	import BusyButton from '#lib/BusyButton.svelte';
 	import ConfirmDialog from '#lib/ConfirmDialog.svelte';
@@ -15,15 +15,12 @@
 	let {
 		user,
 		security,
-		lastAdministrator = false,
-		placeholder = false
+		lastAdministrator = false
 	}: {
 		user: User;
 		security: AccountSecurity;
 		/** The only enabled administrator: Core refuses to demote, disable or delete it. */
 		lastAdministrator?: boolean;
-		/** Placeholder values shown while the user loads; nothing is requested. */
-		placeholder?: boolean;
 	} = $props();
 	// svelte-ignore state_referenced_locally
 	const id = user.id;
@@ -35,7 +32,7 @@
 	let password = $state('');
 	let confirming = $state(false);
 	const lastAdministratorHint = 'Keep at least one enabled administrator.';
-	const users = () => dashboardLists(session.user!.id).users;
+	const { users } = dashboardLists();
 
 	async function saveAccess() {
 		const saved = result(
@@ -44,7 +41,7 @@
 				body: { admin, disabled }
 			})
 		);
-		users().items = users().items.map((item) => (item.id === id ? saved : item));
+		void users.load();
 		if (self) {
 			await currentUser();
 			if (!saved.admin) await goto('/account');
@@ -76,7 +73,7 @@
 			await goto('/login');
 			return;
 		}
-		users().items = users().items.filter((item) => item.id !== id);
+		void users.load();
 		await closeDetail();
 	});
 </script>
@@ -142,7 +139,7 @@
 			/>
 		</div>
 	</section>
-	<SessionList userId={id} pending={placeholder} />
+	<SessionList userId={id} />
 </div>
 {#if confirming}<ConfirmDialog
 		title="Delete user"

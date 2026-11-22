@@ -39,7 +39,7 @@ With zone `example.com`, this serves `https://app.example.com`.
 |---|---|
 | `waymark.host` | Most specific DNS label of the hostname under the zone. |
 | `waymark.port` | Backend port, 1–65535. |
-| `waymark.path` | Public path prefix, default `/`; forwarded without rewriting. |
+| `waymark.path` | Public path prefix, default `/mcp` for `mcp` policies, otherwise `/`; forwarded without rewriting. |
 | `waymark.auth` | Authorization policy; required. |
 
 | `waymark.auth` | Behavior |
@@ -57,19 +57,14 @@ Invalid labels reject the route. Ask for the authorization policy; do not assume
 
 ### MCP services
 
-Set `waymark.path` to the application's MCP endpoint path, such as `/mcp`; the default is `/` for every policy. Waymark forwards the path unchanged and advertises `https://{host}{waymark.path}` as the OAuth resource, so the application path, `waymark.path` and the client's connection URL must match:
+`mcp` policies default `waymark.path` to `/mcp`. Waymark forwards the path unchanged and advertises `https://{host}{waymark.path}` as the OAuth resource.
 
 ```yaml
 labels:
   waymark.host: tools
   waymark.port: "8080"
-  waymark.path: /mcp
   waymark.auth: mcp
 ```
-
-Clients connect to `https://tools.example.com/mcp`. Report this URL after deployment.
-
-After deployment, check the container logs and core/edge logs (`docker compose logs core` or `docker compose logs edge`), then verify the address and its authorization. Report the address and any check that could not be performed.
 
 ## Connection method
 

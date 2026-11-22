@@ -38,7 +38,6 @@
 	const formClass = $derived(embedded ? 'embedded' : 'panel settings-card');
 	// A dialog names the form by its own heading.
 	const naming = $derived(embedded ? { 'aria-label': title } : { 'aria-labelledby': titleId });
-	const proofMethod = $derived(recovery ? 'recovery_code' : 'totp');
 	// Credentials stay only in memory.
 	function authenticationProof(): Proof | undefined {
 		if (!requiresProof) return;
@@ -87,7 +86,6 @@
 					bind:code
 					bind:recovery
 				/>
-				<input type="hidden" name="proof-method" value={proofMethod} />
 			{/if}
 		{/if}
 		<ErrorMessage error={save.error} />

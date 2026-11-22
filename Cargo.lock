@@ -4173,184 +4173,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "waymark-core"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "clap",
- "cloudflare-api",
- "cloudflared",
- "data-encoding",
- "futures-util",
- "http",
- "reqwest",
- "rust-embed-for-web",
- "rustix",
- "rustls",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "waymark-docker",
- "waymark-http",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
- "waymark-proxy",
- "zeroize",
-]
-
-[[package]]
-name = "waymark-devkit"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "clap",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "waymark-http",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
- "waymark-proxy",
-]
-
-[[package]]
-name = "waymark-docker"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower",
- "tracing",
- "uuid",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
- "waymark-proxy",
-]
-
-[[package]]
-name = "waymark-edge"
-version = "0.1.0"
-dependencies = [
- "axum",
- "clap",
- "http",
- "serde_json",
- "tempfile",
- "time",
- "tokio",
- "tokio-util",
- "waymark-docker",
- "waymark-http",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
- "waymark-proxy",
-]
-
-[[package]]
-name = "waymark-http"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "tokio",
-]
-
-[[package]]
-name = "waymark-interconnect"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "data-encoding",
- "futures-util",
- "getrandom 0.3.4",
- "hmac 0.12.1",
- "http",
- "hyper",
- "hyper-util",
- "reqwest",
- "rustix",
- "rustls",
- "rustls-platform-verifier",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tokio-util",
- "tonic",
- "tower",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "waymark-http",
- "waymark-protocol",
- "zeroize",
-]
-
-[[package]]
-name = "waymark-management"
+name = "waymark"
 version = "0.1.0"
 dependencies = [
  "argon2",
  "async-trait",
  "axum",
+ "bytes",
  "chacha20poly1305",
+ "clap",
  "cloudflare-api",
+ "cloudflared",
  "data-encoding",
  "futures-util",
+ "getrandom 0.3.4",
  "hmac 0.12.1",
  "http",
+ "http-body-util",
+ "hyper",
  "hyper-util",
  "mime_guess",
  "prost",
  "prost-types",
  "rcgen",
  "reqwest",
+ "rust-embed-for-web",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "sea-orm",
@@ -4361,6 +4209,7 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "tempfile",
+ "thiserror",
  "time",
  "tokio",
  "tokio-rustls",
@@ -4368,62 +4217,15 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tonic",
- "tower",
- "tracing",
- "utoipa",
- "uuid",
- "waymark-http",
- "waymark-interconnect",
- "waymark-protocol",
- "zeroize",
-]
-
-[[package]]
-name = "waymark-protocol"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures-util",
- "prost",
- "prost-types",
- "serde",
- "thiserror",
- "tokio-util",
- "tonic",
  "tonic-prost",
  "tonic-prost-build",
-]
-
-[[package]]
-name = "waymark-proxy"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "cloudflared",
- "data-encoding",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-stream",
- "tokio-tungstenite 0.30.0",
- "tokio-util",
- "tonic",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
- "waymark-http",
- "waymark-interconnect",
- "waymark-management",
- "waymark-protocol",
+ "utoipa",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4631,6 +4433,16 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "tokio",
+ "tokio-stream",
+ "waymark",
+]
 
 [[package]]
 name = "yansi"

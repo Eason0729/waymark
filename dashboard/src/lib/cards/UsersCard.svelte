@@ -1,8 +1,7 @@
 <script lang="ts">
-	import { placeholderRows } from '../placeholder';
 	import { UserPlus } from '@lucide/svelte';
 	import { api, csrf, result, type User } from '../api';
-	import type { PagedList } from '../paged.svelte';
+	import type { Loaded } from '../loaded.svelte';
 	import AccountForm from '../AccountForm.svelte';
 	import Card from '../Card.svelte';
 	import Dialog from '../Dialog.svelte';
@@ -10,7 +9,7 @@
 	import NewPasswordField from '../NewPasswordField.svelte';
 	import StatusBadge from '../StatusBadge.svelte';
 
-	let { list }: { list: PagedList<User> } = $props();
+	let { list }: { list: Loaded<User[]> } = $props();
 	let enrolling = $state(false);
 	let name = $state('');
 	let password = $state('');
@@ -30,7 +29,7 @@
 	}
 </script>
 
-<Card placeholder={placeholderRows.users} title="Users" {list} empty="No users">
+<Card title="Users" {list} empty="No users">
 	{#snippet actions()}
 		<button
 			class="icon-button"

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { api, ApiError, csrf, result, type Installation } from '#lib/api.js';
 	import { Action } from '#lib/action.svelte.js';
@@ -9,22 +9,24 @@
 	import DetailItem from '#lib/DetailItem.svelte';
 	import DetailList from '#lib/DetailList.svelte';
 	import ErrorMessage from '#lib/ErrorMessage.svelte';
-	import { placeholderInstallation } from '#lib/placeholder.js';
 
 	let installation = $state<Installation | null>(null);
 	let name = $state('');
 	/** The decision on this request, once made. */
-	let done = $state<boolean | null>(null);
+	let decision = $state<boolean | null>(null);
 	const id = $derived(page.url.searchParams.get('id'));
-	const load = new Action(async () => {
+	const load = new Action<string | null>(async (requestId) => {
 		const user = await currentUser();
 		if (!user.admin) throw new ApiError(403, 'administrator_required');
-		if (!id) throw new ApiError(404, 'installation_unknown');
-		const value = result(await api.GET('/web/installations/{id}', { params: { path: { id } } }));
+		if (!requestId) throw new ApiError(404, 'installation_unknown');
+		const value = result(
+			await api.GET('/web/installations/{id}', { params: { path: { id: requestId } } })
+		);
+		if (requestId !== id) return;
 		if (value.revoked) throw new ApiError(403, 'installation_revoked');
 		installation = value;
 		if (value.approved != null) {
-			done = value.approved;
+			decision = value.approved;
 			name = value.name ?? '';
 		}
 	});
@@ -39,20 +41,27 @@
 			})
 		);
 		name = trimmed;
-		done = approve;
+		decision = approve;
 	});
 	const loading = $derived(load.busy || (!installation && !load.error));
-	// Placeholder values keep the card's layout, blurred, until the request arrives.
-	const shown = $derived(installation ?? (loading ? placeholderInstallation : null));
 	const error = $derived(decide.error || load.error);
 	const outcome = $derived(
-		done ? { icon: '✓', text: 'Installation approved' } : { icon: '×', text: 'Installation denied' }
+		decision
+			? { icon: '✓', text: 'Installation approved' }
+			: { icon: '×', text: 'Installation denied' }
 	);
 	function validName(value: string): boolean {
 		return !!value && [...value].length <= 200 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
 	}
-	onMount(() => {
-		void load.run();
+	$effect(() => {
+		const requestId = id;
+		untrack(() => {
+			installation = null;
+			name = '';
+			decision = null;
+			decide.error = '';
+			void load.run(requestId);
+		});
 	});
 </script>
 
@@ -60,49 +69,49 @@
 <section class="approval-shell">
 	<a class="back-link" href="/">← Dashboard</a>
 	<div class="panel approval-card" aria-busy={loading}>
-		{#if done !== null}
-			<span class="result-icon" class:denied={!done} aria-hidden="true">{outcome.icon}</span>
+		{#if decision !== null}
+			<span class="result-icon" class:denied={!decision} aria-hidden="true">{outcome.icon}</span>
 			<h1>{outcome.text}</h1>
 			<a class="button secondary" href="/">Dashboard</a>
 		{:else}
 			<h1>Connect an installation</h1>
 			<p class="muted">Approve only a setup you started.</p>
-			{#if shown}<div class:loading inert={loading} aria-hidden={loading}>
-					<DetailList>
-						<DetailItem label="Request" mono>{shown.id}</DetailItem>
-						<DetailItem label="Expires">{date(shown.expires_at)}</DetailItem>
-					</DetailList>
-					<form
-						onsubmit={(event) => {
-							event.preventDefault();
-							void decide.run(true);
-						}}
-					>
-						<label for="installation-name">Installation name</label><input
-							id="installation-name"
-							name="name"
-							bind:value={name}
-							placeholder="e.g. Development laptop"
-							required
+			{#if installation}
+				<DetailList>
+					<DetailItem label="Request" mono>{installation.id}</DetailItem>
+					<DetailItem label="Expires">{date(installation.expires_at)}</DetailItem>
+				</DetailList>
+				<form
+					onsubmit={(event) => {
+						event.preventDefault();
+						void decide.run(true);
+					}}
+				>
+					<label for="installation-name">Installation name</label><input
+						id="installation-name"
+						name="name"
+						bind:value={name}
+						placeholder="e.g. Development laptop"
+						required
+						disabled={decide.busy}
+					/>
+					<ErrorMessage {error} />
+					<div class="actions">
+						<BusyButton
+							class="primary"
+							type="submit"
+							busy={decide.busy}
+							label="Approve installation"
+							busyLabel="Saving…"
+						/><button
+							class="secondary"
+							type="button"
 							disabled={decide.busy}
-						/>
-						<ErrorMessage {error} />
-						<div class="actions">
-							<BusyButton
-								class="primary"
-								type="submit"
-								busy={decide.busy}
-								label="Approve installation"
-								busyLabel="Saving…"
-							/><button
-								class="secondary"
-								type="button"
-								disabled={decide.busy}
-								onclick={() => decide.run(false)}>Deny</button
-							>
-						</div>
-					</form>
-				</div>
+							onclick={() => decide.run(false)}>Deny</button
+						>
+					</div>
+				</form>
+			{:else if loading}<p class="loading">Loading…</p>
 			{:else}<ErrorMessage {error} />{/if}
 		{/if}
 	</div>

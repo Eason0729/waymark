@@ -21,7 +21,7 @@ export default defineConfig({
 	},
 	webServer: {
 		command:
-			'cargo test -p waymark-management --test dashboard --locked serve_dashboard -- --ignored --nocapture',
+			'cargo test --test management --locked dashboard::serve_dashboard -- --ignored --nocapture',
 		cwd: '..',
 		url: 'http://127.0.0.1:18747/login',
 		timeout: 180_000,

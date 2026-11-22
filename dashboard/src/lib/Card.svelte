@@ -2,8 +2,7 @@
 	import type { Snippet } from 'svelte';
 	import { onMount } from 'svelte';
 	import { RefreshCw } from '@lucide/svelte';
-	import type { PagedList } from './paged.svelte';
-	import BusyButton from './BusyButton.svelte';
+	import type { Loaded } from './loaded.svelte';
 	import ErrorMessage from './ErrorMessage.svelte';
 
 	let {
@@ -14,11 +13,10 @@
 		actions,
 		error = '',
 		busy = false,
-		wide = false,
-		placeholder = []
+		wide = false
 	}: {
 		title: string;
-		list: PagedList<T>;
+		list: Loaded<T[]>;
 		empty: string;
 		row: Snippet<[T]>;
 		actions?: Snippet;
@@ -27,14 +25,8 @@
 		/** An action on a row is running; the list does not reload meanwhile. */
 		busy?: boolean;
 		wide?: boolean;
-		/** Rows rendered, blurred, until the first page arrives. */
-		placeholder?: T[];
 	} = $props();
 	const id = $props.id();
-	const count = $derived(list.next ? `${list.items.length}+` : `${list.items.length}`);
-	// A refresh keeps showing the previous items, or the empty note.
-	const firstLoad = $derived(!list.settled);
-	const nothing = $derived(!list.items.length && !list.error);
 	onMount(() => {
 		void list.load();
 	});
@@ -43,7 +35,7 @@
 <section class="card" class:wide aria-labelledby={id} aria-busy={list.loading}>
 	<header>
 		<h2 {id}>{title}</h2>
-		{#if list.items.length}<span class="count">{count}</span>{/if}
+		{#if list.value?.length}<span class="count">{list.value.length}</span>{/if}
 		<div class="tools">
 			{@render actions?.()}
 			<button
@@ -51,27 +43,17 @@
 				aria-label={`Refresh ${title}`}
 				title="Refresh"
 				disabled={list.loading || busy}
-				onclick={() => list.load()}><RefreshCw size={16} /></button
+				onclick={list.load}><RefreshCw size={16} /></button
 			>
 		</div>
 	</header>
 	<div class="body">
 		<ErrorMessage error={error || list.error} />
-		{#if firstLoad}<ul class="loading" inert aria-hidden="true">
-				{#each placeholder as item (item.id)}<li>{@render row(item)}</li>{/each}
-			</ul>
-		{:else if nothing}<p class="note">{empty}</p>
+		{#if !list.value}{#if !list.error}<p class="note">Loading…</p>{/if}
+		{:else if !list.value.length}<p class="note">{empty}</p>
 		{:else}<ul>
-				{#each list.items as item (item.id)}<li>{@render row(item)}</li>{/each}
+				{#each list.value as item (item.id)}<li>{@render row(item)}</li>{/each}
 			</ul>{/if}
-		{#if list.next}<BusyButton
-				class="quiet load-more"
-				busy={list.loading}
-				disabled={busy}
-				label="Load more"
-				busyLabel="Loading…"
-				onclick={() => list.load(true)}
-			/>{/if}
 	</div>
 </section>
 
@@ -130,9 +112,5 @@
 		list-style: none;
 		margin: 0;
 		padding: 0;
-	}
-	.body :global(.load-more) {
-		width: 100%;
-		margin-top: 4px;
 	}
 </style>

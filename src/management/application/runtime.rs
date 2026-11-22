@@ -1,0 +1,170 @@
+//! Process lifetime, initialization and supervised application tasks.
+use super::{InterconnectHub, error};
+use crate::management::{Core, CoreConfig, persistence::Store};
+use crate::protocol::{ErrorCode, OperationError, validation};
+use futures_util::FutureExt;
+use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
+use tokio::sync::Mutex;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+
+/// Everything a `Core` handle shares: configuration, persistence, the Interconnect hub and
+/// supervised tasks. The last handle requests cancellation; shutdown waits for owned tasks.
+pub(crate) struct CoreContext {
+    pub config: CoreConfig,
+    pub limiter: crate::rate_limit::RateLimiter,
+    pub authentication: std::sync::OnceLock<super::authentication::Authentication>,
+    pub store: Store,
+    /// Also orders every write with the notifications it causes; see `transact_authentication`.
+    pub hub: Mutex<InterconnectHub>,
+    pub tasks: TaskTracker,
+    pub shutdown: CancellationToken,
+    pub failure: std::sync::Mutex<Option<OperationError>>,
+    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
+    pub cloudflare: std::sync::OnceLock<super::cloudflare::CloudflareSync>,
+    pub cloudflare_changed: Arc<tokio::sync::Notify>,
+}
+
+impl CoreContext {
+    pub fn now(&self) -> SystemTime {
+        (self.clock)()
+    }
+}
+
+impl Drop for CoreContext {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+impl Core {
+    /// Supply a clock before sharing the Core handle. Integration tests use this to advance time.
+    #[doc(hidden)]
+    pub fn with_clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
+        Arc::get_mut(&mut self.0).expect("unshared Core").clock = Box::new(clock);
+        self
+    }
+
+    pub(super) fn ensure_running(&self) -> Result<(), OperationError> {
+        if self.0.shutdown.is_cancelled() {
+            Err(error(ErrorCode::Unavailable, "service_stopped"))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn spawn_task(&self, task: impl std::future::Future<Output = ()> + Send + 'static) {
+        let core = Arc::downgrade(&self.0);
+        let shutdown = self.0.shutdown.clone();
+        self.0.tasks.spawn(async move {
+            let panicked = std::panic::AssertUnwindSafe(task)
+                .catch_unwind()
+                .await
+                .is_err();
+            if !panicked {
+                return;
+            }
+            if let Some(context) = core.upgrade() {
+                Core(context)
+                    .fail(error(ErrorCode::Internal, "background_task_failed"))
+                    .await;
+            }
+            shutdown.cancel();
+        });
+    }
+
+    pub async fn open(config: CoreConfig, path: impl AsRef<Path>) -> Result<Self, OperationError> {
+        Self::initialize(
+            config,
+            Store::open(Some(path.as_ref())).await?,
+            crate::rate_limit::RateLimiter::default(),
+        )
+        .await
+    }
+
+    pub async fn in_memory(config: CoreConfig) -> Result<Self, OperationError> {
+        Self::initialize(
+            config,
+            Store::open(None).await?,
+            crate::rate_limit::RateLimiter::default(),
+        )
+        .await
+    }
+
+    pub async fn open_with_limiter(
+        config: CoreConfig,
+        path: impl AsRef<Path>,
+        limiter: crate::rate_limit::RateLimiter,
+    ) -> Result<Self, OperationError> {
+        Self::initialize(config, Store::open(Some(path.as_ref())).await?, limiter).await
+    }
+    pub async fn in_memory_with_limiter(
+        config: CoreConfig,
+        limiter: crate::rate_limit::RateLimiter,
+    ) -> Result<Self, OperationError> {
+        Self::initialize(config, Store::open(None).await?, limiter).await
+    }
+    async fn initialize(
+        config: CoreConfig,
+        store: Store,
+        limiter: crate::rate_limit::RateLimiter,
+    ) -> Result<Self, OperationError> {
+        validation::management_hostname(&config.hostname, &config.zone)?;
+        let persisted = store.load_startup_records().await?;
+        let routes: BTreeMap<_, _> = persisted
+            .routes
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
+        if routes
+            .values()
+            .any(|route| route.hostname == config.hostname)
+        {
+            return Err(error(ErrorCode::AlreadyExists, "hostname_used"));
+        }
+        let hub = InterconnectHub::new(routes);
+        let service = Self(Arc::new(CoreContext {
+            config,
+            limiter,
+            authentication: std::sync::OnceLock::new(),
+            store,
+            hub: Mutex::new(hub),
+            tasks: TaskTracker::new(),
+            shutdown: CancellationToken::new(),
+            failure: std::sync::Mutex::new(None),
+            clock: Box::new(SystemTime::now),
+            cloudflare: std::sync::OnceLock::new(),
+            cloudflare_changed: Arc::new(tokio::sync::Notify::new()),
+        }));
+        Ok(service)
+    }
+
+    pub(crate) async fn fail(&self, reason: OperationError) {
+        self.0
+            .failure
+            .lock()
+            .expect("failure lock")
+            .get_or_insert_with(|| reason.clone());
+        let mut hub = self.0.hub.lock().await;
+        for session in hub.sessions.values() {
+            session.stop(reason.clone());
+        }
+        hub.sessions.clear();
+        self.0.shutdown.cancel();
+    }
+
+    /// Observe termination independently of RPC traffic and propagate critical task failure.
+    pub async fn wait_stopped(&self) -> Result<(), OperationError> {
+        self.0.shutdown.cancelled().await;
+        self.0.tasks.close();
+        self.0.tasks.wait().await;
+        match self.0.failure.lock().expect("failure lock").clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    pub async fn shutdown(&self) -> Result<(), OperationError> {
+        self.0.shutdown.cancel();
+        self.wait_stopped().await
+    }
+}

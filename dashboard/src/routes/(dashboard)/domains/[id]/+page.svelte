@@ -1,13 +1,11 @@
 <script lang="ts">
-	import { invalidate } from '$app/navigation';
+	import { untrack } from 'svelte';
 	import { RefreshCw } from '@lucide/svelte';
 	import { api, ApiError, csrf, result } from '#lib/api.js';
 	import { Action } from '#lib/action.svelte.js';
-	import { StreamedDetail } from '#lib/detail.svelte.js';
 	import { domainStatus } from '#lib/format.js';
-	import { placeholderDomain } from '#lib/placeholder.js';
-	import { session } from '#lib/session.svelte.js';
-	import { closeDetail, dashboardLists } from '#lib/dashboard.svelte.js';
+	import { Loaded } from '#lib/loaded.svelte.js';
+	import { closeDetail, dashboardLists } from '#lib/dashboard.js';
 	import BusyButton from '#lib/BusyButton.svelte';
 	import ConfirmDialog from '#lib/ConfirmDialog.svelte';
 	import DetailItem from '#lib/DetailItem.svelte';
@@ -17,37 +15,51 @@
 	import StatusBadge from '#lib/StatusBadge.svelte';
 	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
-	const view = new StreamedDetail(() => data.detail);
-	const loaded = $derived(view.detail?.value);
-	// Until the first detail arrives, placeholder values keep the drawer's layout.
-	const placeholder = $derived(!view.detail);
-	const item = $derived(loaded?.domain ?? (placeholder ? placeholderDomain : null));
-	const installationName = $derived(loaded?.installationName ?? 'Development laptop');
-	const title = $derived(loaded?.domain.hostname ?? 'Domain');
-	const installationUrl = $derived(item && `/installations/${encodeURIComponent(item.client_id)}`);
-	let confirming = $state(false);
-	const refresh = new Action(async () => {
-		remove.error = '';
-		await invalidate('app:domain');
+	let { params }: PageProps = $props();
+	const { domains } = dashboardLists();
+	const detail = new Loaded(async () => {
+		const domain = result(
+			await api.GET('/web/domains/{id}', { params: { path: { id: params.id } } })
+		);
+		const installation = await api.GET('/web/installations/{id}', {
+			params: { path: { id: domain.client_id } }
+		});
+		return { domain, installationName: installation.data?.name ?? domain.client_id };
 	});
-	const remove = new Action(async () => {
-		const domain = loaded?.domain;
+	$effect(() => {
+		void params.id; // Another domain loads in place of this one.
+		untrack(detail.load);
+	});
+	const item = $derived(detail.value?.domain);
+	const title = $derived(item?.hostname ?? 'Domain');
+	const installationUrl = $derived(item && `/installations/${encodeURIComponent(item.client_id)}`);
+	let confirming = $state<string | null>(null);
+	const remove = new Action(async (force: boolean) => {
+		const domain = item;
 		if (!domain || domain.active) return;
 		try {
 			result(
-				await api.DELETE('/web/domains/{id}', { params: { path: { id: domain.id }, header: csrf } })
+				await api.DELETE('/web/domains/{id}', {
+					params: { path: { id: domain.id }, query: { force }, header: csrf }
+				})
 			);
 		} catch (e) {
+			if (!force && e instanceof ApiError && e.code === 'route_recently_online') {
+				confirming = domain.id;
+				return;
+			}
 			// The server can observe activity after this drawer was loaded.
-			if (e instanceof ApiError && e.status === 409) await invalidate('app:domain');
+			if (e instanceof ApiError && e.status === 409) void detail.load();
 			throw e;
 		}
-		const domains = dashboardLists(session.user!.id).domains;
-		domains.items = domains.items.filter((entry) => entry.id !== domain.id);
+		void domains.load();
 		await closeDetail();
 	});
-	const busy = $derived(view.loading || refresh.busy || remove.busy);
+	function refresh() {
+		remove.error = '';
+		void detail.load();
+	}
+	const busy = $derived(detail.loading || remove.busy);
 </script>
 
 <svelte:head><title>{title} · Waymark</title></svelte:head>
@@ -57,33 +69,33 @@
 			aria-label="Refresh domain"
 			title="Refresh"
 			disabled={busy}
-			onclick={() => refresh.run()}><RefreshCw size={16} /></button
+			onclick={refresh}><RefreshCw size={16} /></button
 		>{/snippet}
-	<ErrorMessage error={remove.error || (view.detail?.error ?? '')} variant="banner" />
-	{#if item}<div class:loading={placeholder} inert={placeholder} aria-hidden={placeholder}>
-			<DetailList {busy}>
-				<DetailItem label="Activity"><StatusBadge {...domainStatus(item)} /></DetailItem>
-				<DetailItem label="Hostname" copy={`https://${item.hostname}`}>{item.hostname}</DetailItem>
-				<DetailItem label="Installation"
-					><a href={installationUrl}>{installationName}</a></DetailItem
-				>
-				<DetailItem label="Registration ID" mono copy={item.id}>{item.id}</DetailItem>
-			</DetailList>
-			{#if item.active}<p class="field-hint">Stop the service to delete it.</p>{/if}
-			<BusyButton
-				class="secondary"
-				busy={remove.busy}
-				disabled={item.active || busy}
-				label="Delete registration"
-				busyLabel="Deleting…"
-				onclick={() => (confirming = true)}
-			/>
-		</div>{/if}
+	<ErrorMessage error={remove.error || detail.error} variant="banner" />
+	{#if item}<DetailList {busy}>
+			<DetailItem label="Activity"><StatusBadge {...domainStatus(item)} /></DetailItem>
+			<DetailItem label="Hostname" copy={`https://${item.hostname}`}>{item.hostname}</DetailItem>
+			<DetailItem label="Installation"
+				><a href={installationUrl}>{detail.value?.installationName}</a></DetailItem
+			>
+			<DetailItem label="Registration ID" mono copy={item.id}>{item.id}</DetailItem>
+		</DetailList>
+		{#if item.active}<p class="field-hint">Stop the service to delete it.</p>{/if}
+		<BusyButton
+			class="secondary"
+			busy={remove.busy}
+			disabled={item.active || busy}
+			label="Delete registration"
+			busyLabel="Deleting…"
+			onclick={() => remove.run(false)}
+		/>
+	{:else if !detail.error}<p class="loading">Loading…</p>{/if}
 </Dialog>
-{#if confirming && item}<ConfirmDialog
+{#if item && confirming === item.id}<ConfirmDialog
 		title="Delete registration"
 		label="Delete"
 		danger
-		onconfirm={() => remove.run()}
-		onclose={() => (confirming = false)}>Delete the registration for {item.hostname}?</ConfirmDialog
+		onconfirm={() => remove.run(true)}
+		onclose={() => (confirming = null)}
+		>The service for {item.hostname} was recently online. Delete its registration?</ConfirmDialog
 	>{/if}

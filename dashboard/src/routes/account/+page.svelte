@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, csrf, result, type AccountSecurity, type Proof } from '#lib/api.js';
-	import { Action } from '#lib/action.svelte.js';
+	import { api, csrf, result, type Proof } from '#lib/api.js';
+	import { Loaded } from '#lib/loaded.svelte.js';
 	import { currentUser, session } from '#lib/session.svelte.js';
 	import AccountForm from '#lib/AccountForm.svelte';
 	import ApprovalsCard from '#lib/cards/ApprovalsCard.svelte';
@@ -9,18 +9,13 @@
 	import NewPasswordField from '#lib/NewPasswordField.svelte';
 	import SessionList from '#lib/SessionList.svelte';
 	import TotpSettings from '#lib/TotpSettings.svelte';
-	import { placeholderSecurity } from '#lib/placeholder.js';
 
-	// Placeholder values keep the page's layout, blurred, until the actual values arrive.
-	let security = $state<AccountSecurity>(placeholderSecurity);
-	let loaded = $state(false);
 	let password = $state('');
 	// A changed password restarts the authenticator forms.
 	let credentialVersion = $state(0);
-	const load = new Action(async () => {
+	const security = new Loaded(async () => {
 		await currentUser();
-		security = result(await api.GET('/web/me/security'));
-		loaded = true;
+		return result(await api.GET('/web/me/security'));
 	});
 	async function changePassword(input: { proof?: Proof }) {
 		result(
@@ -33,34 +28,35 @@
 		credentialVersion += 1;
 	}
 	onMount(() => {
-		void load.run();
+		void security.load();
 	});
 </script>
 
 <svelte:head><title>Account · Waymark</title></svelte:head>
 <section class="workspace">
 	<h1>Account</h1>
-	<ErrorMessage error={load.error} variant="banner"
-		><button class="quiet" onclick={() => load.run()}>Try again</button></ErrorMessage
+	<ErrorMessage error={security.error} variant="banner"
+		><button class="quiet" onclick={security.load}>Try again</button></ErrorMessage
 	>
-	<div class="fill" class:loading={!loaded} inert={!loaded} aria-hidden={!loaded}>
-		<div class="settings-stack">
-			<AccountForm
-				id="password"
-				title="Password"
-				label="Change password"
-				requiresProof
-				totpEnabled={security.totp_enabled}
-				success="Password changed."
-				submit={changePassword}
-			>
-				<NewPasswordField id="new-password" bind:value={password} />
-			</AccountForm>
-			{#key credentialVersion}<TotpSettings bind:security />{/key}
+	{#if security.value}<div class="fill">
+			<div class="settings-stack">
+				<AccountForm
+					id="password"
+					title="Password"
+					label="Change password"
+					requiresProof
+					totpEnabled={security.value.totp_enabled}
+					success="Password changed."
+					submit={changePassword}
+				>
+					<NewPasswordField id="new-password" bind:value={password} />
+				</AccountForm>
+				{#key credentialVersion}<TotpSettings bind:security={security.value} />{/key}
+			</div>
+			{#if session.user && !session.user.admin}<ApprovalsCard />{/if}
+			<SessionList />
 		</div>
-		{#if session.user && !session.user.admin}<ApprovalsCard />{/if}
-		<SessionList />
-	</div>
+	{:else if !security.error}<p class="loading">Loading…</p>{/if}
 </section>
 
 <style>

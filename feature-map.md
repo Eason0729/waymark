@@ -32,7 +32,7 @@ Core and Edge read labels from running containers and connect to their current a
 |---|---|
 | `waymark.host` | most specific label of domain under configured zone |
 | `waymark.port` | Backend port, 1–65535. |
-| `waymark.path` | Public path prefix, default `/`; forwarded without rewriting. |
+| `waymark.path` | Public path prefix, default `/`; default `/mcp` for mcp services; forwarded without rewriting. |
 | `waymark.auth` | Option from [Authorization](/@bY7-jtvfTlqMODVrDR33bQ/B1atVwoaGx); required. |
 
 Invalid labels reject the route.
@@ -97,7 +97,8 @@ Sec-WebSocket-Protocol: waymark.interconnect.v1
 ```
 
 :::info
-The access token is checked when establishing the connection; later expiry does not end it, but revocation does.
+The access token is checked when establishing the connection.
+The gRPC auth state is immutable once websocket established, which means expiry require client to make new websocket request.
 :::
 
 :::info
@@ -143,7 +144,7 @@ keypoint:
 5. middleware use interconnect API to authenticate the user then use local rule to authorization request.
 :::
 
-Follow normal OAuth with core being Authorization Server that do authentication.
+Follow normal OAuth(CIMD and DCR) with core being Authorization Server that do authentication.
 
 ## Rate Limit
 

@@ -294,11 +294,10 @@ input:disabled {
 	font-family: ui-monospace, SFMono-Regular, monospace;
 	font-size: 12px;
 }
-/* Content in its real layout with placeholder values while the actual values load. */
+/* Shown in place of content that has not loaded yet. */
 .loading {
-	filter: blur(4px);
-	user-select: none;
-	-webkit-user-select: none;
+	color: var(--muted-foreground);
+	font-size: 14px;
 }
 .sr-only {
 	position: absolute;

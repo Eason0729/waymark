@@ -1,10 +1,8 @@
 <script lang="ts">
-	import { never, placeholderRows } from './placeholder';
 	import { api, csrf, result, type Session } from './api';
 	import { Action } from './action.svelte';
 	import { date } from './format';
-	import { fetchSessions } from './lists';
-	import { PagedList } from './paged.svelte';
+	import { Loaded } from './loaded.svelte';
 	import { currentUser } from './session.svelte';
 	import BusyButton from './BusyButton.svelte';
 	import Card from './Card.svelte';
@@ -13,16 +11,13 @@
 	import StatusBadge from './StatusBadge.svelte';
 
 	// The list belongs to one user; the caller creates a new instance for another user.
-	let {
-		userId,
-		pending = false
-	}: {
-		userId?: string;
-		/** The user is not known yet: only placeholder rows are shown. */
-		pending?: boolean;
-	} = $props();
-	// svelte-ignore state_referenced_locally
-	const list = new PagedList<Session>(pending ? never : fetchSessions(userId));
+	let { userId }: { userId?: string } = $props();
+	/** Unrevoked sessions of `userId`, or of the signed-in user. */
+	const list = new Loaded(async () => {
+		const query = userId ? { user_id: userId } : {};
+		const sessions = result(await api.GET('/web/sessions', { params: { query } }));
+		return sessions.filter((item) => !item.revoked);
+	});
 	/** The session awaiting confirmation. */
 	let confirming = $state<string | null>(null);
 	const revoke = new Action<string>(async (id) => {
@@ -39,15 +34,7 @@
 	}
 </script>
 
-<Card
-	placeholder={placeholderRows.sessions}
-	title="Sessions"
-	{list}
-	empty="No sessions"
-	error={revoke.error}
-	busy={revoke.busy}
-	wide
->
+<Card title="Sessions" {list} empty="No sessions" error={revoke.error} busy={revoke.busy} wide>
 	{#snippet row(item)}
 		<ListRow title={item.id} mono detail={`${date(item.created_at)} → ${date(item.expires_at)}`}>
 			{#snippet trailing()}

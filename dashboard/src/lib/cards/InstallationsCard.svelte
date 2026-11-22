@@ -1,21 +1,15 @@
 <script lang="ts">
-	import { placeholderRows } from '../placeholder';
 	import type { Installation } from '../api';
 	import { installationStatus } from '../format';
-	import type { PagedList } from '../paged.svelte';
+	import type { Loaded } from '../loaded.svelte';
 	import Card from '../Card.svelte';
 	import ListRow from '../ListRow.svelte';
 	import StatusBadge from '../StatusBadge.svelte';
 
-	let { list }: { list: PagedList<Installation> } = $props();
+	let { list }: { list: Loaded<Installation[]> } = $props();
 </script>
 
-<Card
-	placeholder={placeholderRows.installations}
-	title="Installations"
-	{list}
-	empty="No installations"
->
+<Card title="Installations" {list} empty="No installations">
 	{#snippet row(item)}
 		<ListRow
 			href={`/installations/${encodeURIComponent(item.id)}`}

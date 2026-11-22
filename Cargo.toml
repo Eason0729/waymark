@@ -1,5 +1,78 @@
+[package]
+name = "waymark"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Programs keep state under <workspace>/target/waymark/<program> instead of the deployed location.
+development = []
+
+[dependencies]
+argon2.workspace = true
+async-trait.workspace = true
+axum = { workspace = true, features = ["form"] }
+bytes.workspace = true
+chacha20poly1305.workspace = true
+clap = { workspace = true, features = ["derive", "env", "string"] }
+cloudflare-api.workspace = true
+cloudflared.workspace = true
+data-encoding.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hmac.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+mime_guess.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+reqwest.workspace = true
+# Enable a Rustls crypto provider for tokio-tungstenite's TLS connector.
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+rust-embed-for-web = { workspace = true, features = ["always-embed"] }
+rustix.workspace = true
+sea-orm.workspace = true
+sea-orm-migration.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { workspace = true, features = ["io-std", "process", "signal"] }
+tokio-stream.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util = { workspace = true, features = ["codec"] }
+tonic.workspace = true
+tonic-prost.workspace = true
+tower.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["ws"] }
+rcgen.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls.workspace = true
+
+[lints]
+workspace = true
+
 [workspace]
-members = ["crates/core", "crates/edge", "crates/devkit", "crates/protocol", "crates/http", "crates/interconnect", "crates/management", "crates/proxy", "crates/docker", "cloudflare/cloudflare-api", "cloudflare/cloudflared-sys", "cloudflare/cloudflared"]
+members = [".", "xtask", "cloudflare/cloudflare-api", "cloudflare/cloudflared-sys", "cloudflare/cloudflared"]
 resolver = "3"
 
 [workspace.package]
@@ -59,12 +132,6 @@ tower = { version = "0.5", features = ["util"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 utoipa = "6"
-waymark-http = { path = "crates/http" }
-waymark-protocol = { path = "crates/protocol" }
-waymark-interconnect = { path = "crates/interconnect" }
-waymark-management = { path = "crates/management" }
-waymark-proxy = { path = "crates/proxy" }
-waymark-docker = { path = "crates/docker" }
 cloudflared-sys = { path = "cloudflare/cloudflared-sys" }
 cloudflared = { path = "cloudflare/cloudflared" }
 cloudflare-api = { path = "cloudflare/cloudflare-api" }

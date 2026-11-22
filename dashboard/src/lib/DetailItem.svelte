@@ -6,16 +6,21 @@
 		label,
 		mono = false,
 		copy,
+		expand = false,
 		children
 	}: {
 		label: string;
 		mono?: boolean;
 		/** Clicking the value copies this text, such as the full value or a URL built from it. */
 		copy?: string;
+		/** Truncate the value to one line; clicking it shows the full value. */
+		expand?: boolean;
 		children: Snippet;
 	} = $props();
+	let expanded = $state(false);
 	let copied = $state(false);
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	$effect(() => () => clearTimeout(timer));
 	async function copyValue(text: string) {
 		try {
 			await navigator.clipboard.writeText(text);
@@ -30,8 +35,15 @@
 
 <div class="item">
 	<dt>{label}</dt>
-	<dd class:mono class:copyable={copy !== undefined}>
-		{#if copy !== undefined}<button
+	<dd class:mono class:copyable={copy !== undefined} class:truncated={expand && !expanded}>
+		{#if expand}<button
+				type="button"
+				class="toggle"
+				aria-expanded={expanded}
+				onclick={() => (expanded = !expanded)}
+				><span class="value">{@render children()}</span></button
+			>
+		{:else if copy !== undefined}<button
 				type="button"
 				class="copy"
 				title={copy}
@@ -67,18 +79,21 @@
 		text-align: right;
 		overflow-wrap: anywhere;
 	}
-	.copyable {
+	.copyable,
+	.truncated {
 		display: flex;
 		justify-content: flex-end;
 		max-width: 100%;
 		white-space: nowrap;
 	}
-	.copyable .value {
+	.copyable .value,
+	.truncated .value {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.copy {
+	.copy,
+	.toggle {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -93,12 +108,21 @@
 		font: inherit;
 		color: inherit;
 	}
+	.toggle {
+		text-align: inherit;
+		cursor: pointer;
+	}
+	.toggle[aria-expanded='true'] {
+		text-align: left;
+	}
 	.copy :global(svg) {
 		flex: none;
 		color: var(--muted-foreground);
 	}
 	.copy:hover,
-	.copy:active {
+	.copy:active,
+	.toggle:hover,
+	.toggle:active {
 		background: var(--interactive-hover);
 	}
 	@media (max-width: 760px) {

@@ -1,10 +1,8 @@
 <script lang="ts">
-	import { placeholderRows } from '../placeholder';
 	import { api, csrf, result, type OAuthApproval } from '../api';
 	import { Action } from '../action.svelte';
 	import { date } from '../format';
-	import { fetchApprovals } from '../lists';
-	import { PagedList } from '../paged.svelte';
+	import { Loaded } from '../loaded.svelte';
 	import BusyButton from '../BusyButton.svelte';
 	import Card from '../Card.svelte';
 	import ListRow from '../ListRow.svelte';
@@ -12,13 +10,13 @@
 
 	let {
 		wide = false,
-		list = new PagedList<OAuthApproval>(fetchApprovals)
-	}: { wide?: boolean; list?: PagedList<OAuthApproval> } = $props();
+		list = new Loaded(async () => result(await api.GET('/web/oauth/approvals')))
+	}: { wide?: boolean; list?: Loaded<OAuthApproval[]> } = $props();
 	const revoke = new Action<string>(async (id) => {
 		result(
 			await api.DELETE('/web/oauth/approvals/{id}', { params: { path: { id }, header: csrf } })
 		);
-		list.items = list.items.map((item) => (item.id === id ? { ...item, revoked: true } : item));
+		await list.load();
 	});
 	function detail(item: OAuthApproval): string {
 		const expiry = item.expires_at ? `expires ${date(item.expires_at)}` : 'no expiry';
@@ -26,15 +24,7 @@
 	}
 </script>
 
-<Card
-	placeholder={placeholderRows.approvals}
-	title="MCP access"
-	{list}
-	empty="No approvals"
-	error={revoke.error}
-	busy={revoke.busy}
-	{wide}
->
+<Card title="MCP access" {list} empty="No approvals" error={revoke.error} busy={revoke.busy} {wide}>
 	{#snippet row(item)}
 		<ListRow element="article" title={item.client_name} detail={detail(item)}>
 			{#snippet trailing()}
@@ -43,7 +33,7 @@
 						class="secondary small"
 						aria-label="Revoke approval"
 						busy={revoke.busyWith(item.id)}
-						disabled={revoke.busy}
+						disabled={revoke.busy || list.loading}
 						label="Revoke"
 						busyLabel="Revoking…"
 						onclick={() => revoke.run(item.id)}

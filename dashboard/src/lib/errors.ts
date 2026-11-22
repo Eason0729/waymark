@@ -62,14 +62,13 @@ export function message(error: unknown): string {
 		installation_not_installed: 'Only an installed installation can be deleted.',
 		installation_used_by_core: 'Core uses this installation, so it cannot be deleted.',
 		installation_connected: 'Stop its Edge or Devkit before deleting the installation.',
-		installation_recently_connected:
-			'The installation must stay disconnected for three seconds before deletion.',
+		installation_recently_connected: 'Confirm deletion of this recently connected installation.',
 		installation_has_routes: 'Delete the domains of this installation first.',
 		installation_unavailable: 'Installations are unavailable. Please try again.',
 		session_invalid: 'Your session has expired. Sign in again.',
 		route_unknown: 'This registration no longer exists.',
 		route_active: 'Stop the service before deleting its registration.',
-		route_recently_online: 'The service must stay offline for three seconds before deletion.',
+		route_recently_online: 'Confirm deletion of this recently online service.',
 		registration_unavailable: 'Registrations are unavailable. Please try again.',
 		proof_required: 'Enter your current password to confirm this change.',
 		proof_failed:
@@ -84,6 +83,8 @@ export function message(error: unknown): string {
 		enrollment_unavailable: 'This authenticator setup is no longer available. Start again.',
 		totp_already_enabled: 'An authenticator is already enabled. Refresh this page.',
 		totp_not_enabled: 'Set up an authenticator before replacing recovery codes.',
+		totp_digits_invalid: 'Choose either 6 or 8 authenticator digits.',
+		cookie_invalid: 'Your browser sent an invalid session cookie. Clear cookies and sign in again.',
 		session_unknown: 'This session no longer exists.'
 	};
 	return messages[error.code] ?? `The request could not be completed (${error.code}).`;

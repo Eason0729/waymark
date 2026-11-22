@@ -45,7 +45,9 @@ jobs:
       - name: Format
         run: cargo fmt --all -- --check
       - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --all-targets --features development --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
       - name: Test Go connector with race detection
@@ -59,12 +61,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: cloudflare/cloudflared-sys/go/go.mod
+          cache-dependency-path: cloudflare/cloudflared-sys/go/go.sum
       - name: Prepare build directories and Rust tools
         run: |
           mkdir -p target/dashboard/scratch
           echo "TMPDIR=$GITHUB_WORKSPACE/target/dashboard/scratch" >> "$GITHUB_ENV"
           sudo apt-get update
-          sudo apt-get install --yes protobuf-compiler build-essential
+          sudo apt-get install --yes protobuf-compiler build-essential libclang-dev patch
+      - name: Fetch locked Go dependencies
+        working-directory: cloudflare/cloudflared-sys/go
+        run: go mod download
       - uses: volta-cli/action@v4
         with:
           package-json-path: dashboard/package.json

@@ -278,6 +278,14 @@ impl Cloudflare {
             .await
     }
 
+    pub async fn tunnel_exists(&self, account_id: &str, id: Uuid) -> Result<bool, Error> {
+        Ok(self
+            .list_tunnels(account_id, &[("uuid", id.to_string())])
+            .await?
+            .iter()
+            .any(|tunnel| tunnel.id == id))
+    }
+
     async fn list_tunnels(
         &self,
         account_id: &str,

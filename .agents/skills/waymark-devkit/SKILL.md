@@ -49,7 +49,7 @@ full option:
 |---|---|---|
 | `--port <PORT>` | required | Local HTTP port, 1–65535. |
 | `--domain <LABEL>` | required | Most specific DNS label of the hostname under the zone. |
-| `--path <PREFIX>` | `/` | Public path prefix, forwarded without rewriting. |
+| `--path <PREFIX>` | `/mcp` for `mcp` policies, otherwise `/` | Public path prefix, forwarded without rewriting. |
 | `--authorization <POLICY>` | `public` | Same values as the `waymark.auth` Docker label. |
 | `--state-dir <DIR>` | `$XDG_DATA_HOME/waymark` or `~/.local/share/waymark` | Installation state. |
 | `--log <FILTER>` (`WAYMARK_LOG`) | `warn,waymark_proxy=info,waymark_interconnect=info,cloudflared=info` | Tracing filter; the daemon logs to `daemon.log` next to its socket. |

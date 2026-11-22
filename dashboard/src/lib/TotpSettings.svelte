@@ -121,7 +121,6 @@
 				bind:value={code}
 				autocomplete="one-time-code"
 				inputmode="numeric"
-				maxlength={digits}
 				required
 			/>
 		</AccountForm>
