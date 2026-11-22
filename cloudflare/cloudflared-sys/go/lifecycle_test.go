@@ -75,12 +75,21 @@ func TestHTTPIngressConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := base64.StdEncoding.EncodeToString(encoded)
-	for _, service := range []string{"http://127.0.0.1:8080", "https://localhost:8443"} {
+	for _, service := range []string{"http://127.0.0.1:8080", "https://localhost:8443", "unix:/data/core.sock"} {
 		if _, err := parseConfig(token, service); err != nil {
 			t.Errorf("valid service %q: %v", service, err)
 		}
 	}
-	for _, service := range []string{"tcp://localhost:8080", "http://localhost:8080/path", "http://user:password@localhost:8080", "https://localhost/?query=yes"} {
+	for _, service := range []string{
+		"tcp://localhost:8080",
+		"http://localhost:8080/path",
+		"http://user:password@localhost:8080",
+		"https://localhost/?query=yes",
+		"https://localhost/?",
+		"unix://host/data/core.sock",
+		"unix:/",
+		"unix:relative.sock",
+	} {
 		if _, err := parseConfig(token, service); err == nil {
 			t.Errorf("invalid service %q was accepted", service)
 		}

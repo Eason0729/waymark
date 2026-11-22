@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/url"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/cloudflare/cloudflared/client"
@@ -62,9 +63,9 @@ func parseConfig(token, service string) (connectorConfig, error) {
 		return connectorConfig{}, errors.New("invalid tunnel credential")
 	}
 	u, err := url.Parse(service)
-	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		!((u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && (u.Path == "" || u.Path == "/") ||
-			u.Scheme == "unix" && u.Path != "") {
+			u.Scheme == "unix" && u.Host == "" && strings.HasPrefix(u.Path, "/") && u.Path != "/") {
 		return connectorConfig{}, errors.New("invalid local ingress")
 	}
 	return connectorConfig{credentials: tunnelToken.Credentials(), service: service}, nil
