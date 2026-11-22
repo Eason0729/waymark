@@ -139,7 +139,7 @@ fn native_result(code: i32) -> Result<(), ConnectorError> {
 }
 
 impl Connector {
-    /// Start the embedded daemon. Success means configuration was accepted;
+    /// Start the embedded tunnel connector. Success means configuration was accepted;
     /// subscribe to events to observe an established tunnel connection.
     pub fn start(
         config: ConnectorConfig,
