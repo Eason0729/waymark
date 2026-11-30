@@ -52,6 +52,24 @@ impl ProxyRunner {
             ApplicationSource(inner),
         ))
     }
+    /// The proxy of an Edge or Devkit installation: it reaches Core through Interconnect and
+    /// treats Core's host as the management hostname.
+    pub fn for_installation(
+        installation: crate::interconnect::installation::Installation,
+    ) -> Result<(Self, Proxy, ApplicationSource), OperationError> {
+        let management_hostname = installation
+            .core_url()
+            .host_str()
+            .expect("validated Core origin")
+            .to_owned();
+        Self::new(
+            crate::interconnect::Connector::for_installation(installation)?,
+            RateLimiter::default(),
+            crate::proxy::ProxyConfig {
+                management_hostname,
+            },
+        )
+    }
     /// Local application instances, unless discovery was invalidated.
     fn observed_services(&self) -> Result<ServiceBackendsByLabel, OperationError> {
         self.inner

@@ -231,21 +231,8 @@ async fn run_proxy(
     ready: oneshot::Sender<(Proxy, ApplicationSource)>,
     stop: CancellationToken,
 ) -> io::Result<()> {
-    let hostname = installation
-        .core_url()
-        .host_str()
-        .expect("validated Core")
-        .to_owned();
-    let api = waymark::interconnect::Connector::for_installation(installation)
-        .map_err(io::Error::other)?;
-    let (runner, proxy, source) = waymark::proxy::ProxyRunner::new(
-        api,
-        waymark::rate_limit::RateLimiter::default(),
-        waymark::proxy::ProxyConfig {
-            management_hostname: hostname,
-        },
-    )
-    .map_err(io::Error::other)?;
+    let (runner, proxy, source) =
+        waymark::proxy::ProxyRunner::for_installation(installation).map_err(io::Error::other)?;
     if ready.send((proxy, source)).is_err() {
         return Ok(());
     }

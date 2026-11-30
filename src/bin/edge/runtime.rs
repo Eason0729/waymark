@@ -8,20 +8,8 @@ pub(crate) async fn run(
     docker_socket: &Path,
     cancellation: CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let installation = Installation::load(state_file)?;
-    let hostname = installation
-        .core_url()
-        .host_str()
-        .expect("validated origin")
-        .to_owned();
-    let api = waymark::interconnect::Connector::for_installation(installation)?;
-    let (runner, _proxy, source) = waymark::proxy::ProxyRunner::new(
-        api,
-        waymark::rate_limit::RateLimiter::default(),
-        waymark::proxy::ProxyConfig {
-            management_hostname: hostname,
-        },
-    )?;
+    let (runner, _proxy, source) =
+        waymark::proxy::ProxyRunner::for_installation(Installation::load(state_file)?)?;
     let docker = waymark::docker::DockerSource::new(waymark::docker::DockerConfig {
         socket_path: docker_socket.to_owned(),
         ..Default::default()
