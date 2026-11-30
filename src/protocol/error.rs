@@ -30,6 +30,15 @@ impl OperationError {
             reason: reason.into(),
         }
     }
+
+    /// Whether the same call may succeed later. Every other failure is permanent: retrying it
+    /// repeats the same refusal.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.code,
+            ErrorCode::Unavailable | ErrorCode::ResourceExhausted
+        )
+    }
 }
 
 impl From<OperationError> for tonic::Status {
