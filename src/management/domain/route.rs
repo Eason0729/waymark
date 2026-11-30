@@ -53,6 +53,18 @@ pub(crate) fn publishes_dns(previous: Option<&Route>, route: &Route) -> bool {
     previous.is_none_or(|previous| previous.tunnel_id != route.tunnel_id)
 }
 
+/// An administrator deletes a route only while its installation does not report it, and
+/// confirms (`force`) while it was reported recently.
+pub(crate) fn check_deletion(active: bool, recently_online: bool, force: bool) -> Result<()> {
+    if active {
+        Err(Error::RouteActive)
+    } else if recently_online && !force {
+        Err(Error::RouteRecentlyOnline)
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +113,23 @@ mod tests {
         assert!(publishes_dns(None, &current));
         assert!(!publishes_dns(Some(&current), &current));
         assert!(publishes_dns(Some(&route("core", "t0")), &current));
+    }
+
+    #[test]
+    fn deletion_requires_an_inactive_route_and_confirmation_while_recently_online() {
+        let cases = [
+            (true, true, true, Err(Error::RouteActive)),
+            (true, false, false, Err(Error::RouteActive)),
+            (false, true, false, Err(Error::RouteRecentlyOnline)),
+            (false, true, true, Ok(())),
+            (false, false, false, Ok(())),
+        ];
+        for (active, recently_online, force, expected) in cases {
+            assert_eq!(
+                check_deletion(active, recently_online, force),
+                expected,
+                "active {active}, recently online {recently_online}, force {force}"
+            );
+        }
     }
 }

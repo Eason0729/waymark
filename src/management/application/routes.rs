@@ -128,12 +128,11 @@ impl Core {
         let write = self.write().await?;
         authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
         let route = known_route(&write.hub, id)?.clone();
-        if write.hub.is_active(&route) {
-            return Err(Error::RouteActive);
-        }
-        if !force && write.hub.recently_online(id) {
-            return Err(Error::RouteRecentlyOnline);
-        }
+        route::check_deletion(
+            write.hub.is_active(&route),
+            write.hub.recently_online(id),
+            force,
+        )?;
         write.tx.delete_route(&route.id).await?;
         write
             .tx
