@@ -89,36 +89,22 @@ impl Core {
     ) -> Result<()> {
         self.authentication()?;
         let write = self.write().await?;
-        let (tx, at) = (&write.tx, write.at);
+        let (tx, at, hub) = (&write.tx, write.at, &write.hub);
         authorize(tx, dashboard_token, at, Role::Administrator).await?;
-        if tx.installation(installation_id).await?.is_none() {
-            return Err(if tx.has_installation_request(installation_id, at).await? {
-                Error::InstallationNotInstalled
-            } else {
-                Error::InstallationUnknown
-            });
-        }
         let core_installation = tx.local_access_token().await?;
-        let hub = &write.hub;
-        let refusal =
-            if core_installation.is_some_and(|core| core.installation_id == installation_id) {
-                Some(Error::InstallationUsedByCore)
-            } else if hub.is_connected(installation_id) {
-                Some(Error::InstallationConnected)
-            } else if hub
+        installation::check_deletion(installation::Deletion {
+            installed: tx.installation(installation_id).await?.is_some(),
+            requested: tx.has_installation_request(installation_id, at).await?,
+            used_by_core: core_installation
+                .is_some_and(|core| core.installation_id == installation_id),
+            connected: hub.is_connected(installation_id),
+            has_routes: hub
                 .routes
                 .values()
-                .any(|r| r.installation_id == installation_id)
-            {
-                Some(Error::InstallationHasRoutes)
-            } else if !force && hub.recently_connected(installation_id) {
-                Some(Error::InstallationRecentlyConnected)
-            } else {
-                None
-            };
-        if let Some(refusal) = refusal {
-            return Err(refusal);
-        }
+                .any(|route| route.installation_id == installation_id),
+            recently_connected: hub.recently_connected(installation_id),
+            force,
+        })?;
         tx.delete_installation(installation_id).await?;
         let Write { tx, mut hub, .. } = write;
         tx.commit().await?;

@@ -124,6 +124,41 @@ pub(crate) fn check_replay(
     }
 }
 
+/// What an installation deletion depends on.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Deletion {
+    pub installed: bool,
+    /// An unexpired installation request has the ID.
+    pub requested: bool,
+    pub used_by_core: bool,
+    pub connected: bool,
+    pub has_routes: bool,
+    pub recently_connected: bool,
+    /// The administrator confirmed deleting a recently connected installation.
+    pub force: bool,
+}
+
+/// An administrator deletes an installation that is disconnected and has no routes, and
+/// confirms (`force`) while it was connected recently. Core's own installation stays.
+pub(crate) fn check_deletion(deletion: Deletion) -> Result<()> {
+    let refusal = if !deletion.installed && deletion.requested {
+        Error::InstallationNotInstalled
+    } else if !deletion.installed {
+        Error::InstallationUnknown
+    } else if deletion.used_by_core {
+        Error::InstallationUsedByCore
+    } else if deletion.connected {
+        Error::InstallationConnected
+    } else if deletion.has_routes {
+        Error::InstallationHasRoutes
+    } else if deletion.recently_connected && !deletion.force {
+        Error::InstallationRecentlyConnected
+    } else {
+        return Ok(());
+    };
+    Err(refusal)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +315,67 @@ mod tests {
             Err(Error::RequestIdInvalid)
         );
         assert_eq!(check_request_id(&"r".repeat(200)), Ok(()));
+    }
+
+    #[test]
+    fn deletion_refuses_in_order() {
+        let installed = Deletion {
+            installed: true,
+            ..Deletion::default()
+        };
+        let cases = [
+            (Deletion::default(), Err(Error::InstallationUnknown)),
+            (
+                Deletion {
+                    requested: true,
+                    ..Deletion::default()
+                },
+                Err(Error::InstallationNotInstalled),
+            ),
+            (
+                Deletion {
+                    used_by_core: true,
+                    connected: true,
+                    ..installed
+                },
+                Err(Error::InstallationUsedByCore),
+            ),
+            (
+                Deletion {
+                    connected: true,
+                    has_routes: true,
+                    force: true,
+                    ..installed
+                },
+                Err(Error::InstallationConnected),
+            ),
+            (
+                Deletion {
+                    has_routes: true,
+                    recently_connected: true,
+                    ..installed
+                },
+                Err(Error::InstallationHasRoutes),
+            ),
+            (
+                Deletion {
+                    recently_connected: true,
+                    ..installed
+                },
+                Err(Error::InstallationRecentlyConnected),
+            ),
+            (
+                Deletion {
+                    recently_connected: true,
+                    force: true,
+                    ..installed
+                },
+                Ok(()),
+            ),
+            (installed, Ok(())),
+        ];
+        for (index, (deletion, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(check_deletion(deletion), expected, "case {index}");
+        }
     }
 }
