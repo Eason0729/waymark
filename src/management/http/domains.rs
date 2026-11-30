@@ -2,7 +2,7 @@
 use super::{DeleteQuery, dashboard_token};
 use crate::management::{
     Core, Kind, RouteDetails,
-    authentication::{AuthError, AuthResult, ErrorKind},
+    error::{Error, Result},
 };
 use axum::{
     Json,
@@ -15,7 +15,7 @@ use http::{HeaderMap, StatusCode};
 pub(super) async fn list(
     State(core): State<Core>,
     headers: HeaderMap,
-) -> AuthResult<Json<Vec<RouteDetails>>> {
+) -> Result<Json<Vec<RouteDetails>>> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
     Ok(Json(core.routes(&user.id).await?))
 }
@@ -26,7 +26,7 @@ pub(super) async fn detail(
     State(core): State<Core>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Json<RouteDetails>> {
+) -> Result<Json<RouteDetails>> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
     Ok(Json(core.route(&user.id, &id).await?))
 }
@@ -38,13 +38,12 @@ pub(super) async fn delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
-    let Query(query) =
-        query.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_query"))?;
+    let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
     match core.delete_route(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }

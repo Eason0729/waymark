@@ -1,6 +1,7 @@
 //! Central session inventory, revocation and logout adapters.
 use super::{cookie, dashboard_token, set_cookie};
-use crate::management::{Core, Kind, authentication::*};
+use crate::management::error::{Error, Kind, Result};
+use crate::management::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
     Json,
@@ -13,7 +14,7 @@ use axum::{
     path = "/web/me",
     responses((status = 200, body = User), (status = "default", body = super::ErrorResponse)),
 )]
-pub(super) async fn me(State(s): State<Core>, headers: HeaderMap) -> AuthResult<Json<User>> {
+pub(super) async fn me(State(s): State<Core>, headers: HeaderMap) -> Result<Json<User>> {
     Ok(Json(s.current_user(&dashboard_token(&headers)?).await?))
 }
 #[utoipa::path(
@@ -22,7 +23,7 @@ pub(super) async fn me(State(s): State<Core>, headers: HeaderMap) -> AuthResult<
     params(("X-Waymark-CSRF" = String, Header)),
     responses((status = 204), (status = "default", body = super::ErrorResponse)),
 )]
-pub(super) async fn logout(State(s): State<Core>, headers: HeaderMap) -> AuthResult<Response> {
+pub(super) async fn logout(State(s): State<Core>, headers: HeaderMap) -> Result<Response> {
     s.logout(
         cookie(&headers, super::DASHBOARD_COOKIE)?
             .as_deref()
@@ -64,9 +65,8 @@ pub(super) async fn sessions(
     State(s): State<Core>,
     headers: HeaderMap,
     query: Result<Query<SessionsQuery>, axum::extract::rejection::QueryRejection>,
-) -> AuthResult<Json<Vec<Session>>> {
-    let Query(query) =
-        query.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_query"))?;
+) -> Result<Json<Vec<Session>>> {
+    let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
     let sessions = s
         .list_browser_sessions(&dashboard_token(&headers)?, query.user_id.as_deref())
         .await?;
@@ -81,7 +81,7 @@ pub(super) async fn revoke(
     State(s): State<Core>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     let result = s
         .revoke_browser_session(&dashboard_token(&headers)?, &session_id)
         .await;
@@ -89,6 +89,6 @@ pub(super) async fn revoke(
         Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
         // An unknown session is already revoked.
         Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e),
     }
 }

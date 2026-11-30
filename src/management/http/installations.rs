@@ -1,7 +1,8 @@
 use super::{DeleteQuery, body, dashboard_token, limited, valid_host};
 use crate::management::{
     Core, Kind,
-    authentication::{AuthError, AuthResult, ErrorKind, InstallationDetails, RefreshResponse},
+    authentication::{InstallationDetails, RefreshResponse},
+    error::{Error, Result},
 };
 use axum::{
     Json, Router,
@@ -47,7 +48,7 @@ async fn guard(State(core): State<Core>, request: Request, next: Next) -> Respon
     } else if valid_host(request.headers(), &core.0.config.hostname) {
         next.run(request).await
     } else {
-        AuthError::new(ErrorKind::InvalidRequest, "host_invalid").into_response()
+        Error::HostInvalid.into_response()
     };
     response
         .headers_mut()
@@ -74,20 +75,20 @@ pub(super) fn router(core: Core) -> Router {
 async fn install(
     State(core): State<Core>,
     input: Result<Bytes, BytesRejection>,
-) -> AuthResult<Response> {
-    let input = input.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_request"))?;
+) -> Result<Response> {
+    let input = input.map_err(|_| Error::InvalidRequest)?;
     if !input.is_empty() {
-        return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+        return Err(Error::InvalidRequest);
     }
     Ok((StatusCode::CREATED, Json(core.install().await?)).into_response())
 }
 async fn confirm(
     State(core): State<Core>,
     input: Result<Json<Confirmation>, JsonRejection>,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     let input = body(input)?;
     if input.installation_token.is_empty() {
-        return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+        return Err(Error::InvalidRequest);
     }
     Ok(
         match core.confirm_installation(&input.installation_token).await? {
@@ -108,7 +109,7 @@ pub(super) async fn decision(
     Path(id): Path<String>,
     headers: HeaderMap,
     input: Result<Json<Decision>, JsonRejection>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let input = body(input)?;
     core.decide_installation(
         &dashboard_token(&headers)?,
@@ -127,7 +128,7 @@ pub(super) async fn decision(
 pub(super) async fn list(
     State(core): State<Core>,
     headers: HeaderMap,
-) -> AuthResult<Json<Vec<InstallationDetails>>> {
+) -> Result<Json<Vec<InstallationDetails>>> {
     Ok(Json(
         core.list_installations(&dashboard_token(&headers)?).await?,
     ))
@@ -142,7 +143,7 @@ pub(super) async fn detail(
     State(core): State<Core>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Json<InstallationDetails>> {
+) -> Result<Json<InstallationDetails>> {
     Ok(Json(
         core.installation(&dashboard_token(&headers)?, &id).await?,
     ))
@@ -160,21 +161,20 @@ pub(super) async fn delete(
     Path(id): Path<String>,
     headers: HeaderMap,
     query: Result<Query<DeleteQuery>, QueryRejection>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
-    let Query(query) =
-        query.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_query"))?;
+    let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
     match core.delete_installation(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 
 async fn refresh(
     State(core): State<Core>,
     input: Result<Json<Refresh>, JsonRejection>,
-) -> AuthResult<Json<RefreshResponse>> {
+) -> Result<Json<RefreshResponse>> {
     let input = body(input)?;
     Ok(Json(
         core.refresh_installation(&input.refresh_token, &input.request_id)

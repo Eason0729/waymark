@@ -1,6 +1,7 @@
 //! Account and authentication HTTP handlers: parse the request, call `Core`, shape the response.
 use super::{body, cookie, dashboard_token, set_cookie};
-use crate::management::{Core, Error, Kind, authentication::*};
+use crate::management::error::{Error, Kind, Result};
+use crate::management::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
     Json,
@@ -93,7 +94,7 @@ pub(super) async fn sign_in(
     State(s): State<Core>,
     headers: HeaderMap,
     input: Result<Json<SignIn>, JsonRejection>,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     let input = body(input)?;
     let previous = cookie(&headers, LOGIN_CHALLENGE_COOKIE)?;
     let result = s
@@ -117,13 +118,12 @@ pub(super) async fn challenge(
     State(s): State<Core>,
     headers: HeaderMap,
     input: Result<Json<Challenge>, JsonRejection>,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     let input = body(input)?;
     if input.challenge_id.is_empty() || input.totp.is_some() == input.recovery_code.is_some() {
-        return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+        return Err(Error::InvalidRequest);
     }
-    let binding = cookie(&headers, LOGIN_CHALLENGE_COOKIE)?
-        .ok_or_else(|| AuthError::new(ErrorKind::Conflict, "challenge_unavailable"))?;
+    let binding = cookie(&headers, LOGIN_CHALLENGE_COOKIE)?.ok_or(Error::ChallengeUnavailable)?;
     let result = s
         .complete_login_challenge(
             &input.challenge_id,
@@ -141,7 +141,7 @@ pub(super) async fn challenge(
 pub(super) async fn security(
     State(s): State<Core>,
     headers: HeaderMap,
-) -> AuthResult<Json<AccountSecurity>> {
+) -> Result<Json<AccountSecurity>> {
     Ok(Json(s.account_security(&dashboard_token(&headers)?).await?))
 }
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -195,11 +195,11 @@ pub(super) struct EnrollUserBody {
 type JsonBody<T> = Result<Json<T>, JsonRejection>;
 
 /// Changes without a request body; an unknown target is not an error.
-fn no_content(result: Result<(), Error>) -> AuthResult<Response> {
+fn no_content(result: Result<()>) -> Result<Response> {
     match result {
         Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e.into()),
+        Err(e) => Err(e),
     }
 }
 
@@ -213,7 +213,7 @@ pub(super) async fn password(
     State(core): State<Core>,
     headers: HeaderMap,
     input: JsonBody<ChangePasswordBody>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let input = body(input)?;
     core.change_password(
         &dashboard_token(&headers)?,
@@ -233,7 +233,7 @@ pub(super) async fn disable(
     State(core): State<Core>,
     headers: HeaderMap,
     input: JsonBody<ProofBody>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let input = body(input)?;
     core.disable_totp(&dashboard_token(&headers)?, input.proof.as_ref())
         .await?;
@@ -249,7 +249,7 @@ pub(super) async fn replace(
     State(core): State<Core>,
     headers: HeaderMap,
     input: JsonBody<ProofBody>,
-) -> AuthResult<Json<RecoveryCodes>> {
+) -> Result<Json<RecoveryCodes>> {
     let input = body(input)?;
     let codes = core
         .replace_recovery_codes(&dashboard_token(&headers)?, input.proof.as_ref())
@@ -266,7 +266,7 @@ pub(super) async fn enroll(
     State(core): State<Core>,
     headers: HeaderMap,
     input: JsonBody<EnrollTotpBody>,
-) -> AuthResult<(StatusCode, Json<TotpEnrollment>)> {
+) -> Result<(StatusCode, Json<TotpEnrollment>)> {
     let input = body(input)?;
     let enrollment = core
         .enroll_totp(
@@ -288,7 +288,7 @@ pub(super) async fn confirm(
     Path(enrollment_id): Path<String>,
     headers: HeaderMap,
     input: JsonBody<ConfirmTotpBody>,
-) -> AuthResult<Json<RecoveryCodes>> {
+) -> Result<Json<RecoveryCodes>> {
     let input = body(input)?;
     let codes = core
         .confirm_totp(&dashboard_token(&headers)?, &enrollment_id, &input.totp)
@@ -304,7 +304,7 @@ pub(super) async fn cancel(
     State(core): State<Core>,
     Path(enrollment_id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     no_content(
         core.cancel_totp(&dashboard_token(&headers)?, &enrollment_id)
             .await,
@@ -321,7 +321,7 @@ pub(super) async fn status(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     input: JsonBody<ChangeStatusBody>,
-) -> AuthResult<Json<User>> {
+) -> Result<Json<User>> {
     let input = body(input)?;
     let user = core
         .change_user_status(
@@ -344,7 +344,7 @@ pub(super) async fn reset_password(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     input: JsonBody<ResetPasswordBody>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let input = body(input)?;
     core.reset_password(
         &dashboard_token(&headers)?,
@@ -366,7 +366,7 @@ pub(super) async fn reset_mfa(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     input: JsonBody<ProofBody>,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     let input = body(input)?;
     core.reset_mfa(&dashboard_token(&headers)?, input.proof.as_ref(), &user_id)
         .await?;
@@ -382,7 +382,7 @@ pub(super) async fn create(
     State(core): State<Core>,
     headers: HeaderMap,
     input: JsonBody<EnrollUserBody>,
-) -> AuthResult<(StatusCode, Json<User>)> {
+) -> Result<(StatusCode, Json<User>)> {
     let input = body(input)?;
     let user = core
         .enroll_user(
@@ -398,10 +398,7 @@ pub(super) async fn create(
     get, path = "/web/users",
     responses((status = 200, body = Vec<User>), (status = "default", body = super::ErrorResponse))
 )]
-pub(super) async fn users(
-    State(s): State<Core>,
-    headers: HeaderMap,
-) -> AuthResult<Json<Vec<User>>> {
+pub(super) async fn users(State(s): State<Core>, headers: HeaderMap) -> Result<Json<Vec<User>>> {
     Ok(Json(s.list_users(&dashboard_token(&headers)?).await?))
 }
 #[utoipa::path(
@@ -413,7 +410,7 @@ pub(super) async fn get_user(
     State(s): State<Core>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Json<User>> {
+) -> Result<Json<User>> {
     Ok(Json(s.user(&dashboard_token(&headers)?, &id).await?))
 }
 
@@ -426,7 +423,7 @@ pub(super) async fn delete(
     State(core): State<Core>,
     Path(user_id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Response> {
+) -> Result<Response> {
     no_content(
         core.delete_user(&dashboard_token(&headers)?, &user_id)
             .await,

@@ -9,7 +9,7 @@ mod oauth;
 pub mod openapi;
 use crate::management::{
     Core,
-    authentication::{AuthError, AuthResult, ErrorKind},
+    error::{Error, Kind, Result},
 };
 use ::http::{HeaderMap, StatusCode, header};
 pub use assets::{frontend, frontend_from_directory};
@@ -20,43 +20,52 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 /// Errors not meant for users all show as `service_unavailable`; the cause is in the log.
-impl IntoResponse for AuthError {
+impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let code = match self.kind {
-            ErrorKind::Unavailable => "service_unavailable",
-            _ => self.code,
+        let code = match self.kind() {
+            Kind::Unavailable | Kind::Internal => "service_unavailable",
+            _ => self.code(),
+        };
+        let details = match self {
+            Error::PasswordPolicy {
+                minimum_length,
+                maximum_length,
+            } => Some(json!({
+                "minimum_length": minimum_length,
+                "maximum_length": maximum_length,
+                "length_unit": "utf8_bytes",
+            })),
+            _ => None,
         };
         let error = ErrorResponse {
             error: ErrorDetails {
                 code: code.to_owned(),
                 message: code.to_owned(),
-                details: self.details,
+                details,
             },
         };
-        (status(self.kind), Json(error)).into_response()
+        (status(self.kind()), Json(error)).into_response()
     }
 }
-pub(crate) fn status(kind: ErrorKind) -> StatusCode {
+pub(crate) fn status(kind: Kind) -> StatusCode {
     match kind {
-        ErrorKind::InvalidRequest => StatusCode::BAD_REQUEST,
-        ErrorKind::Unauthenticated => StatusCode::UNAUTHORIZED,
-        ErrorKind::Forbidden => StatusCode::FORBIDDEN,
-        ErrorKind::NotFound => StatusCode::NOT_FOUND,
-        ErrorKind::Conflict => StatusCode::CONFLICT,
-        ErrorKind::Gone => StatusCode::GONE,
-        ErrorKind::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        ErrorKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        Kind::InvalidArgument => StatusCode::BAD_REQUEST,
+        Kind::Unauthenticated => StatusCode::UNAUTHORIZED,
+        Kind::PermissionDenied => StatusCode::FORBIDDEN,
+        Kind::NotFound => StatusCode::NOT_FOUND,
+        Kind::FailedPrecondition | Kind::AlreadyExists | Kind::Aborted => StatusCode::CONFLICT,
+        Kind::Gone => StatusCode::GONE,
+        Kind::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
+        Kind::Unavailable | Kind::Internal => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
-pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> AuthResult<T> {
-    body.map(|Json(v)| v)
-        .map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_request"))
+pub(crate) fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T> {
+    body.map(|Json(v)| v).map_err(|_| Error::InvalidRequest)
 }
 /// The value of the named cookie. A repeated cookie or a non-text header is invalid.
-pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> AuthResult<Option<String>> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "cookie_invalid");
+pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> Result<Option<String>> {
     let mut values = Vec::new();
     // Cookies of applications under the zone also arrive here; their bytes need not be ASCII.
     let pairs = headers
@@ -69,20 +78,19 @@ pub(crate) fn cookie(headers: &HeaderMap, name: &str) -> AuthResult<Option<Strin
             continue;
         };
         if pair[..at].trim_ascii() == name.as_bytes() {
-            let value = std::str::from_utf8(&pair[at + 1..]).map_err(|_| invalid())?;
+            let value = std::str::from_utf8(&pair[at + 1..]).map_err(|_| Error::CookieInvalid)?;
             values.push(value.to_owned());
         }
     }
     if values.len() > 1 {
-        return Err(invalid());
+        return Err(Error::CookieInvalid);
     }
     Ok(values.pop())
 }
 use crate::protocol::cookies::{DASHBOARD_COOKIE, SESSION_COOKIE};
 /// The dashboard credential. Handlers never accept `waymark_session`, which every proxy sees.
-pub(crate) fn dashboard_token(headers: &HeaderMap) -> AuthResult<String> {
-    cookie(headers, DASHBOARD_COOKIE)?
-        .ok_or_else(|| AuthError::new(ErrorKind::Unauthenticated, "session_invalid"))
+pub(crate) fn dashboard_token(headers: &HeaderMap) -> Result<String> {
+    cookie(headers, DASHBOARD_COOKIE)?.ok_or(Error::SessionInvalid)
 }
 pub(crate) fn set_cookie(
     response: &mut Response,
@@ -116,7 +124,7 @@ fn valid_host(headers: &HeaderMap, hostname: &str) -> bool {
 }
 async fn guard(State(service): State<Core>, request: Request, next: Next) -> Response {
     let Some(ip) = crate::rate_limit::client_ip(&request) else {
-        return AuthError::new(ErrorKind::InvalidRequest, "peer_address_missing").into_response();
+        return Error::PeerAddressMissing.into_response();
     };
     if request.method() == ::http::Method::POST
         && matches!(
@@ -131,7 +139,7 @@ async fn guard(State(service): State<Core>, request: Request, next: Next) -> Res
     let valid_host = valid_host(request.headers(), allowed_host);
     let trusted_origin = format!("https://{allowed_host}");
     let result = if !valid_host {
-        AuthError::new(ErrorKind::InvalidRequest, "host_invalid").into_response()
+        Error::HostInvalid.into_response()
     } else if request.method() != ::http::Method::GET
         && request.method() != ::http::Method::HEAD
         && (request.headers().get_all(header::ORIGIN).iter().count() != 1
@@ -147,7 +155,7 @@ async fn guard(State(service): State<Core>, request: Request, next: Next) -> Res
                 .and_then(|h| h.to_str().ok())
                 != Some("1"))
     {
-        AuthError::new(ErrorKind::Forbidden, "csrf_invalid").into_response()
+        Error::CsrfInvalid.into_response()
     } else {
         next.run(request).await
     };
@@ -172,7 +180,7 @@ pub(super) async fn limited(
     dashboard_session: bool,
 ) -> Response {
     let Some(ip) = crate::rate_limit::client_ip(&request) else {
-        return AuthError::new(ErrorKind::InvalidRequest, "peer_address_missing").into_response();
+        return Error::PeerAddressMissing.into_response();
     };
     let permit = match service.0.limiter.request(ip) {
         Ok(permit) => permit,

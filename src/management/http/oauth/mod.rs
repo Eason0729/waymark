@@ -6,7 +6,7 @@ use super::{body, cookie, dashboard_token, set_cookie};
 use crate::management::application::CONSENT_SECONDS;
 use crate::management::{
     Core, Kind,
-    authentication::{AuthError, AuthResult, ErrorKind},
+    error::{Error, Result},
     oauth::*,
 };
 use axum::{
@@ -35,9 +35,8 @@ pub(super) fn dashboard_router() -> Router<Core> {
 pub(super) async fn authorize(
     State(core): State<Core>,
     input: Result<Query<OAuthAuthorizationRequest>, QueryRejection>,
-) -> AuthResult<Response> {
-    let Query(request) =
-        input.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_request"))?;
+) -> Result<Response> {
+    let Query(request) = input.map_err(|_| Error::InvalidRequest)?;
     // A base64url client ID from registration never contains `:`.
     let metadata = if request.client_id.starts_with("https://") {
         fetch_client_metadata(&request.client_id).await?
@@ -81,15 +80,14 @@ pub(super) async fn authorize(
                 .append_pair("iss", &format!("https://{}", core.0.config.hostname));
             Ok(Redirect::to(redirect.as_str()).into_response())
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 fn cookie_name(id: &str) -> String {
     format!("__Host-waymark_oauth_{id}")
 }
-fn binding(headers: &HeaderMap, id: &str) -> AuthResult<String> {
-    cookie(headers, &cookie_name(id))?
-        .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "oauth_consent_unknown"))
+fn binding(headers: &HeaderMap, id: &str) -> Result<String> {
+    cookie(headers, &cookie_name(id))?.ok_or(Error::OAuthConsentUnknown)
 }
 
 #[utoipa::path(get, path = "/web/oauth/consents/{id}", operation_id = "get_oauth_consent", params(("id" = String, Path)),
@@ -98,7 +96,7 @@ pub(super) async fn detail(
     State(core): State<Core>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<Json<OAuthConsentDetails>> {
+) -> Result<Json<OAuthConsentDetails>> {
     Ok(Json(
         core.oauth_consent(&dashboard_token(&headers)?, &binding(&headers, &id)?, &id)
             .await?,
@@ -118,7 +116,7 @@ pub(super) async fn decision(
     Path(id): Path<String>,
     headers: HeaderMap,
     input: Result<Json<OAuthConsentDecision>, JsonRejection>,
-) -> AuthResult<Json<OAuthDecision>> {
+) -> Result<Json<OAuthDecision>> {
     let input = body(input)?;
     Ok(Json(
         core.decide_oauth_consent(
@@ -135,7 +133,7 @@ pub(super) async fn decision(
 pub(super) async fn list(
     State(core): State<Core>,
     headers: HeaderMap,
-) -> AuthResult<Json<Vec<OAuthApproval>>> {
+) -> Result<Json<Vec<OAuthApproval>>> {
     Ok(Json(
         core.oauth_approvals(&dashboard_token(&headers)?).await?,
     ))
@@ -147,7 +145,7 @@ pub(super) async fn revoke(
     State(core): State<Core>,
     Path(id): Path<String>,
     headers: HeaderMap,
-) -> AuthResult<StatusCode> {
+) -> Result<StatusCode> {
     core.revoke_oauth_approval(&dashboard_token(&headers)?, &id)
         .await?;
     Ok(StatusCode::NO_CONTENT)

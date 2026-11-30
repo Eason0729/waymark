@@ -36,6 +36,11 @@ pub enum Kind {
 pub enum Error {
     // Requests.
     InvalidRequest,
+    InvalidQuery,
+    CookieInvalid,
+    PeerAddressMissing,
+    HostInvalid,
+    CsrfInvalid,
 
     // Lifecycle and configuration.
     ServiceStopped,
@@ -138,6 +143,7 @@ pub enum Error {
     OAuthConsentUnavailable,
     OAuthConsentUserMismatch,
     OAuthApprovalUnknown,
+    InvalidClient,
     InvalidClientMetadata,
     InvalidRedirectUri,
     InvalidGrant,
@@ -155,6 +161,11 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::InvalidQuery => "invalid_query",
+            Self::CookieInvalid => "cookie_invalid",
+            Self::PeerAddressMissing => "peer_address_missing",
+            Self::HostInvalid => "host_invalid",
+            Self::CsrfInvalid => "csrf_invalid",
             Self::ServiceStopped => "service_stopped",
             Self::StorageFailure => "storage_failure",
             Self::BackgroundTaskFailed => "background_task_failed",
@@ -236,6 +247,7 @@ impl Error {
             Self::OAuthConsentUnavailable => "oauth_consent_unavailable",
             Self::OAuthConsentUserMismatch => "oauth_consent_user_mismatch",
             Self::OAuthApprovalUnknown => "oauth_approval_unknown",
+            Self::InvalidClient => "invalid_client",
             Self::InvalidClientMetadata => "invalid_client_metadata",
             Self::InvalidRedirectUri => "invalid_redirect_uri",
             Self::InvalidGrant => "invalid_grant",
@@ -250,6 +262,10 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::InvalidRequest
+            | Self::InvalidQuery
+            | Self::CookieInvalid
+            | Self::PeerAddressMissing
+            | Self::HostInvalid
             | Self::HostnameInvalid
             | Self::HostnameOutsideZone
             | Self::AuthenticationPolicyInvalid
@@ -281,8 +297,10 @@ impl Error {
             | Self::RefreshTokenInvalid
             | Self::AccessTokenInvalid
             | Self::AccessTokenRevoked
-            | Self::AccessTokenExpired => Kind::Unauthenticated,
-            Self::AdministratorRequired
+            | Self::AccessTokenExpired
+            | Self::InvalidClient => Kind::Unauthenticated,
+            Self::CsrfInvalid
+            | Self::AdministratorRequired
             | Self::InstallationRevoked
             | Self::InstallationDenied
             | Self::OAuthConsentUserMismatch => Kind::PermissionDenied,

@@ -3,7 +3,7 @@
 use super::super::{limited, valid_host};
 use crate::management::{
     Core,
-    authentication::{AuthError, AuthResult, ErrorKind},
+    error::{Error, Result},
     oauth::{OAuthClientRegistration, OAuthTokenRequest, OAuthTokenResponse, register_client},
 };
 use axum::{
@@ -54,7 +54,7 @@ async fn guard(State(core): State<Core>, request: Request, next: Next) -> Respon
     } else if valid_host(request.headers(), &core.0.config.hostname) {
         next.run(request).await
     } else {
-        oauth_error(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"))
+        oauth_error(Error::InvalidRequest)
     };
     for (name, value) in [
         (header::CACHE_CONTROL, "no-store"),
@@ -84,40 +84,39 @@ async fn exchange_request(
     core: &Core,
     headers: HeaderMap,
     input: Result<Form<OAuthTokenRequest>, FormRejection>,
-) -> AuthResult<OAuthTokenResponse> {
-    let Form(request) =
-        input.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_request"))?;
+) -> Result<OAuthTokenResponse> {
+    let Form(request) = input.map_err(|_| Error::InvalidRequest)?;
     if headers.contains_key(header::AUTHORIZATION) {
-        return Err(AuthError::new(ErrorKind::Unauthenticated, "invalid_client"));
+        return Err(Error::InvalidClient);
     }
-    Ok(core.exchange_oauth_code(&request).await?)
+    core.exchange_oauth_code(&request).await
 }
 async fn register(input: Result<Json<OAuthClientRegistration>, JsonRejection>) -> Response {
     let Ok(Json(registration)) = input else {
-        return oauth_error(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "invalid_client_metadata",
-        ));
+        return oauth_error(Error::InvalidClientMetadata);
     };
     match register_client(registration) {
         Ok(metadata) => (StatusCode::CREATED, Json(metadata)).into_response(),
-        Err(error) => oauth_error(error.into()),
+        Err(error) => oauth_error(error),
     }
 }
-fn oauth_error(error: AuthError) -> Response {
-    let status = super::super::status(error.kind);
-    let code = match error.code {
-        "invalid_client"
-        | "invalid_grant"
-        | "unsupported_grant_type"
-        | "invalid_target"
-        | "invalid_request"
-        | "invalid_redirect_uri"
-        | "invalid_client_metadata"
-        | "temporarily_unavailable" => error.code,
+fn oauth_error(error: Error) -> Response {
+    let code = match error {
+        Error::InvalidClient
+        | Error::InvalidGrant
+        | Error::UnsupportedGrantType
+        | Error::InvalidTarget
+        | Error::InvalidRequest
+        | Error::InvalidRedirectUri
+        | Error::InvalidClientMetadata
+        | Error::TemporarilyUnavailable => error.code(),
         _ => "temporarily_unavailable",
     };
-    (status, Json(json!({"error":code}))).into_response()
+    (
+        super::super::status(error.kind()),
+        Json(json!({"error":code})),
+    )
+        .into_response()
 }
 async fn discovery(State(core): State<Core>) -> Json<serde_json::Value> {
     let issuer = format!("https://{}", core.0.config.hostname);

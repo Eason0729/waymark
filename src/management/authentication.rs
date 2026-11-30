@@ -1,6 +1,5 @@
 //! Account and browser-authentication contracts shared by HTTP and local callers.
-use crate::management::error::{Error, Kind, Result};
-use crate::protocol::{ErrorCode, OperationError};
+use crate::management::error::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -76,101 +75,6 @@ impl AuthenticationPolicy {
         } else {
             Err(Error::AuthenticationPolicyInvalid)
         }
-    }
-}
-
-/// Why a request was refused; each adapter maps it to its own status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind {
-    InvalidRequest,
-    Unauthenticated,
-    Forbidden,
-    NotFound,
-    Conflict,
-    Gone,
-    RateLimited,
-    Unavailable,
-}
-
-#[derive(Debug)]
-pub struct AuthError {
-    pub kind: ErrorKind,
-    pub code: &'static str,
-    pub details: Option<serde_json::Value>,
-}
-pub type AuthResult<T> = Result<T, AuthError>;
-impl AuthError {
-    pub(crate) fn new(kind: ErrorKind, code: &'static str) -> Self {
-        Self {
-            kind,
-            code,
-            details: None,
-        }
-    }
-    /// A refused Core operation. Its reason becomes the code only when listed in `reasons`,
-    /// fixed identifiers safe to show; any other reason becomes `fallback`.
-    pub(crate) fn operation(
-        error: OperationError,
-        reasons: &[&'static str],
-        fallback: &'static str,
-    ) -> Self {
-        let kind = match error.code {
-            ErrorCode::Unauthenticated => ErrorKind::Unauthenticated,
-            ErrorCode::PermissionDenied => ErrorKind::Forbidden,
-            ErrorCode::NotFound => ErrorKind::NotFound,
-            ErrorCode::FailedPrecondition => ErrorKind::Conflict,
-            _ => ErrorKind::Unavailable,
-        };
-        let code = reasons
-            .iter()
-            .find(|reason| **reason == error.reason)
-            .copied()
-            .unwrap_or(fallback);
-        Self::new(kind, code)
-    }
-}
-impl std::fmt::Display for AuthError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.code)
-    }
-}
-impl std::error::Error for AuthError {}
-/// Adapters still answer with `AuthError`.
-impl From<Error> for AuthError {
-    fn from(error: Error) -> Self {
-        let kind = match error.kind() {
-            Kind::InvalidArgument => ErrorKind::InvalidRequest,
-            Kind::Unauthenticated => ErrorKind::Unauthenticated,
-            Kind::PermissionDenied => ErrorKind::Forbidden,
-            Kind::NotFound => ErrorKind::NotFound,
-            Kind::FailedPrecondition | Kind::AlreadyExists | Kind::Aborted => ErrorKind::Conflict,
-            Kind::Gone => ErrorKind::Gone,
-            Kind::ResourceExhausted => ErrorKind::RateLimited,
-            Kind::Unavailable | Kind::Internal => ErrorKind::Unavailable,
-        };
-        let mut converted = Self::new(kind, error.code());
-        if let Error::PasswordPolicy {
-            minimum_length,
-            maximum_length,
-        } = error
-        {
-            converted.details = Some(serde_json::json!({
-                "minimum_length": minimum_length,
-                "maximum_length": maximum_length,
-                "length_unit": "utf8_bytes",
-            }));
-        }
-        converted
-    }
-}
-/// Storage and lifecycle failures keep their reason; any other reason is internal.
-impl From<OperationError> for AuthError {
-    fn from(error: OperationError) -> Self {
-        Self::operation(
-            error,
-            &["service_stopped", "storage_failure"],
-            "authentication_unavailable",
-        )
     }
 }
 
