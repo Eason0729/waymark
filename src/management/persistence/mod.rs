@@ -70,10 +70,6 @@ impl Store {
             .map_err(storage_error)
     }
 
-    pub(crate) async fn begin_read(&self) -> Result<DatabaseTransaction> {
-        self.db.begin().await.map_err(storage_error)
-    }
-
     pub async fn open(path: Option<&Path>) -> Result<Self> {
         if let Some(path) = path {
             prepare_private_file(path)?;
@@ -104,6 +100,40 @@ impl Store {
         Ok(Self { db })
     }
 
+    /// Read in one SQLite snapshot.
+    pub(crate) async fn read(&self) -> Result<Tx> {
+        Ok(Tx(self.db.begin().await.map_err(storage_error)?))
+    }
+
+    /// Begin a write that holds SQLite's write lock from its start, so what it reads stays
+    /// current until it commits, also across processes sharing the database. It first removes
+    /// expired rows.
+    pub(crate) async fn write(&self, at: i64) -> Result<Tx> {
+        let options = TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..Default::default()
+        };
+        let tx = Tx(self
+            .db
+            .begin_with_options(options)
+            .await
+            .map_err(storage_error)?);
+        tx.prune_expired(at).await?;
+        Ok(tx)
+    }
+}
+
+/// A SQLite transaction. Dropping it without `commit` rolls it back. The store has one
+/// connection, so a task holds at most one `Tx` at a time.
+pub(crate) struct Tx(DatabaseTransaction);
+
+impl Tx {
+    pub(crate) async fn commit(self) -> Result<()> {
+        self.0.commit().await.map_err(storage_error)
+    }
+}
+
+impl Store {
     pub async fn load_startup_records(&self) -> Result<StartupRecords> {
         let routes = route::Entity::find()
             .all(&self.db)

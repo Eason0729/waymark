@@ -1,6 +1,5 @@
-//! Authentication queries. A write runs in one `BEGIN IMMEDIATE` transaction that first removes
-//! expired rows; dropping a `Tx` without `commit` rolls it back.
-use super::{Installation, Store, entities::*, storage_error};
+//! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
+use super::{Installation, Store, Tx, entities::*, storage_error};
 use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
@@ -99,8 +98,6 @@ impl TotpEnrollmentRecord {
     }
 }
 
-pub(crate) struct Tx(DatabaseTransaction);
-
 /// Tables whose size `AuthenticationPolicy::maximum_records` limits.
 pub(crate) enum Table {
     Accounts,
@@ -115,18 +112,6 @@ pub(crate) enum Table {
 }
 
 impl Store {
-    /// Read authentication tables in one SQLite snapshot.
-    pub(crate) async fn read_authentication(&self) -> Result<Tx> {
-        Ok(Tx(self.begin_read().await?))
-    }
-
-    /// Begin an authentication write and remove expired rows before accepting new work.
-    pub(crate) async fn write_authentication(&self, at: i64) -> Result<Tx> {
-        let tx = Tx(self.begin_write().await?);
-        tx.prune_expired(at).await?;
-        Ok(tx)
-    }
-
     /// Read the credential and its current account in one SQLite snapshot. A valid browser
     /// session takes precedence if the same credential also matches an OAuth token.
     pub(crate) async fn service_authentication(
@@ -204,13 +189,9 @@ where
 }
 
 impl Tx {
-    pub(crate) async fn commit(self) -> Result<()> {
-        self.0.commit().await.map_err(failed)
-    }
-
     /// Session inventory and enrollment tombstones stay for a day after their deadline;
     /// recovery codes stay only while their set is current.
-    async fn prune_expired(&self, at: i64) -> Result<()> {
+    pub(super) async fn prune_expired(&self, at: i64) -> Result<()> {
         let tombstone = at.saturating_sub(TOMBSTONE_SECONDS);
         for (sql, at) in [
             ("DELETE FROM oauth_access_tokens WHERE expires_at <= ?", at),

@@ -91,14 +91,14 @@ impl Core {
         self.authentication()?;
         let hub = self.0.hub.lock().await;
         let at = now(self);
-        let tx = self.0.store.write_authentication(at).await?;
+        let tx = self.0.store.write(at).await?;
         Ok(Write { tx, at, hub })
     }
 
     /// Read authentication state in one SQLite snapshot, without the hub.
     pub(crate) async fn read_authentication(&self) -> Result<(Tx, i64)> {
         self.authentication()?;
-        let tx = self.0.store.read_authentication().await?;
+        let tx = self.0.store.read().await?;
         Ok((tx, now(self)))
     }
 
