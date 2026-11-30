@@ -30,10 +30,6 @@ pub(crate) fn storage_error(cause: impl std::fmt::Display) -> Error {
 pub(crate) struct Store {
     db: DatabaseConnection,
 }
-/// What Core loads into its Interconnect hub at startup.
-pub(crate) struct StartupRecords {
-    pub routes: Vec<RouteRecord>,
-}
 /// Create the database file readable only by its owner, or verify an existing one is.
 fn prepare_private_file(path: &Path) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -131,22 +127,17 @@ impl Tx {
     pub(crate) async fn commit(self) -> Result<()> {
         self.0.commit().await.map_err(storage_error)
     }
-}
 
-impl Store {
-    pub async fn load_startup_records(&self) -> Result<StartupRecords> {
-        let routes = route::Entity::find()
-            .all(&self.db)
+    pub(crate) async fn routes(&self) -> Result<Vec<RouteRecord>> {
+        Ok(route::Entity::find()
+            .all(&self.0)
             .await
             .map_err(storage_error)?
             .into_iter()
             .map(mapping::route)
-            .collect();
-        Ok(StartupRecords { routes })
+            .collect())
     }
-}
 
-impl Tx {
     pub(crate) async fn local_access_token(&self) -> Result<Option<InstallationAccessToken>> {
         Ok(local_access_token::Entity::find_by_id(1)
             .one(&self.0)
@@ -315,12 +306,9 @@ impl Tx {
         };
         mapping::tunnel_access(installation).map_err(storage_error)
     }
-}
 
-impl Store {
     /// Save a route and queue its DNS record when it is new or moved to another tunnel.
-    pub async fn commit_route(&self, route: &RouteRecord, tunnel_changed: bool) -> Result<()> {
-        let tx = self.begin_write().await?;
+    pub(crate) async fn save_route(&self, route: &RouteRecord, tunnel_changed: bool) -> Result<()> {
         let model = route::ActiveModel {
             id: Set(route.id.clone()),
             hostname: Set(route.hostname.clone()),
@@ -328,14 +316,14 @@ impl Store {
             tunnel_id: Set(route.tunnel_id.clone()),
         };
         let exists = route::Entity::find_by_id(&route.id)
-            .one(&tx)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .is_some();
         if exists {
-            model.update(&tx).await.map_err(storage_error)?;
+            model.update(&self.0).await.map_err(storage_error)?;
         } else {
-            model.insert(&tx).await.map_err(storage_error)?;
+            model.insert(&self.0).await.map_err(storage_error)?;
         }
         if !exists || tunnel_changed {
             cloudflare_work::ActiveModel {
@@ -344,17 +332,17 @@ impl Store {
                 delete: Set(false),
                 ..Default::default()
             }
-            .insert(&tx)
+            .insert(&self.0)
             .await
             .map_err(storage_error)?;
         }
-        tx.commit().await.map_err(storage_error)
+        Ok(())
     }
-    // The caller holds the ordered runtime lock through the final activity check and this transaction.
-    pub async fn delete_route(&self, route: &RouteRecord) -> Result<()> {
-        let tx = self.begin_write().await?;
+
+    /// Delete a route and queue the removal of its DNS record.
+    pub(crate) async fn delete_route(&self, route: &RouteRecord) -> Result<()> {
         route::Entity::delete_by_id(&route.id)
-            .exec(&tx)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         cloudflare_work::ActiveModel {
@@ -363,14 +351,12 @@ impl Store {
             delete: Set(true),
             ..Default::default()
         }
-        .insert(&tx)
+        .insert(&self.0)
         .await
         .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        Ok(())
     }
-}
 
-impl Tx {
     pub(crate) async fn cloudflare_work(&self) -> Result<Vec<CloudflareWork>> {
         Ok(cloudflare_work::Entity::find()
             .order_by_asc(cloudflare_work::Column::Id)

@@ -1,6 +1,6 @@
 //! Route management for Interconnect installations and route administration from the dashboard.
 use super::{
-    InterconnectHub,
+    InterconnectHub, Write,
     authorization::{Role, authorize},
     new_id,
 };
@@ -22,17 +22,11 @@ impl Core {
         if hostname == self.0.config.hostname {
             return Err(Error::LabelReserved);
         }
-        let core_installation = self
-            .read()
-            .await?
-            .0
-            .local_access_token()
-            .await?
-            .map(|t| t.installation_id);
         {
             let hub = self.0.hub.lock().await;
             let (tx, _) = self.read().await?;
             let installation = self.authenticate_installation(&hub, &tx, &context).await?;
+            let core_installation = tx.local_access_token().await?.map(|t| t.installation_id);
             if !can_add_route(
                 &hub,
                 &hostname,
@@ -42,21 +36,26 @@ impl Core {
                 return Ok(());
             }
         }
+        // Provisioning calls Cloudflare, so it runs without the hub or a transaction.
         let tunnel = self.provision_tunnel(context.clone()).await?;
-        let mut hub = self.0.hub.lock().await;
-        let installation = {
-            let (tx, _) = self.read().await?;
-            self.authenticate_installation(&hub, &tx, &context).await?
-        };
+        let write = self.write().await?;
+        let installation = self
+            .authenticate_installation(&write.hub, &write.tx, &context)
+            .await?;
+        let core_installation = write
+            .tx
+            .local_access_token()
+            .await?
+            .map(|t| t.installation_id);
         if !can_add_route(
-            &hub,
+            &write.hub,
             &hostname,
             &installation.id,
             core_installation.as_deref(),
         )? {
             return Ok(());
         }
-        let route = match hub.route_by_hostname(&hostname) {
+        let route = match write.hub.route_by_hostname(&hostname) {
             Some(existing) => {
                 tracing::info!(
                     hostname,
@@ -77,14 +76,17 @@ impl Core {
             },
         };
         let (hostname, installation_id) = (route.hostname.clone(), route.installation_id.clone());
-        self.save_route(&mut hub, route).await?;
+        self.save_route(write, route).await?;
         tracing::info!(hostname, installation_id, "Route added");
         Ok(())
     }
-    async fn save_route(&self, hub: &mut InterconnectHub, route: RouteRecord) -> Result<()> {
-        let previous = hub.routes.get(&route.id);
+
+    async fn save_route(&self, write: Write<'_>, route: RouteRecord) -> Result<()> {
+        let previous = write.hub.routes.get(&route.id);
         let tunnel_changed = previous.is_some_and(|p| p.tunnel_id != route.tunnel_id);
-        self.0.store.commit_route(&route, tunnel_changed).await?;
+        write.tx.save_route(&route, tunnel_changed).await?;
+        let Write { tx, mut hub, .. } = write;
+        tx.commit().await?;
         hub.offline_since
             .entry(route.id.clone())
             .or_insert_with(|| Instant::now() - super::hub::OFFLINE_BEFORE_DELETION);
@@ -92,6 +94,7 @@ impl Core {
         self.0.cloudflare_changed.notify_one();
         Ok(())
     }
+
     pub async fn routes(&self, dashboard_token: &str) -> Result<Vec<RouteDetails>> {
         self.authentication()?;
         let hub = self.0.hub.lock().await;
@@ -116,35 +119,25 @@ impl Core {
     /// Delete an offline route, requiring confirmation for recent activity.
     pub async fn delete_route(&self, dashboard_token: &str, id: &str, force: bool) -> Result<()> {
         self.authentication()?;
-        let mut hub = self.0.hub.lock().await;
-        {
-            let (tx, at) = self.read().await?;
-            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
-        }
-        let route = known_route(&hub, id)?.clone();
-        if hub.is_active(&route) {
+        let write = self.write().await?;
+        authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
+        let route = known_route(&write.hub, id)?.clone();
+        if write.hub.is_active(&route) {
             return Err(Error::RouteActive);
         }
-        if !force && hub.recently_online(id) {
+        if !force && write.hub.recently_online(id) {
             return Err(Error::RouteRecentlyOnline);
         }
-        self.commit_route_deletion(&mut hub, &route).await?;
+        write.tx.delete_route(&route).await?;
+        let Write { tx, mut hub, .. } = write;
+        tx.commit().await?;
+        hub.routes.remove(&route.id);
+        hub.offline_since.remove(&route.id);
+        self.0.cloudflare_changed.notify_one();
         tracing::info!(
             hostname = route.hostname,
             "Route deleted by an administrator"
         );
-        Ok(())
-    }
-
-    async fn commit_route_deletion(
-        &self,
-        hub: &mut InterconnectHub,
-        route: &RouteRecord,
-    ) -> Result<()> {
-        self.0.store.delete_route(route).await?;
-        hub.routes.remove(&route.id);
-        hub.offline_since.remove(&route.id);
-        self.0.cloudflare_changed.notify_one();
         Ok(())
     }
 }

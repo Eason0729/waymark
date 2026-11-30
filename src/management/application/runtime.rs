@@ -144,9 +144,11 @@ impl Core {
             .map_err(|_| Error::HostnameInvalid)?;
         validation::management_hostname(&config.hostname, &config.zone)
             .map_err(|_| Error::HostnameOutsideZone)?;
-        let persisted = store.load_startup_records().await?;
-        let routes: BTreeMap<_, _> = persisted
-            .routes
+        let routes: BTreeMap<_, _> = store
+            .read()
+            .await?
+            .routes()
+            .await?
             .into_iter()
             .map(|r| (r.id.clone(), r))
             .collect();
