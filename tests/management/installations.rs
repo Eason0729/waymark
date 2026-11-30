@@ -304,7 +304,10 @@ fn upgrade(access_token: &str, challenge: Option<&str>) -> Request<Body> {
             "sec-websocket-protocol",
             waymark::interconnect::websocket::SUBPROTOCOL,
         )
-        .header(waymark::interconnect::websocket::VERSION_HEADER, "1")
+        .header(
+            waymark::interconnect::websocket::VERSION_HEADER,
+            waymark::interconnect::websocket::VERSION,
+        )
         .header("authorization", format!("Waymark {access_token}"))
         .extension(ConnectInfo(
             "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),

@@ -229,7 +229,7 @@ pub async fn dial(
     );
     request
         .headers_mut()
-        .insert(VERSION_HEADER, http::HeaderValue::from_static("1"));
+        .insert(VERSION_HEADER, http::HeaderValue::from_static(VERSION));
     request.headers_mut().insert(
         core_authentication::CHALLENGE_HEADER,
         http::HeaderValue::from_str(&challenge).expect("Base64URL header value"),
@@ -254,7 +254,7 @@ pub async fn dial(
             .headers()
             .get(VERSION_HEADER)
             .and_then(|v| v.to_str().ok())
-            != Some("1")
+            != Some(VERSION)
     {
         return Err(tungstenite::Error::Protocol(
             tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(
