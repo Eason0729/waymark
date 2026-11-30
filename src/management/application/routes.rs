@@ -23,22 +23,8 @@ impl Core {
         if hostname == self.0.config.hostname {
             return Err(Error::LabelReserved);
         }
-        {
-            let hub = self.0.hub.lock().await;
-            let (tx, _) = self.read().await?;
-            let installation = self.authenticate_installation(&hub, &tx, &context).await?;
-            let core_installation = tx.local_access_token().await?.map(|t| t.installation_id);
-            let claim = claim_route(
-                &hub,
-                &hostname,
-                &installation.id,
-                core_installation.as_deref(),
-            )?;
-            if claim == Claim::Unchanged {
-                return Ok(());
-            }
-        }
-        // Provisioning calls Cloudflare, so it runs without the hub or a transaction.
+        // Provisioning calls Cloudflare, so it runs without the hub or a transaction. An
+        // installation needs its tunnel even if this route is refused.
         let tunnel = self.provision_tunnel(context.clone()).await?;
         let write = self.write().await?;
         let installation = self
