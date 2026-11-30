@@ -83,7 +83,6 @@ export function message(error: unknown): string {
 		totp_not_enabled: 'Set up an authenticator before replacing recovery codes.',
 		totp_digits_invalid: 'Choose either 6 or 8 authenticator digits.',
 		cookie_invalid: 'Your browser sent an invalid session cookie. Clear cookies and sign in again.',
-		session_unknown: 'This session no longer exists.',
 		service_unavailable: 'Waymark is temporarily unavailable. Please try again.'
 	};
 	return messages[error.code] ?? `The request could not be completed (${error.code}).`;
