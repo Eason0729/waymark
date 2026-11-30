@@ -13,25 +13,27 @@ pub(crate) struct ServiceConfig {
     pub authorization: Authorization,
 }
 impl ServiceConfig {
+    /// Fail where [`Self::service`] would.
     pub fn validate(&self) -> io::Result<()> {
+        self.service().map(drop)
+    }
+    /// The proxy service, once the label, path, authorization and backend are valid.
+    /// Each call creates another backend handle.
+    pub fn service(&self) -> io::Result<Service> {
         waymark::protocol::validation::label(&self.label).map_err(io::Error::other)?;
-        self.route()?;
-        match &self.backend {
-            Backend::Port(0) => Err(io::Error::other("service port must be nonzero")),
+        let route = ServiceRoute::new(Some(&self.path), self.authorization.clone())
+            .map_err(io::Error::other)?;
+        let backend = match &self.backend {
+            Backend::Port(0) => return Err(io::Error::other("service port must be nonzero")),
             Backend::Socket(path) if !path.is_absolute() => {
-                Err(io::Error::other("service socket path must be absolute"))
+                return Err(io::Error::other("service socket path must be absolute"));
             }
-            _ => Ok(()),
-        }
-    }
-    fn route(&self) -> io::Result<ServiceRoute> {
-        ServiceRoute::new(Some(&self.path), self.authorization.clone()).map_err(io::Error::other)
-    }
-    pub fn service(&self, backend: BackendRef) -> io::Result<Service> {
-        self.validate()?;
+            Backend::Port(port) => BackendRef::tcp((Ipv4Addr::LOCALHOST, *port).into()),
+            Backend::Socket(path) => BackendRef::unix(path.clone()),
+        };
         Ok(Service {
             label: self.label.clone(),
-            route: self.route()?,
+            route,
             backend,
         })
     }
@@ -43,14 +45,6 @@ impl ServiceConfig {
 pub(crate) enum Backend {
     Port(u16),
     Socket(PathBuf),
-}
-impl Backend {
-    pub fn connector(&self) -> BackendRef {
-        match self {
-            Self::Port(port) => BackendRef::tcp((Ipv4Addr::LOCALHOST, *port).into()),
-            Self::Socket(path) => BackendRef::unix(path.clone()),
-        }
-    }
 }
 impl fmt::Display for Backend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

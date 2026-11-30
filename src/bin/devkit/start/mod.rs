@@ -61,9 +61,6 @@ pub(crate) async fn start(
             authorization: authorization.clone(),
         })
         .collect();
-    for service in &services {
-        service.validate()?;
-    }
 
     let launcher = Launcher::detect().await;
     // Core accepts the labels before the programs start, so a `start` of another

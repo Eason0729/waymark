@@ -1,6 +1,6 @@
 //! Serialize command attachment, backend inventory updates, and final daemon shutdown.
 use super::{
-    config::{Backend, ServiceConfig},
+    config::ServiceConfig,
     ipc::{self, Command, Response},
     lifecycle::RuntimeDirectory,
 };
@@ -18,7 +18,7 @@ use tokio::{
     sync::{mpsc, oneshot},
 };
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
-use waymark::proxy::{ApplicationInstance, ApplicationSource, BackendRef, Proxy};
+use waymark::proxy::{ApplicationInstance, ApplicationSource, Proxy};
 
 enum Event {
     Start {
@@ -33,10 +33,13 @@ enum Event {
     },
 }
 struct RunningCommand {
-    services: Vec<ServiceConfig>,
+    /// The requested services, kept for [`validate_services`].
+    configs: Vec<ServiceConfig>,
+    /// The services this command publishes, with backend handles created once on attach.
+    /// Empty until the command attaches.
+    instance: ApplicationInstance,
     responses: mpsc::Sender<Response>,
     cancellation: CancellationToken,
-    attached: bool,
 }
 
 pub(super) async fn serve(
@@ -213,7 +216,6 @@ struct CommandRegistry {
     events: mpsc::Sender<Event>,
     tasks: TaskTracker,
     commands: BTreeMap<u64, RunningCommand>,
-    backends: BTreeMap<Backend, BackendRef>,
     proxy: Proxy,
     source: ApplicationSource,
     next_id: u64,
@@ -231,7 +233,6 @@ impl CommandRegistry {
             events,
             tasks: TaskTracker::new(),
             commands: BTreeMap::new(),
-            backends: BTreeMap::new(),
             proxy,
             source,
             next_id: 0,
@@ -255,10 +256,13 @@ impl CommandRegistry {
         self.commands.insert(
             id,
             RunningCommand {
-                services: vec![],
+                configs: vec![],
+                instance: ApplicationInstance {
+                    instance_id: id.to_string(),
+                    services: vec![],
+                },
                 responses,
                 cancellation: stop.clone(),
-                attached: false,
             },
         );
         let events = self.events.clone();
@@ -276,12 +280,7 @@ impl CommandRegistry {
     ) {
         let result = self.attach_services(id, state, services);
         if result.is_ok() {
-            report_ready(
-                &self.tasks,
-                &self.proxy,
-                &self.commands[&id],
-                &self.backends,
-            );
+            report_ready(&self.tasks, &self.proxy, &self.commands[&id]);
         }
         let _ = reply.send(result);
     }
@@ -290,21 +289,27 @@ impl CommandRegistry {
         &mut self,
         id: u64,
         state: &Path,
-        services: Vec<ServiceConfig>,
+        configs: Vec<ServiceConfig>,
     ) -> io::Result<()> {
         if state != self.state.as_path() {
             return Err(io::Error::other(
                 "this installation daemon is using another state file",
             ));
         }
-        validate_services(&self.commands, &services)?;
-        let command = self
-            .commands
-            .get_mut(&id)
-            .ok_or_else(|| io::Error::other("command disconnected"))?;
-        command.services = services;
-        command.attached = true;
-        self.publish_inventory()
+        validate_services(&self.commands, &configs)?;
+        if !self.commands.contains_key(&id) {
+            return Err(io::Error::other("command disconnected"));
+        }
+        let services = configs
+            .iter()
+            .map(ServiceConfig::service)
+            .collect::<io::Result<_>>()?;
+        let command = self.commands.get_mut(&id).expect("checked above");
+        command.configs = configs;
+        command.instance.services = services;
+        self.source
+            .replace_instances(self.instances())
+            .map_err(io::Error::other)
     }
 
     /// Remove a command and its services, then acknowledge a requested stop.
@@ -312,15 +317,20 @@ impl CommandRegistry {
         if let Some(command) = self.commands.remove(&id) {
             command.cancellation.cancel();
         }
-        self.publish_inventory()?;
+        self.source
+            .replace_instances(self.instances())
+            .map_err(io::Error::other)?;
         if let Some(reply) = reply {
             let _ = reply.send(());
         }
         Ok(())
     }
 
-    fn publish_inventory(&mut self) -> io::Result<()> {
-        replace_inventory(&mut self.source, &self.commands, &mut self.backends)
+    fn instances(&self) -> Vec<ApplicationInstance> {
+        self.commands
+            .values()
+            .map(|command| command.instance.clone())
+            .collect()
     }
 
     /// Tell every connected command why the daemon is stopping.
@@ -351,7 +361,7 @@ fn validate_services(
 ) -> io::Result<()> {
     let mut configured = BTreeMap::new();
     for command in commands.values() {
-        for service in &command.services {
+        for service in &command.configs {
             configured.insert(
                 (&service.label, &service.path),
                 (&service.backend, &service.authorization),
@@ -376,60 +386,17 @@ fn validate_services(
     }
     Ok(())
 }
-fn replace_inventory(
-    source: &mut ApplicationSource,
-    commands: &BTreeMap<u64, RunningCommand>,
-    backends: &mut BTreeMap<Backend, BackendRef>,
-) -> io::Result<()> {
-    let mut instances = Vec::new();
-    let mut used = std::collections::BTreeSet::new();
-    for (id, command) in commands.iter().filter(|(_, command)| command.attached) {
-        let services = command
-            .services
-            .iter()
-            .map(|config| {
-                used.insert(config.backend.clone());
-                config.service(
-                    backends
-                        .entry(config.backend.clone())
-                        .or_insert_with(|| config.backend.connector())
-                        .clone(),
-                )
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        instances.push(ApplicationInstance {
-            instance_id: id.to_string(),
-            services,
-        });
-    }
-    source
-        .replace_instances(instances)
-        .map_err(io::Error::other)?;
-    backends.retain(|backend, _| used.contains(backend));
-    Ok(())
-}
-fn report_ready(
-    tasks: &TaskTracker,
-    proxy: &Proxy,
-    command: &RunningCommand,
-    backends: &BTreeMap<Backend, BackendRef>,
-) {
-    let services = command
-        .services
-        .iter()
-        .map(|config| config.service(backends[&config.backend].clone()))
-        .collect::<io::Result<Vec<_>>>();
+
+fn report_ready(tasks: &TaskTracker, proxy: &Proxy, command: &RunningCommand) {
+    let services = command.instance.services.clone();
     let responses = command.responses.clone();
     let cancel = command.cancellation.clone();
     let proxy = proxy.clone();
     tasks.spawn(async move {
-        let result = match services {
-            Ok(services) => tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return,
-                result = proxy.wait_for_services(&services) => result.map_err(io::Error::other),
-            },
-            Err(error) => Err(error),
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            result = proxy.wait_for_services(&services) => result,
         };
         let response = match result {
             Ok(()) => Response::Ready,
