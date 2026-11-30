@@ -21,12 +21,17 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::Value;
+/// Errors not meant for users all show as `service_unavailable`; the cause is in the log.
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
+        let code = match self.kind {
+            ErrorKind::Unavailable => "service_unavailable",
+            _ => self.code,
+        };
         let error = ErrorResponse {
             error: ErrorDetails {
-                code: self.code.to_owned(),
-                message: self.code.to_owned(),
+                code: code.to_owned(),
+                message: code.to_owned(),
                 details: self.details,
             },
         };

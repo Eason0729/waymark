@@ -69,7 +69,6 @@ export function message(error: unknown): string {
 		route_unknown: 'This registration no longer exists.',
 		route_active: 'Stop the service before deleting its registration.',
 		route_recently_online: 'Confirm deletion of this recently online service.',
-		registration_unavailable: 'Registrations are unavailable. Please try again.',
 		proof_required: 'Enter your current password to confirm this change.',
 		proof_failed:
 			'Your current password or verification code is incorrect or has already been used.',
@@ -85,7 +84,8 @@ export function message(error: unknown): string {
 		totp_not_enabled: 'Set up an authenticator before replacing recovery codes.',
 		totp_digits_invalid: 'Choose either 6 or 8 authenticator digits.',
 		cookie_invalid: 'Your browser sent an invalid session cookie. Clear cookies and sign in again.',
-		session_unknown: 'This session no longer exists.'
+		session_unknown: 'This session no longer exists.',
+		service_unavailable: 'Waymark is temporarily unavailable. Please try again.'
 	};
 	return messages[error.code] ?? `The request could not be completed (${error.code}).`;
 }
