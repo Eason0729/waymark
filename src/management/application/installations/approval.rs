@@ -9,7 +9,7 @@ use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
-    domain::installation::Installation,
+    domain::installation::{self, Confirmation, Installation},
     persistence::{InstallationRequest, Table},
 };
 use std::collections::{HashMap, HashSet};
@@ -66,21 +66,6 @@ fn installation_details(installation: &Installation, activity: &Activity) -> Ins
         expires_at: None,
         connected: activity.connected(&installation.id),
         used_by_core: activity.used_by_core(&installation.id),
-    }
-}
-
-fn installation_name(approve: bool, name: Option<&str>) -> Result<Option<String>> {
-    match (approve, name.map(str::trim)) {
-        (true, Some(name)) => {
-            let valid = !name.is_empty()
-                && name.chars().count() <= 200
-                && !name.chars().any(char::is_control);
-            valid
-                .then(|| Some(name.to_owned()))
-                .ok_or(Error::InstallationNameInvalid)
-        }
-        (false, None) => Ok(None),
-        _ => Err(Error::InstallationNameInvalid),
     }
 }
 
@@ -150,7 +135,7 @@ impl Core {
         name: Option<&str>,
     ) -> Result<()> {
         self.authentication()?;
-        let name = installation_name(approve, name)?;
+        let name = installation::decision_name(approve, name)?;
         let write = self.write().await?;
         authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
         let mut request = write
@@ -158,13 +143,10 @@ impl Core {
             .installation_request(installation_id)
             .await?
             .ok_or(Error::InstallationUnknown)?;
-        if request
+        let recorded = request
             .approved
-            .is_some_and(|previous| previous != approve || request.name != name)
-        {
-            return Err(Error::InstallationDecided);
-        }
-        if request.approved.is_none() {
+            .map(|approved| (approved, request.name.as_deref()));
+        if installation::decide(recorded, approve, name.as_deref())? {
             request.approved = Some(approve);
             request.name = name.clone();
             request.decided_at = Some(write.at);
@@ -188,24 +170,22 @@ impl Core {
             .await?
             .ok_or(Error::InstallationUnavailable)?;
         let installation = tx.installation(&request.id).await?;
-        if installation
-            .as_ref()
-            .is_some_and(|installation| installation.revoked)
-        {
-            return Err(Error::InstallationRevoked);
-        }
-        match request.approved {
-            None => return Ok(None),
-            Some(false) => return Err(Error::InstallationDenied),
-            Some(true) => (),
-        }
-        if let Some(sealed) = &request.confirmation {
-            let bytes = authentication
-                .key
-                .unseal(&confirmation_context(&request.id), sealed)?;
-            return serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(storage_error);
+        let confirmation = installation::confirmation(
+            request.approved,
+            installation.as_ref().is_some_and(|i| i.revoked),
+            request.confirmation.as_deref(),
+        )?;
+        match confirmation {
+            Confirmation::Pending => return Ok(None),
+            Confirmation::Replay(sealed) => {
+                let bytes = authentication
+                    .key
+                    .unseal(&confirmation_context(&request.id), sealed)?;
+                return serde_json::from_slice(&bytes)
+                    .map(Some)
+                    .map_err(storage_error);
+            }
+            Confirmation::Issue => (),
         }
         if installation.is_some() {
             return Err(storage_error(
