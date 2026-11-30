@@ -332,21 +332,18 @@ async fn changed_routes_withhold_backends_until_forwarding_is_rebuilt() {
     let mut source = crate::proxy::ApplicationSource(f.proxy.inner.clone());
     let replace = |source: &mut crate::proxy::ApplicationSource,
                    routes: &[(&str, Authorization)]| {
-        let routes = routes
+        let services = routes
             .iter()
-            .map(|(path, authorization)| crate::proxy::ServiceRoute {
-                path: (*path).into(),
-                authorization: authorization.clone(),
+            .map(|(path, authorization)| crate::proxy::Service {
+                label: "app".into(),
+                route: crate::proxy::ServiceRoute::new(Some(path), authorization.clone()).unwrap(),
+                backend: upstream.backend(),
             })
             .collect();
         source
             .replace_instances(vec![crate::proxy::ApplicationInstance {
                 instance_id: "replacement".into(),
-                services: vec![crate::proxy::Service {
-                    label: "app".into(),
-                    routes,
-                    backend: upstream.backend(),
-                }],
+                services,
             }])
             .unwrap();
     };
@@ -977,20 +974,17 @@ async fn revocation_and_reconnection_reach_existing_streams_within_one_second() 
         source
             .replace_instances(vec![ApplicationInstance {
                 instance_id: "service".into(),
-                services: vec![Service {
+                services: [
+                    ("/", Authorization::Admin),
+                    ("/public", Authorization::Public),
+                ]
+                .into_iter()
+                .map(|(path, authorization)| Service {
                     label: "app".into(),
-                    routes: vec![
-                        ServiceRoute {
-                            path: "/".into(),
-                            authorization: Authorization::Admin,
-                        },
-                        ServiceRoute {
-                            path: "/public".into(),
-                            authorization: Authorization::Public,
-                        },
-                    ],
+                    route: ServiceRoute::new(Some(path), authorization).unwrap(),
                     backend: upstream.backend(),
-                }],
+                })
+                .collect(),
             }])
             .unwrap();
         let stop = CancellationToken::new();
@@ -1417,10 +1411,7 @@ async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
     .unwrap();
     let mcp = |label: &str| Service {
         label: label.into(),
-        routes: vec![ServiceRoute {
-            path: "/mcp".into(),
-            authorization: Authorization::Mcp,
-        }],
+        route: ServiceRoute::new(None, Authorization::Mcp).unwrap(),
         backend: upstream.backend(),
     };
     source

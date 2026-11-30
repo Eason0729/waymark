@@ -152,14 +152,12 @@ impl RoutingTable {
     }
 
     fn forwards(&self, service: &Service) -> bool {
-        service.routes.iter().all(|route| {
-            self.forwarding
-                .get(&(service.label.clone(), route.path.clone()))
-                .is_some_and(|forwarding| {
-                    !forwarding.cancel.is_cancelled()
-                        && forwarding.authorization == route.authorization
-                })
-        })
+        self.forwarding
+            .get(&(service.label.clone(), service.route.path.clone()))
+            .is_some_and(|forwarding| {
+                !forwarding.cancel.is_cancelled()
+                    && forwarding.authorization == service.route.authorization
+            })
     }
 
     /// Active route with the longest path containing `path`.

@@ -122,10 +122,7 @@ impl Fixture {
                 instance_id: "app".into(),
                 services: vec![Service {
                     label: "app".into(),
-                    routes: vec![ServiceRoute {
-                        path: "/".into(),
-                        authorization: Authorization::Public,
-                    }],
+                    route: ServiceRoute::new(None, Authorization::Public).unwrap(),
                     backend: upstream.backend(),
                 }],
             }])

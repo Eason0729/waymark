@@ -8,13 +8,13 @@ use crate::protocol::{ErrorCode, OperationError, validation};
 
 use crate::proxy::{BackendRef, Inner, ServiceRoute, forwarding::Forwarding};
 
-/// Requested label and routes, paired with their local backend before acceptance.
+/// Requested label and route, paired with their local backend before acceptance.
 /// The backend is local configuration and is never serialized into Interconnect messages.
 #[derive(Clone)]
 pub struct Service {
     /// The most specific DNS label of the public hostname under the zone.
     pub label: String,
-    pub routes: Vec<ServiceRoute>,
+    pub route: ServiceRoute,
     pub backend: BackendRef,
 }
 
@@ -37,8 +37,8 @@ pub(crate) struct ServiceBackends {
 }
 pub(crate) type ServiceBackendsByLabel = BTreeMap<String, Vec<ServiceBackends>>;
 
-/// Reject an entire label if its paths conflict. A shorter path must never pick up traffic
-/// configured with a different authorization rule on that label.
+/// Reject an entire label if its services conflict: one path with two authorization rules,
+/// or one execution serving a path twice.
 fn collect_backends(
     instances: Vec<ApplicationInstance>,
 ) -> (ServiceBackendsByLabel, BTreeMap<String, OperationError>) {
@@ -50,7 +50,7 @@ fn collect_backends(
                 continue;
             }
             let routes = backends.entry(service.label.clone()).or_default();
-            if let Err(error) = add_service(routes, &instance.instance_id, &service) {
+            if let Err(error) = add_backend(routes, &instance.instance_id, &service) {
                 backends.remove(&service.label);
                 refused.insert(service.label, error);
             }
@@ -62,26 +62,16 @@ fn collect_backends(
     (backends, refused)
 }
 
-fn add_service(
-    routes: &mut Vec<ServiceBackends>,
-    instance_id: &str,
-    service: &Service,
-) -> Result<(), OperationError> {
-    validation::label(&service.label)?;
-    let paths: Vec<_> = service.routes.iter().map(|r| r.path.clone()).collect();
-    validation::paths(&paths)?;
-    for route in &service.routes {
-        add_backend(routes, route, instance_id, &service.backend)?;
-    }
-    Ok(())
-}
-
 fn add_backend(
     routes: &mut Vec<ServiceBackends>,
-    route: &ServiceRoute,
     instance_id: &str,
-    backend: &BackendRef,
+    Service {
+        label,
+        route,
+        backend,
+    }: &Service,
 ) -> Result<(), OperationError> {
+    validation::label(label)?;
     let Some(existing) = routes.iter_mut().find(|r| r.route.path == route.path) else {
         routes.push(ServiceBackends {
             route: route.clone(),

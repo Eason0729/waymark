@@ -42,7 +42,7 @@ impl Instance {
             instance_id,
             services: vec![Service {
                 label: labels.label.clone(),
-                routes: labels.routes.clone(),
+                route: labels.route.clone(),
                 backend: backend.clone(),
             }],
         };
@@ -55,18 +55,13 @@ impl Instance {
         }
     }
 
-    /// Remove the incompatible routes and every service left without routes.
-    /// Returns whether any service lost all of its routes.
+    /// Remove the services at an incompatible route.
+    /// Returns whether any service was removed.
     fn remove_routes(&mut self, incompatible: &BTreeSet<RouteKey>) -> bool {
         let services = &mut self.application.services;
-        for service in services.iter_mut() {
-            service.routes.retain(|route| {
-                !incompatible.contains(&(service.label.clone(), route.path().into()))
-            });
-        }
-        let emptied = services.iter().any(|s| s.routes.is_empty());
-        services.retain(|s| !s.routes.is_empty());
-        emptied
+        let count = services.len();
+        services.retain(|s| !incompatible.contains(&(s.label.clone(), s.route.path().into())));
+        services.len() != count
     }
 }
 
@@ -161,19 +156,15 @@ impl Instances {
     /// enumeration order.
     fn incompatible_routes(&self) -> BTreeSet<RouteKey> {
         let mut configurations = BTreeMap::<RouteKey, (&Labels, bool)>::new();
-        let routes = self.0.values().flat_map(|instance| {
+        let routes = self.0.values().map(|instance| {
             let labels = &instance.labels;
-            labels
-                .routes
-                .iter()
-                .map(move |route| ((labels.label.clone(), route.path().into()), labels))
+            ((labels.label.clone(), labels.route.path().into()), labels)
         });
         for (key, labels) in routes {
             configurations
                 .entry(key)
                 .and_modify(|(previous, incompatible)| {
-                    *incompatible |=
-                        previous.port != labels.port || previous.routes != labels.routes;
+                    *incompatible |= previous.port != labels.port || previous.route != labels.route;
                 })
                 .or_insert((labels, false));
         }

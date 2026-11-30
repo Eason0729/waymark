@@ -31,7 +31,7 @@ impl ServiceConfig {
         self.validate()?;
         Ok(Service {
             label: self.label.clone(),
-            routes: vec![self.route()?],
+            route: self.route()?,
             backend,
         })
     }

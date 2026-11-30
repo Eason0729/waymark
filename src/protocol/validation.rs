@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use crate::protocol::{ErrorCode, OperationError};
 
 fn invalid(reason: &str) -> OperationError {
@@ -115,19 +113,6 @@ pub fn canonical_path(path: &str) -> Result<String, OperationError> {
         return Err(invalid("path_invalid"));
     }
     Ok(result)
-}
-
-pub fn paths(paths: &[String]) -> Result<(), OperationError> {
-    if paths.is_empty() {
-        return Err(invalid("paths_empty"));
-    }
-    let mut seen = HashSet::new();
-    for path in paths {
-        if canonical_path(path)? != *path || !seen.insert(path) {
-            return Err(invalid("path_invalid"));
-        }
-    }
-    Ok(())
 }
 
 pub fn path_matches(prefix: &str, path: &str) -> bool {

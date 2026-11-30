@@ -6,7 +6,7 @@ pub(crate) struct Labels {
     /// `waymark.host`: the most specific DNS label of the public hostname.
     pub label: String,
     pub port: u16,
-    pub routes: Vec<ServiceRoute>,
+    pub route: ServiceRoute,
 }
 impl Labels {
     pub fn parse(labels: &BTreeMap<String, String>) -> Result<Option<Self>, &'static str> {
@@ -28,7 +28,7 @@ impl Labels {
         Ok(Some(Self {
             label: label.clone(),
             port,
-            routes: vec![route],
+            route,
         }))
     }
 }
@@ -51,26 +51,23 @@ mod tests {
         let mut labels = labels();
         labels.insert("waymark.path".into(), "/tools".into());
         assert_eq!(
-            Labels::parse(&labels).unwrap().unwrap().routes[0],
+            Labels::parse(&labels).unwrap().unwrap().route,
             ServiceRoute::new(Some("/tools"), Authorization::Public).unwrap()
         );
         labels.insert("waymark.auth".into(), "mcp:user:eason".into());
         assert_eq!(
-            Labels::parse(&labels).unwrap().unwrap().routes[0],
+            Labels::parse(&labels).unwrap().unwrap().route,
             ServiceRoute::new(Some("/tools"), Authorization::McpUser("eason".into())).unwrap()
         );
     }
     #[test]
     fn the_default_path_is_mcp_only_for_mcp_services() {
         let mut labels = labels();
-        assert_eq!(
-            Labels::parse(&labels).unwrap().unwrap().routes[0].path(),
-            "/"
-        );
+        assert_eq!(Labels::parse(&labels).unwrap().unwrap().route.path(), "/");
         for auth in ["mcp", "mcp:admin", "mcp:user:eason"] {
             labels.insert("waymark.auth".into(), auth.into());
             assert_eq!(
-                Labels::parse(&labels).unwrap().unwrap().routes[0].path(),
+                Labels::parse(&labels).unwrap().unwrap().route.path(),
                 "/mcp",
                 "{auth}"
             );

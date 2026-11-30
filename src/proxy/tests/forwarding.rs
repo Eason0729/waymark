@@ -155,22 +155,13 @@ async fn an_invalid_label_configuration_does_not_cancel_healthy_forwarding() {
 
     let upstream = Upstream::start(Router::new().fallback(|| async { "ready" })).await;
     let publication = Published::new(upstream.backend()).await;
-    let healthy = Service {
-        label: "app".into(),
-        routes: vec![ServiceRoute {
-            path: "/".into(),
-            authorization: Authorization::Public,
-        }],
+    let service = |label: &str| Service {
+        label: label.into(),
+        route: ServiceRoute::new(None, Authorization::Public).unwrap(),
         backend: upstream.backend(),
     };
-    let invalid = Service {
-        label: "broken".into(),
-        routes: vec![ServiceRoute {
-            path: "//invalid".into(),
-            authorization: Authorization::Public,
-        }],
-        backend: upstream.backend(),
-    };
+    let healthy = service("app");
+    let invalid = service("broken.label");
     let mut source = ApplicationSource(publication.proxy.inner.clone());
     source
         .replace_instances(vec![ApplicationInstance {
