@@ -42,7 +42,7 @@ impl Passwords {
             })
         })
         .await
-        .map_err(|_| AuthError::unavailable())
+        .map_err(|_| failed())
     }
 
     fn acquire_worker(&self) -> AuthResult<OwnedSemaphorePermit> {
@@ -63,8 +63,12 @@ pub(super) async fn hash_on_worker(
         Argon2::default()
             .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
             .map(|hash| hash.to_string())
-            .map_err(|_| AuthError::unavailable())
+            .map_err(|_| failed())
     })
     .await
-    .map_err(|_| AuthError::unavailable())?
+    .map_err(|_| failed())?
+}
+
+fn failed() -> AuthError {
+    AuthError::new(ErrorKind::Unavailable, "password_worker_failed")
 }

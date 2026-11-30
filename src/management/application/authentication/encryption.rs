@@ -1,5 +1,5 @@
 //! Authenticated encryption and keyed digests under the deployment's encryption key.
-use crate::management::authentication::{AuthError, AuthResult, EncryptionKey};
+use crate::management::authentication::{AuthError, AuthResult, EncryptionKey, ErrorKind};
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
@@ -23,13 +23,13 @@ impl EncryptionKey {
         let ciphertext = self
             .cipher()?
             .encrypt(XNonce::from_slice(&nonce), payload)
-            .map_err(|_| AuthError::unavailable())?;
+            .map_err(|_| failed())?;
         Ok([nonce.as_slice(), &ciphertext].concat())
     }
 
     pub(crate) fn unseal(&self, context: &str, bytes: &[u8]) -> AuthResult<Zeroizing<Vec<u8>>> {
         if bytes.len() < NONCE_LENGTH {
-            return Err(AuthError::unavailable());
+            return Err(failed());
         }
         let (nonce, ciphertext) = bytes.split_at(NONCE_LENGTH);
         let payload = Payload {
@@ -39,7 +39,7 @@ impl EncryptionKey {
         self.cipher()?
             .decrypt(XNonce::from_slice(nonce), payload)
             .map(Zeroizing::new)
-            .map_err(|_| AuthError::unavailable())
+            .map_err(|_| failed())
     }
 
     /// HMAC-SHA256, for secrets that are compared but never recovered, such as recovery codes.
@@ -57,6 +57,10 @@ impl EncryptionKey {
     }
 
     fn cipher(&self) -> AuthResult<XChaCha20Poly1305> {
-        XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| AuthError::unavailable())
+        XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| failed())
     }
+}
+
+fn failed() -> AuthError {
+    AuthError::new(ErrorKind::Unavailable, "encryption_failed")
 }

@@ -161,6 +161,6 @@ fn verify_key_check(key: &EncryptionKey, stored: &[u8]) -> AuthResult<()> {
     if key.unseal(KEY_CHECK_CONTEXT, stored)?.as_slice() == KEY_CHECK_PLAINTEXT {
         Ok(())
     } else {
-        Err(AuthError::unavailable())
+        Err(AuthError::new(ErrorKind::Unavailable, "encryption_failed"))
     }
 }
