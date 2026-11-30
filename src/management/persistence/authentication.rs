@@ -1,6 +1,6 @@
 //! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
 use super::{Tx, entities::*, storage_error};
-use crate::management::domain::installation::Installation;
+use crate::management::domain::{account::Account, installation::Installation};
 use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
@@ -30,56 +30,39 @@ pub(crate) struct ServiceAuthentication {
     enabled: bool,
 }
 
-/// A user and its credentials, stored in `users` and `account_authentication`.
-#[derive(Clone)]
-pub(crate) struct Account {
-    pub user_id: String,
-    pub name: String,
-    pub admin: bool,
-    pub enabled: bool,
-    pub password_hash: String,
-    pub revision: i64,
-    /// Incremented when the password or factors change; pending proofs bound to an older
-    /// generation (login challenges, TOTP enrollments) stop working.
-    pub credential_generation: i64,
-    pub totp_secret: Option<Vec<u8>>,
-    /// Code length of the confirmed TOTP factor: 6 or 8.
-    pub totp_digits: u32,
-    pub recovery_set: Option<String>,
+/// An account is stored in `users` and `account_authentication`.
+fn account(user: user::Model, credential: account_authentication::Model) -> Account {
+    Account {
+        user_id: user.id,
+        name: user.name,
+        admin: user.admin,
+        enabled: user.enabled,
+        password_hash: credential.password_hash,
+        revision: credential.revision,
+        credential_generation: credential.credential_generation,
+        totp_secret: credential.totp_secret,
+        totp_digits: credential.totp_digits,
+        recovery_set: credential.recovery_set,
+    }
 }
-impl Account {
-    fn from_models(user: user::Model, credential: account_authentication::Model) -> Self {
-        Self {
-            user_id: user.id,
-            name: user.name,
-            admin: user.admin,
-            enabled: user.enabled,
-            password_hash: credential.password_hash,
-            revision: credential.revision,
-            credential_generation: credential.credential_generation,
-            totp_secret: credential.totp_secret,
-            totp_digits: credential.totp_digits,
-            recovery_set: credential.recovery_set,
-        }
-    }
-    fn models(&self) -> (user::ActiveModel, account_authentication::ActiveModel) {
-        let user = user::ActiveModel {
-            id: Set(self.user_id.clone()),
-            name: Set(self.name.clone()),
-            admin: Set(self.admin),
-            enabled: Set(self.enabled),
-        };
-        let credential = account_authentication::ActiveModel {
-            user_id: Set(self.user_id.clone()),
-            password_hash: Set(self.password_hash.clone()),
-            revision: Set(self.revision),
-            credential_generation: Set(self.credential_generation),
-            totp_secret: Set(self.totp_secret.clone()),
-            totp_digits: Set(self.totp_digits),
-            recovery_set: Set(self.recovery_set.clone()),
-        };
-        (user, credential)
-    }
+
+fn account_models(account: &Account) -> (user::ActiveModel, account_authentication::ActiveModel) {
+    let user = user::ActiveModel {
+        id: Set(account.user_id.clone()),
+        name: Set(account.name.clone()),
+        admin: Set(account.admin),
+        enabled: Set(account.enabled),
+    };
+    let credential = account_authentication::ActiveModel {
+        user_id: Set(account.user_id.clone()),
+        password_hash: Set(account.password_hash.clone()),
+        revision: Set(account.revision),
+        credential_generation: Set(account.credential_generation),
+        totp_secret: Set(account.totp_secret.clone()),
+        totp_digits: Set(account.totp_digits),
+        recovery_set: Set(account.recovery_set.clone()),
+    };
+    (user, credential)
 }
 
 impl BrowserSession {
@@ -276,7 +259,7 @@ impl Tx {
             .await
             .map_err(failed)?
             .ok_or_else(|| storage_error("user missing for its credentials"))?;
-        Ok(Some(Account::from_models(user, credential)))
+        Ok(Some(account(user, credential)))
     }
 
     pub(crate) async fn existing_account(&self, user_id: &str) -> Result<Account> {
@@ -313,7 +296,7 @@ impl Tx {
                 let user = users
                     .remove(&credential.user_id)
                     .ok_or_else(|| storage_error("user missing for its credentials"))?;
-                Ok(Account::from_models(user, credential))
+                Ok(account(user, credential))
             })
             .collect()
     }
@@ -345,14 +328,14 @@ impl Tx {
     }
 
     pub(crate) async fn insert_account(&self, account: &Account) -> Result<()> {
-        let (user, credential) = account.models();
+        let (user, credential) = account_models(account);
         user.insert(&self.0).await.map_err(failed)?;
         credential.insert(&self.0).await.map_err(failed)?;
         Ok(())
     }
 
     pub(crate) async fn save_account(&self, account: &Account) -> Result<()> {
-        let (user, credential) = account.models();
+        let (user, credential) = account_models(account);
         user.update(&self.0).await.map_err(failed)?;
         credential.update(&self.0).await.map_err(failed)?;
         Ok(())

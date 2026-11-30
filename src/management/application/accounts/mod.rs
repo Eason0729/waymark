@@ -10,8 +10,8 @@ use super::{
 use crate::management::{
     Core, Kind,
     authentication::*,
+    domain::account::Account,
     error::{Error, Result},
-    persistence::Account,
 };
 use zeroize::Zeroizing;
 

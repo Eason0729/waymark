@@ -13,7 +13,8 @@ use crate::management::{
         new_id,
     },
     authentication::*,
-    persistence::{Account, Table, TotpEnrollmentRecord, Tx},
+    domain::account::Account,
+    persistence::{Table, TotpEnrollmentRecord, Tx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 

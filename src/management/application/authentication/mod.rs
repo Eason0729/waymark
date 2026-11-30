@@ -8,8 +8,8 @@ pub(crate) use second_factor::*;
 use crate::management::{
     Core,
     authentication::*,
+    domain::account::Account,
     error::{Error, Result},
-    persistence::Account,
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};

@@ -4,7 +4,8 @@ use crate::management::error::{Error, Result};
 use crate::management::{
     application::new_id,
     authentication::{AccountSecurity, RecoveryCode, RecoveryCodes},
-    persistence::{Account, Tx},
+    domain::account::Account,
+    persistence::Tx,
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};

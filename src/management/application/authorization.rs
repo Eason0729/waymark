@@ -2,8 +2,9 @@
 //! acts in.
 use super::authentication::digest;
 use crate::management::{
+    domain::account::Account,
     error::{Error, Result},
-    persistence::{Account, Tx},
+    persistence::Tx,
 };
 
 /// What a dashboard use case requires of its user.
