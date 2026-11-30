@@ -30,7 +30,6 @@ impl InterconnectSession {
 pub(crate) struct InterconnectConnection {
     pub installation: Installation,
     pub cancel: CancellationToken,
-    pub expires_at: Option<i64>,
 }
 
 pub(crate) struct InterconnectHub {

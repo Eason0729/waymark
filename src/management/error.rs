@@ -107,8 +107,6 @@ pub enum Error {
     AccessTokenInvalid,
     AccessTokenRevoked,
     AccessTokenExpired,
-    /// The access token of an open connection expired; the installation reconnects.
-    ConnectionExpired,
     ConnectionClosed,
     ConnectionReplaced,
     CallCancelled,
@@ -218,7 +216,6 @@ impl Error {
             Self::AccessTokenInvalid => "access_token_invalid",
             Self::AccessTokenRevoked => "access_token_revoked",
             Self::AccessTokenExpired => "access_token_expired",
-            Self::ConnectionExpired => "connection_expired",
             Self::ConnectionClosed => "connection_closed",
             Self::ConnectionReplaced => "connection_replaced",
             Self::CallCancelled => "call_cancelled",
@@ -342,7 +339,6 @@ impl Error {
             }
             Self::ServiceStopped
             | Self::AuthenticationUnavailable
-            | Self::ConnectionExpired
             | Self::ConnectionClosed
             | Self::CallCancelled
             | Self::CloudflareNotStarted

@@ -137,7 +137,6 @@ impl Core {
         hub.open_connection(super::hub::InterconnectConnection {
             installation,
             cancel: context.cancellation.clone(),
-            expires_at,
         });
         Ok(AuthenticatedConnection {
             installation_id,
@@ -161,7 +160,8 @@ impl Core {
             .installation_secret(installation_id))
     }
 
-    /// `tx` reads a presented access token; a connection is checked against the hub.
+    /// A call on a connection is checked against the hub; otherwise `tx` reads the presented
+    /// access token.
     pub(crate) async fn authenticate_installation(
         &self,
         hub: &super::InterconnectHub,
@@ -172,19 +172,12 @@ impl Core {
             return Err(Error::CallCancelled);
         }
         if let Some(installation_id) = &context.connection_installation_id {
-            let connection = hub
+            return hub
                 .connections
                 .get(installation_id)
                 .filter(|c| c.cancel == context.cancellation)
-                .ok_or(Error::ConnectionClosed)?;
-            if connection
-                .expires_at
-                .is_some_and(|at| at <= super::authentication::now(self))
-            {
-                connection.cancel.cancel();
-                return Err(Error::ConnectionExpired);
-            }
-            return Ok(connection.installation.clone());
+                .map(|c| c.installation.clone())
+                .ok_or(Error::ConnectionClosed);
         }
         self.authenticate_presented_access_token(tx, context)
             .await
