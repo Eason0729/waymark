@@ -1,8 +1,10 @@
 //! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
 use super::{Tx, entities::*, mapping, storage_error};
 use crate::management::domain::{
+    TOMBSTONE_SECONDS,
     account::{Account, EnrollmentState, TotpEnrollment},
     installation::Installation,
+    session::BrowserSession,
 };
 use crate::management::error::{Error, Result};
 use sea_orm::{
@@ -12,10 +14,6 @@ use sea_orm::{
 };
 use subtle::ConstantTimeEq;
 
-/// Tombstones of sessions and TOTP enrollments are kept this long after their deadline.
-const TOMBSTONE_SECONDS: i64 = 86400;
-
-pub(crate) use browser_session::Model as BrowserSession;
 pub(crate) use installation_request::Model as InstallationRequest;
 pub(crate) use login_challenge::Model as LoginChallengeRecord;
 pub(crate) use oauth_access_token::Model as OAuthAccessToken;
@@ -65,12 +63,6 @@ fn account_models(account: &Account) -> (user::ActiveModel, account_authenticati
         recovery_set: Set(account.recovery_set.clone()),
     };
     (user, credential)
-}
-
-impl BrowserSession {
-    pub fn is_valid(&self, at: i64) -> bool {
-        !self.revoked && self.expires_at > at
-    }
 }
 
 /// Tables whose size `AuthenticationPolicy::maximum_records` limits.
@@ -359,6 +351,7 @@ impl Tx {
             .one(&self.0)
             .await
             .map_err(failed)?
+            .map(mapping::browser_session)
             .filter(|session| session.is_valid(at))
         else {
             return Ok(None);
@@ -370,22 +363,26 @@ impl Tx {
     }
 
     pub(crate) async fn insert_browser_session(&self, session: BrowserSession) -> Result<()> {
-        insert(&self.0, session).await
+        insert(&self.0, mapping::browser_session_model(session)).await
     }
 
     pub(crate) async fn browser_sessions(&self, user_id: &str) -> Result<Vec<BrowserSession>> {
-        browser_session::Entity::find()
+        Ok(browser_session::Entity::find()
             .filter(browser_session::Column::UserId.eq(user_id))
             .all(&self.0)
             .await
-            .map_err(failed)
+            .map_err(failed)?
+            .into_iter()
+            .map(mapping::browser_session)
+            .collect())
     }
 
     pub(crate) async fn browser_session(&self, id: &str) -> Result<Option<BrowserSession>> {
-        browser_session::Entity::find_by_id(id)
+        Ok(browser_session::Entity::find_by_id(id)
             .one(&self.0)
             .await
-            .map_err(failed)
+            .map_err(failed)?
+            .map(mapping::browser_session))
     }
 
     pub(crate) async fn revoke_browser_session(&self, id: &str) -> Result<()> {

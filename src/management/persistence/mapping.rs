@@ -8,6 +8,7 @@ use crate::management::domain::{
     account::{EnrollmentState, TotpEnrollment},
     installation::Installation,
     route::Route,
+    session::BrowserSession,
 };
 
 fn invalid(field: &str) -> DbErr {
@@ -99,6 +100,30 @@ pub(super) fn route_active(route: &Route) -> route::ActiveModel {
         hostname: Set(route.hostname.clone()),
         installation_id: Set(route.installation_id.clone()),
         tunnel_id: Set(route.tunnel_id.clone()),
+    }
+}
+
+pub(super) fn browser_session(model: browser_session::Model) -> BrowserSession {
+    BrowserSession {
+        id: model.id,
+        user_id: model.user_id,
+        token_hash: model.token_hash,
+        dashboard_token_hash: model.dashboard_token_hash,
+        created_at: model.created_at,
+        expires_at: model.expires_at,
+        revoked: model.revoked,
+    }
+}
+
+pub(super) fn browser_session_model(session: BrowserSession) -> browser_session::Model {
+    browser_session::Model {
+        id: session.id,
+        user_id: session.user_id,
+        token_hash: session.token_hash,
+        dashboard_token_hash: session.dashboard_token_hash,
+        created_at: session.created_at,
+        expires_at: session.expires_at,
+        revoked: session.revoked,
     }
 }
 

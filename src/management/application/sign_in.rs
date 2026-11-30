@@ -10,8 +10,8 @@ use crate::management::error::{Error, Kind, Result};
 use crate::management::{
     Core,
     authentication::*,
-    domain::account::Account,
-    persistence::{BrowserSession, LoginChallengeRecord, Table, Tx},
+    domain::{account::Account, session::BrowserSession},
+    persistence::{LoginChallengeRecord, Table, Tx},
 };
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
