@@ -273,3 +273,153 @@ fn login_redirect(
         .insert(header::LOCATION, login.as_str().parse().expect("login URL"));
     response
 }
+
+#[allow(clippy::too_many_lines)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use AuthorizationError::{Denied, Invalid, Malformed, Unavailable};
+
+    fn user(name: &str, admin: bool) -> User {
+        User {
+            name: name.into(),
+            admin,
+        }
+    }
+    fn allow(identity: &Identity) -> Decision<'_> {
+        match identity {
+            Identity::User(user) => Decision::Allow { user: Some(user) },
+            Identity::Mcp { .. } => Decision::Allow { user: None },
+        }
+    }
+    fn mcp(label: &str, user: Option<User>) -> Identity {
+        Identity::Mcp {
+            labels: vec![label.into()],
+            user,
+        }
+    }
+
+    /// One row per `waymark.auth` value of the feature map.
+    #[test]
+    fn decide_applies_every_waymark_auth_value() {
+        let alice = Identity::User(user("alice", false));
+        let root = Identity::User(user("root", true));
+        let bob = Identity::User(user("bob", false));
+        let token = mcp("app", None);
+        let alice_token = mcp("app", Some(user("alice", false)));
+        let root_token = mcp("app", Some(user("root", true)));
+        let bob_token = mcp("app", Some(user("bob", false)));
+        let other_label = mcp("other", Some(user("root", true)));
+        let named = |name: &str| Authorization::NamedUser(name.into());
+        let mcp_named = |name: &str| Authorization::McpUser(name.into());
+        use Credential::{Absent, Authenticated as As};
+        let rows: Vec<(Authorization, Credential, Decision)> = vec![
+            // public: forward without Waymark authentication.
+            (Authorization::Public, Absent, Decision::Anonymous),
+            (
+                Authorization::Public,
+                Credential::Malformed,
+                Decision::Anonymous,
+            ),
+            (
+                Authorization::Public,
+                Credential::Unavailable,
+                Decision::Anonymous,
+            ),
+            (Authorization::Public, As(&root), Decision::Anonymous),
+            // user: an authenticated enabled user.
+            (Authorization::User, As(&alice), allow(&alice)),
+            (Authorization::User, Absent, Decision::Deny(Invalid)),
+            (
+                Authorization::User,
+                Credential::Invalid,
+                Decision::Deny(Invalid),
+            ),
+            (
+                Authorization::User,
+                Credential::Malformed,
+                Decision::Deny(Malformed),
+            ),
+            (
+                Authorization::User,
+                Credential::Unavailable,
+                Decision::Deny(Unavailable),
+            ),
+            (Authorization::User, As(&root_token), Decision::Deny(Denied)),
+            // admin: that user is an administrator.
+            (Authorization::Admin, As(&root), allow(&root)),
+            (Authorization::Admin, As(&alice), Decision::Deny(Denied)),
+            (Authorization::Admin, Absent, Decision::Deny(Invalid)),
+            // user:<name>: the named user; administrator status does not override it.
+            (named("bob"), As(&bob), allow(&bob)),
+            (named("bob"), As(&root), Decision::Deny(Denied)),
+            (named("bob"), As(&bob_token), Decision::Deny(Denied)),
+            (named("bob"), Credential::Invalid, Decision::Deny(Invalid)),
+            // optional-user: absent or invalid credentials permit anonymous access.
+            (Authorization::OptionalUser, As(&alice), allow(&alice)),
+            (Authorization::OptionalUser, Absent, Decision::Anonymous),
+            (
+                Authorization::OptionalUser,
+                Credential::Invalid,
+                Decision::Anonymous,
+            ),
+            (
+                Authorization::OptionalUser,
+                Credential::Malformed,
+                Decision::Deny(Malformed),
+            ),
+            (
+                Authorization::OptionalUser,
+                Credential::Unavailable,
+                Decision::Deny(Unavailable),
+            ),
+            // mcp: an MCP bearer token covering this service address.
+            (Authorization::Mcp, As(&token), allow(&token)),
+            (Authorization::Mcp, As(&alice_token), allow(&alice_token)),
+            (Authorization::Mcp, As(&other_label), Decision::Deny(Denied)),
+            (Authorization::Mcp, As(&root), Decision::Deny(Denied)),
+            (Authorization::Mcp, Absent, Decision::Deny(Invalid)),
+            (
+                Authorization::Mcp,
+                Credential::Malformed,
+                Decision::Deny(Malformed),
+            ),
+            (
+                Authorization::Mcp,
+                Credential::Unavailable,
+                Decision::Deny(Unavailable),
+            ),
+            // mcp:admin: the approving user is also an administrator.
+            (Authorization::McpAdmin, As(&root_token), allow(&root_token)),
+            (
+                Authorization::McpAdmin,
+                As(&alice_token),
+                Decision::Deny(Denied),
+            ),
+            (Authorization::McpAdmin, As(&token), Decision::Deny(Denied)),
+            (
+                Authorization::McpAdmin,
+                As(&other_label),
+                Decision::Deny(Denied),
+            ),
+            (Authorization::McpAdmin, As(&root), Decision::Deny(Denied)),
+            // mcp:user:<name>: the approving user also matches the name.
+            (mcp_named("bob"), As(&bob_token), allow(&bob_token)),
+            (mcp_named("bob"), As(&root_token), Decision::Deny(Denied)),
+            (mcp_named("bob"), As(&token), Decision::Deny(Denied)),
+            (mcp_named("bob"), As(&bob), Decision::Deny(Denied)),
+            (
+                mcp_named("bob"),
+                Credential::Invalid,
+                Decision::Deny(Invalid),
+            ),
+        ];
+        for (rule, credential, expected) in rows {
+            assert_eq!(
+                rule.decide(credential, "app"),
+                expected,
+                "{rule:?} {credential:?}"
+            );
+        }
+    }
+}

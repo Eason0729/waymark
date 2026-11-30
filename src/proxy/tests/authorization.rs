@@ -184,42 +184,6 @@ const COOKIE: Option<(&str, &str)> = Some(("cookie", "waymark_session=token; app
 const BEARER: Option<(&str, &str)> = Some(("authorization", "Bearer token"));
 
 #[tokio::test]
-async fn human_rules_use_current_identity_and_named_users_have_no_admin_bypass() {
-    let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
-    for (rule, identity, status) in [
-        (Authorization::User, user("alice", false), StatusCode::OK),
-        (
-            Authorization::Admin,
-            user("alice", false),
-            StatusCode::FORBIDDEN,
-        ),
-        (Authorization::Admin, user("alice", true), StatusCode::OK),
-        (
-            Authorization::NamedUser("bob".into()),
-            user("alice", true),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            Authorization::NamedUser("bob".into()),
-            user("bob", false),
-            StatusCode::OK,
-        ),
-        (
-            Authorization::User,
-            mcp(Some("alice"), true, "app"),
-            StatusCode::FORBIDDEN,
-        ),
-    ] {
-        let f = Fixture::new(Api::new(identity), upstream.backend(), rule, "/");
-        let response = f.proxy.handle(request("/", COOKIE)).await;
-        assert_eq!(response.status(), status);
-        drop(response);
-        assert_eq!(f.api.calls(), 1);
-        f.shutdown().await;
-    }
-    upstream.shutdown().await;
-}
-#[tokio::test]
 async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
     let upstream = Upstream::start(Router::new().fallback(any(
         |request: Request<Body>| async move {
@@ -483,7 +447,7 @@ async fn login_redirect_retains_path_and_query_and_ambiguous_cookies_are_rejecte
     upstream.shutdown().await;
 }
 #[tokio::test]
-async fn mcp_checks_approved_label_and_associated_user_and_strips_its_bearer() {
+async fn mcp_strips_the_bearer_and_answers_a_denied_token_with_403() {
     let upstream = Upstream::start(Router::new().fallback(any(
         |request: Request<Body>| async move {
             assert!(!request.headers().contains_key("authorization"));
@@ -491,36 +455,12 @@ async fn mcp_checks_approved_label_and_associated_user_and_strips_its_bearer() {
         },
     )))
     .await;
+    // `decide` covers every rule; these rows check the response of each outcome.
     for (rule, identity, status) in [
         (Authorization::Mcp, mcp(None, false, "app"), StatusCode::OK),
         (
-            Authorization::McpAdmin,
-            mcp(None, false, "app"),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            Authorization::McpAdmin,
-            mcp(Some("alice"), true, "app"),
-            StatusCode::OK,
-        ),
-        (
-            Authorization::McpUser("bob".into()),
-            mcp(Some("alice"), true, "app"),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            Authorization::McpUser("bob".into()),
-            mcp(Some("bob"), false, "app"),
-            StatusCode::OK,
-        ),
-        (
             Authorization::Mcp,
             mcp(Some("alice"), true, "other"),
-            StatusCode::FORBIDDEN,
-        ),
-        (
-            Authorization::Mcp,
-            user("alice", true),
             StatusCode::FORBIDDEN,
         ),
     ] {
