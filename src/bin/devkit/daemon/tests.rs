@@ -4,6 +4,39 @@ use config::Backend;
 use std::{fs::File, path::PathBuf};
 use tokio::sync::oneshot;
 use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
+use waymark::proxy::{ApplicationSource, Proxy, ProxyRunner};
+
+/// A proxy whose Interconnect client reaches an in-process Core.
+async fn connected_proxy() -> (Core, ProxyRunner, (Proxy, ApplicationSource)) {
+    let (core, _) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([0; 32]),
+    ))
+    .await
+    .unwrap();
+    let access_token = core
+        .bootstrap_local(
+            "Devkit",
+            Some(waymark::management::AssignedTunnel {
+                id: "assigned".into(),
+                token: "connector".into(),
+            }),
+        )
+        .await
+        .unwrap();
+    let (runner, proxy, source) = ProxyRunner::new(
+        core.in_process_client(access_token),
+        core.rate_limiter(),
+        waymark::proxy::ProxyConfig {
+            management_hostname: "login.example.test".into(),
+        },
+    )
+    .unwrap();
+    (core, runner, (proxy, source))
+}
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -20,42 +53,9 @@ impl Fixture {
         let owner = directory.open_lock(DAEMON_LOCK).unwrap();
         owner.try_lock().unwrap();
         let listener = UnixListener::bind(directory.socket()).unwrap();
-        let (core, _) = Core::start(CoreOptions::new(
-            CoreConfig {
-                zone: "example.test".into(),
-                hostname: "login.example.test".into(),
-            },
-            EncryptionKey::new([0; 32]),
-        ))
-        .await
-        .unwrap();
-        let access_token = core
-            .bootstrap_local(
-                "Devkit",
-                Some(waymark::management::AssignedTunnel {
-                    id: "assigned".into(),
-                    token: "connector".into(),
-                }),
-            )
-            .await
-            .unwrap();
-        let (client, proxy, source) = waymark::proxy::ProxyRunner::new(
-            core.in_process_client(access_token),
-            core.rate_limiter(),
-            waymark::proxy::ProxyConfig {
-                management_hostname: "login.example.test".into(),
-            },
-        )
-        .unwrap();
+        let (core, runner, proxy) = connected_proxy().await;
         let stop = CancellationToken::new();
-        let (ready, proxy_ready) = oneshot::channel();
-        let runtime_stop = stop.clone();
-        let runtime = async move {
-            ready
-                .send((proxy, source))
-                .map_err(|_| io::Error::other("startup cancelled"))?;
-            client.run(runtime_stop).await.map_err(io::Error::other)
-        };
+        let runtime = runner.run(stop.clone()).map_err(io::Error::other);
         let state = temporary.path().join("state.json");
         let task = tokio::spawn(server::serve(
             listener,
@@ -64,7 +64,7 @@ impl Fixture {
             state.clone(),
             stop,
             runtime,
-            proxy_ready,
+            proxy,
         ));
         (
             Self {
@@ -297,13 +297,13 @@ async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup(
     owner.try_lock().unwrap();
     let listener = UnixListener::bind(directory.socket()).unwrap();
     let state = temporary.path().join("state.json");
+    let (core, runner, proxy) = connected_proxy().await;
     let stop = CancellationToken::new();
     let runtime_stop = stop.clone();
-    let (ready, proxy_ready) = oneshot::channel();
     let (cleanup, cleaning) = oneshot::channel();
     let (finish, finished) = oneshot::channel();
     let runtime = async move {
-        let _ready = ready;
+        let _runner = runner;
         runtime_stop.cancelled().await;
         cleanup.send(()).unwrap();
         finished.await.unwrap();
@@ -316,7 +316,7 @@ async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup(
         state.clone(),
         stop,
         runtime,
-        proxy_ready,
+        proxy,
     ));
     let first = attach(&directory, &state, vec![]).await.unwrap();
     drop(startup);
@@ -345,6 +345,7 @@ async fn shutdown_keeps_new_commands_out_until_the_runtime_has_finished_cleanup(
     assert!(!directory.socket().exists());
     assert_released(&directory, DAEMON_LOCK).await;
     drop(next_lock);
+    core.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -356,10 +357,10 @@ async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
     owner.try_lock().unwrap();
     let listener = UnixListener::bind(directory.socket()).unwrap();
     let state = temporary.path().join("state.json");
-    let (ready, proxy_ready) = oneshot::channel();
+    let (core, runner, proxy) = connected_proxy().await;
     let (fail, failed) = oneshot::channel();
     let runtime = async move {
-        let _ready = ready;
+        let _runner = runner;
         failed.await.unwrap();
         Err(io::Error::other("connector failed"))
     };
@@ -370,7 +371,7 @@ async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
         state.clone(),
         CancellationToken::new(),
         runtime,
-        proxy_ready,
+        proxy,
     ));
     let mut command = attach(&directory, &state, vec![]).await.unwrap();
     drop(startup);
@@ -393,4 +394,5 @@ async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
     assert_released(&directory, DAEMON_LOCK).await;
     assert_released(&directory, "lifecycle.lock").await;
     assert!(!directory.socket().exists());
+    core.shutdown().await.unwrap();
 }

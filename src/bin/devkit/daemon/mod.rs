@@ -7,6 +7,7 @@ pub(crate) mod lifecycle;
 mod server;
 
 use config::ServiceConfig;
+use futures_util::TryFutureExt;
 use ipc::{Command, Response};
 use lifecycle::RuntimeDirectory;
 use std::{
@@ -17,13 +18,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{
-    net::{UnixListener, UnixStream},
-    sync::oneshot,
-};
+use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 use waymark::interconnect::installation::Installation;
-use waymark::proxy::{ApplicationSource, Proxy};
+use waymark::proxy::ProxyRunner;
 
 /// Held by the running daemon for its whole life.
 const DAEMON_LOCK: &str = "daemon.lock";
@@ -187,6 +185,8 @@ pub(crate) async fn run(state: &Path) -> io::Result<()> {
     let owner = directory.open_lock(DAEMON_LOCK)?;
     owner.try_lock().map_err(io::Error::other)?;
     let installation = Installation::load(&state).map_err(io::Error::other)?;
+    let (runner, proxy, source) =
+        ProxyRunner::for_installation(installation).map_err(io::Error::other)?;
     match std::fs::remove_file(directory.socket()) {
         Ok(()) => (),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -209,8 +209,9 @@ pub(crate) async fn run(state: &Path) -> io::Result<()> {
         let _ = waymark::program::shutdown_signal().await;
         signal_stop.cancel();
     });
-    let (ready, proxy_ready) = oneshot::channel();
-    let runtime = run_proxy(installation, ready, stop.clone());
+    let runtime = runner
+        .run_with_tunnel(stop.clone())
+        .map_err(io::Error::other);
     let result = server::serve(
         listener,
         directory,
@@ -218,25 +219,12 @@ pub(crate) async fn run(state: &Path) -> io::Result<()> {
         state,
         stop,
         runtime,
-        proxy_ready,
+        (proxy, source),
     )
     .await;
     signal.abort();
     let _ = signal.await;
     result
-}
-
-async fn run_proxy(
-    installation: Installation,
-    ready: oneshot::Sender<(Proxy, ApplicationSource)>,
-    stop: CancellationToken,
-) -> io::Result<()> {
-    let (runner, proxy, source) =
-        waymark::proxy::ProxyRunner::for_installation(installation).map_err(io::Error::other)?;
-    if ready.send((proxy, source)).is_err() {
-        return Ok(());
-    }
-    runner.run_with_tunnel(stop).await.map_err(io::Error::other)
 }
 
 #[allow(clippy::too_many_lines, clippy::excessive_nesting)]

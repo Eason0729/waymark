@@ -46,10 +46,10 @@ pub(super) async fn serve(
     state: PathBuf,
     cancellation: CancellationToken,
     runtime: impl Future<Output = io::Result<()>>,
-    mut proxy_ready: oneshot::Receiver<(Proxy, ApplicationSource)>,
+    (proxy, source): (Proxy, ApplicationSource),
 ) -> io::Result<()> {
     let (sender, mut events) = mpsc::channel(128);
-    let mut registry = CommandRegistry::new(state, sender);
+    let mut registry = CommandRegistry::new(state, sender, proxy, source);
     tokio::pin!(runtime);
     let exit = run_event_loop(
         &mut registry,
@@ -57,7 +57,6 @@ pub(super) async fn serve(
         &directory,
         &cancellation,
         runtime.as_mut(),
-        &mut proxy_ready,
         &mut events,
     )
     .await;
@@ -126,7 +125,7 @@ impl<'a> IdleShutdown<'a> {
     }
 }
 
-/// Apply connections, command events, and proxy startup to the registry one at a time.
+/// Apply connections and command events to the registry one at a time.
 /// Stop on cancellation, a runtime or listener failure, or once idle under the lifecycle lock.
 async fn run_event_loop<R: Future<Output = io::Result<()>>>(
     registry: &mut CommandRegistry,
@@ -134,7 +133,6 @@ async fn run_event_loop<R: Future<Output = io::Result<()>>>(
     directory: &RuntimeDirectory,
     cancellation: &CancellationToken,
     mut runtime: Pin<&mut R>,
-    proxy_ready: &mut oneshot::Receiver<(Proxy, ApplicationSource)>,
     events: &mut mpsc::Receiver<Event>,
 ) -> LoopExit {
     let mut idle = IdleShutdown::new(directory);
@@ -148,15 +146,6 @@ async fn run_event_loop<R: Future<Output = io::Result<()>>>(
                     runtime_finished: true,
                     lifecycle_lock: None,
                 };
-            },
-            ready = &mut *proxy_ready, if !registry.has_proxy() => {
-                let Ok((proxy, source)) = ready else {
-                    let error = io::Error::other("Devkit proxy startup failed");
-                    return LoopExit::stopped(Err(error));
-                };
-                if let Err(error) = registry.connect_proxy(proxy, source) {
-                    return LoopExit::stopped(Err(error));
-                }
             },
             event = events.recv() => match event.expect("daemon owns event sender") {
                 Event::Start {
@@ -225,29 +214,32 @@ struct CommandRegistry {
     tasks: TaskTracker,
     commands: BTreeMap<u64, RunningCommand>,
     backends: BTreeMap<Backend, BackendRef>,
-    proxy: Option<(Proxy, ApplicationSource)>,
+    proxy: Proxy,
+    source: ApplicationSource,
     next_id: u64,
 }
 
 impl CommandRegistry {
-    fn new(state: PathBuf, events: mpsc::Sender<Event>) -> Self {
+    fn new(
+        state: PathBuf,
+        events: mpsc::Sender<Event>,
+        proxy: Proxy,
+        source: ApplicationSource,
+    ) -> Self {
         Self {
             state,
             events,
             tasks: TaskTracker::new(),
             commands: BTreeMap::new(),
             backends: BTreeMap::new(),
-            proxy: None,
+            proxy,
+            source,
             next_id: 0,
         }
     }
 
     fn is_empty(&self) -> bool {
         self.commands.is_empty()
-    }
-
-    fn has_proxy(&self) -> bool {
-        self.proxy.is_some()
     }
 
     /// Accept a connection from the same user and serve it as a new command.
@@ -274,18 +266,7 @@ impl CommandRegistry {
             .spawn(serve_connection(stream, id, events, output, stop));
     }
 
-    /// Publish the current inventory to the started proxy, then report readiness
-    /// to commands that attached before it started.
-    fn connect_proxy(&mut self, proxy: Proxy, mut source: ApplicationSource) -> io::Result<()> {
-        replace_inventory(&mut source, &self.commands, &mut self.backends)?;
-        for command in self.commands.values().filter(|command| command.attached) {
-            report_ready(&self.tasks, &proxy, command, &self.backends);
-        }
-        self.proxy = Some((proxy, source));
-        Ok(())
-    }
-
-    /// Attach a command's services and reply with the outcome.
+    /// Attach a command's services, wait for their readiness, and reply with the outcome.
     fn attach(
         &mut self,
         id: u64,
@@ -294,10 +275,13 @@ impl CommandRegistry {
         reply: oneshot::Sender<io::Result<()>>,
     ) {
         let result = self.attach_services(id, state, services);
-        if result.is_ok()
-            && let Some((proxy, _)) = &self.proxy
-        {
-            report_ready(&self.tasks, proxy, &self.commands[&id], &self.backends);
+        if result.is_ok() {
+            report_ready(
+                &self.tasks,
+                &self.proxy,
+                &self.commands[&id],
+                &self.backends,
+            );
         }
         let _ = reply.send(result);
     }
@@ -336,10 +320,7 @@ impl CommandRegistry {
     }
 
     fn publish_inventory(&mut self) -> io::Result<()> {
-        let Some((_, source)) = self.proxy.as_mut() else {
-            return Ok(());
-        };
-        replace_inventory(source, &self.commands, &mut self.backends)
+        replace_inventory(&mut self.source, &self.commands, &mut self.backends)
     }
 
     /// Tell every connected command why the daemon is stopping.
@@ -359,6 +340,7 @@ impl CommandRegistry {
         self.tasks.close();
         self.tasks.wait().await;
         drop(self.commands);
+        drop(self.source);
         drop(self.proxy);
     }
 }
