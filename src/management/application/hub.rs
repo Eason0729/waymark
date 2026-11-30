@@ -1,7 +1,8 @@
 //! Interconnect hub: the routes Core serves and each installation's live `Connect` session.
 //! Core holds the hub's mutex to order a route write with the activity it depends on.
+use crate::management::domain::installation::Installation;
 use crate::management::error::Error;
-use crate::management::persistence::{Installation, RouteRecord};
+use crate::management::persistence::RouteRecord;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,

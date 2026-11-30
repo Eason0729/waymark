@@ -1,7 +1,7 @@
 //! Tunnel requests reuse the persisted assignment or the installation's stable Cloudflare name.
 //! A tunnel nothing uses any more, after its installation was deleted, is deleted at Cloudflare.
 use super::*;
-use crate::management::persistence::{AssignedTunnel, Installation};
+use crate::management::{domain::installation::Installation, persistence::AssignedTunnel};
 use crate::protocol::CallContext;
 use std::future::Future;
 use uuid::Uuid;

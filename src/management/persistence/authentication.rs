@@ -1,5 +1,6 @@
 //! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
-use super::{Installation, Tx, entities::*, storage_error};
+use super::{Tx, entities::*, storage_error};
+use crate::management::domain::installation::Installation;
 use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,

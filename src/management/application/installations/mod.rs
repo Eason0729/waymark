@@ -8,8 +8,9 @@ use super::{
 };
 use crate::management::{
     Core, InstallationAccessToken,
+    domain::installation::Installation,
     error::{Error, Result},
-    persistence::{Installation, Tx},
+    persistence::Tx,
 };
 use crate::protocol::{AuthenticatedConnection, CallContext, OperationError};
 use sha2::{Digest, Sha256};

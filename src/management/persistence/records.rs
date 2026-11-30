@@ -1,10 +1,3 @@
-#[derive(Clone, Debug)]
-pub(crate) struct Installation {
-    pub id: String,
-    pub display_name: String,
-    pub approved_at: Option<std::time::SystemTime>,
-    pub revoked: bool,
-}
 /// A route: one DNS label under the zone, owned by the installation that added it first.
 #[derive(Clone)]
 pub(crate) struct RouteRecord {

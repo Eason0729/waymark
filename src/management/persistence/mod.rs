@@ -6,6 +6,7 @@ mod mapping;
 mod migrations;
 mod records;
 mod refresh;
+use crate::management::domain::installation::Installation;
 use crate::management::error::{Error, Result};
 use crate::protocol::InstallationAccessToken;
 pub(crate) use authentication::*;

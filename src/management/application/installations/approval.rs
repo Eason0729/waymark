@@ -9,6 +9,7 @@ use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
+    domain::installation::Installation,
     persistence::{InstallationRequest, Table},
 };
 use std::collections::{HashMap, HashSet};
@@ -32,7 +33,7 @@ impl Activity {
 
 fn details(
     request: &InstallationRequest,
-    installation: Option<&crate::management::persistence::Installation>,
+    installation: Option<&Installation>,
     activity: &Activity,
 ) -> InstallationDetails {
     InstallationDetails {
@@ -51,10 +52,7 @@ fn details(
         used_by_core: activity.used_by_core(&request.id),
     }
 }
-fn installation_details(
-    installation: &crate::management::persistence::Installation,
-    activity: &Activity,
-) -> InstallationDetails {
+fn installation_details(installation: &Installation, activity: &Activity) -> InstallationDetails {
     InstallationDetails {
         id: installation.id.clone(),
         name: Some(installation.display_name.clone()),

@@ -1,6 +1,7 @@
 //! Management application services with a private relational persistence adapter.
 mod application;
 pub mod authentication;
+mod domain;
 pub mod error;
 pub mod http;
 pub mod oauth;

@@ -4,6 +4,7 @@
 use sea_orm::{DbErr, Set};
 
 use super::entities::*;
+use crate::management::domain::installation::Installation;
 
 fn invalid(field: &str) -> DbErr {
     DbErr::Type(format!("invalid persisted {field}"))
@@ -25,8 +26,8 @@ fn timestamp(
     }
 }
 
-pub(super) fn installation(model: installation::Model) -> Result<super::Installation, DbErr> {
-    Ok(super::Installation {
+pub(super) fn installation(model: installation::Model) -> Result<Installation, DbErr> {
+    Ok(Installation {
         id: model.id,
         display_name: model.display_name,
         approved_at: timestamp(model.approved_seconds, model.approved_nanos)?,
@@ -35,7 +36,7 @@ pub(super) fn installation(model: installation::Model) -> Result<super::Installa
 }
 
 pub(super) fn installation_active(
-    installation: &super::Installation,
+    installation: &Installation,
     hash: Option<Vec<u8>>,
     tunnel: Option<super::AssignedTunnel>,
 ) -> installation::ActiveModel {
