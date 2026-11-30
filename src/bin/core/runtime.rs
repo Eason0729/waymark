@@ -161,7 +161,7 @@ where
         waymark::rate_limit::RateLimiter::new(Default::default()),
     )
     .await
-    .map_err(io::Error::other)?;
+    .map_err(|error| io::Error::other(error.reason))?;
     let result = run_components(
         &config,
         &core,
@@ -172,7 +172,10 @@ where
         start_connector,
     )
     .await;
-    let shutdown = core.shutdown().await.map_err(io::Error::other);
+    let shutdown = core
+        .shutdown()
+        .await
+        .map_err(|error| io::Error::other(error.reason));
     drop(core);
     drop(directory);
     result.and(shutdown)
@@ -202,11 +205,11 @@ where
     };
     core.start_cloudflare(cloudflare_config, cloudflare)
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|error| io::Error::other(error.reason))?;
     let access_token = core
         .bootstrap_local("Core", None)
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|error| io::Error::other(error.reason))?;
     let (runner, proxy, source) = waymark::proxy::ProxyRunner::new(
         waymark::interconnect::in_process_core(core.clone(), access_token),
         core.rate_limiter(),
@@ -254,7 +257,10 @@ where
     let outcome = supervise(core, &stop, &mut tasks).await;
     stop.cancel();
     // Close authenticated Interconnect transports before waiting for HTTP requests to finish.
-    let shutdown = core.shutdown().await.map_err(io::Error::other);
+    let shutdown = core
+        .shutdown()
+        .await
+        .map_err(|error| io::Error::other(error.reason));
     let cleanup = drain(tasks).await;
     outcome.and(shutdown).and(cleanup)
 }
@@ -329,7 +335,7 @@ async fn supervise(
     tokio::select! {
         biased;
         _ = stop.cancelled() => Ok(()),
-        error = core.wait_stopped() => error.map_err(io::Error::other),
+        error = core.wait_stopped() => error.map_err(|error| io::Error::other(error.reason)),
         result = tasks.join_next() => component_exit(result),
     }
 }
@@ -390,7 +396,7 @@ where
                     "Cloudflare provisioning unavailable; retrying"
                 );
             }
-            Err(error) => return Err(io::Error::other(error)),
+            Err(error) => return Err(io::Error::other(error.reason)),
         }
         tokio::select! {
             biased;
