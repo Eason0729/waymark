@@ -55,9 +55,7 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         .dashboard_token();
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     let request = Route {
         label: "app".into(),
     };
@@ -98,9 +96,7 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
         .dashboard_token();
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     core.add_route(context.request(Route {
         label: "app".into(),
     }))
@@ -128,9 +124,7 @@ async fn a_failing_hostname_does_not_hold_back_other_dns_work() {
     let core = management(None).await;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     for label in ["app", "other"] {
         core.add_route(context.request(Route {
             label: label.into(),
@@ -156,9 +150,7 @@ async fn publishing_keeps_a_record_that_is_not_a_cname() {
     let core = management(None).await;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     for label in ["app", "other"] {
         core.add_route(context.request(Route {
             label: label.into(),
@@ -187,9 +179,7 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     let core = management(Some(&path)).await;
     let access_token = core.bootstrap_local("test", None).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     assert_eq!(
         core.get_tunnel(context.request(()))
             .await
@@ -264,9 +254,7 @@ async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() 
         .await
         .unwrap();
     let context = CallContext::with_access_token(token.access_token.as_str());
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     let provision = tokio::spawn({
         let core = core.clone();
         async move { core.get_tunnel(context.request(())).await }
@@ -315,9 +303,7 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
         .await
         .unwrap();
     let context = CallContext::with_access_token(refreshed.access_token.as_str());
-    core.start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     let route = Route {
         label: "app".into(),
     };
@@ -341,10 +327,7 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     // The unused tunnel is durable: the next Core deletes it.
     remote.state.lock().await.connector_attached = false;
     let restarted = management(Some(&path)).await;
-    restarted
-        .start_cloudflare(config(), remote.client.clone())
-        .await
-        .unwrap();
+    restarted.start_cloudflare(remote.config()).await.unwrap();
     wait_remote(&remote, |state| state.tunnels.is_empty()).await;
     assert_eq!(remote.state.lock().await.tunnel_deletes, 2);
     restarted.shutdown().await.unwrap();

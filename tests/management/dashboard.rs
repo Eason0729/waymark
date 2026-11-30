@@ -132,9 +132,7 @@ async fn serve_dashboard() {
         .unwrap();
     // A fake Cloudflare assigns other installations' tunnels and takes DNS work.
     let remote = cloudflare_support::Remote::start().await;
-    core.start_cloudflare(cloudflare_support::config(), remote.client.clone())
-        .await
-        .unwrap();
+    core.start_cloudflare(remote.config()).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
     for label in ["retained", "running", "remove"] {
         core.add_route(context.request(Route {

@@ -84,9 +84,7 @@ impl Fixture {
             )
             .await
             .unwrap();
-        core.start_cloudflare(cloudflare_support::config(), remote.client.clone())
-            .await
-            .unwrap();
+        core.start_cloudflare(remote.config()).await.unwrap();
         Self {
             core,
             context: CallContext::with_access_token(access_token.access_token),

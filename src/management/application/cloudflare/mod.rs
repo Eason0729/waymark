@@ -23,33 +23,38 @@ use crate::management::{
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct CloudflareSync {
-    client: Cloudflare,
     config: CloudflareConfig,
     /// One executor orders Cloudflare writes, including GetTunnel calls.
     operations: Mutex<()>,
 }
 
-impl Core {
-    /// Start the supervised Cloudflare runner after opening management state.
-    pub async fn start_cloudflare(
-        &self,
-        config: CloudflareConfig,
-        client: Cloudflare,
-    ) -> Result<()> {
+impl CloudflareSync {
+    pub(crate) fn new(config: CloudflareConfig) -> Result<Self> {
         let valid = is_cloudflare_id(&config.account_id)
             && is_cloudflare_id(&config.zone_id)
             && is_proxy_service(&config.proxy_service);
         if !valid {
             return Err(Error::CloudflareConfigurationInvalid);
         }
+        Ok(Self {
+            config,
+            operations: Mutex::new(()),
+        })
+    }
+
+    fn client(&self) -> &Cloudflare {
+        &self.config.client
+    }
+}
+
+impl Core {
+    /// Start the supervised Cloudflare runner after opening management state.
+    pub async fn start_cloudflare(&self, config: CloudflareConfig) -> Result<()> {
+        let cloudflare = CloudflareSync::new(config)?;
         self.ensure_running()?;
         self.0
             .cloudflare
-            .set(CloudflareSync {
-                client,
-                config,
-                operations: Mutex::new(()),
-            })
+            .set(cloudflare)
             .map_err(|_| Error::CloudflareAlreadyStarted)?;
         self.spawn_task(run_cloudflare(
             Arc::downgrade(&self.0),

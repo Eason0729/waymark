@@ -18,12 +18,12 @@ impl CloudflareSync {
     pub(super) async fn publish(&self, hostname: &str, tunnel_id: &str) -> Result<()> {
         let tunnel = Uuid::parse_str(tunnel_id).map_err(|_| Error::TunnelIdInvalid)?;
         // Repeating a configuration write has the same effect as the original write.
-        self.client
+        self.client()
             .replace_http_service(&self.config.account_id, tunnel, &self.config.proxy_service)
             .await
             .map_err(cloudflare_error)?;
         let records = self
-            .client
+            .client()
             .dns_records(&self.config.zone_id, Some(hostname))
             .await
             .map_err(cloudflare_error)?;
@@ -31,14 +31,14 @@ impl CloudflareSync {
         match records.iter().find(|dns| dns.record_type == "CNAME") {
             Some(dns) if matches(dns, hostname, tunnel_id) && dns.proxied == Some(true) => Ok(()),
             Some(dns) => {
-                self.client
+                self.client()
                     .replace_tunnel_dns_record(&self.config.zone_id, &dns.id, hostname, tunnel)
                     .await
                     .map_err(cloudflare_error)?;
                 Ok(())
             }
             None if records.is_empty() => {
-                self.client
+                self.client()
                     .create_tunnel_dns_record(&self.config.zone_id, hostname, tunnel)
                     .await
                     .map_err(cloudflare_error)?;
@@ -50,7 +50,7 @@ impl CloudflareSync {
 
     pub(super) async fn remove(&self, hostname: &str, tunnel_id: &str) -> Result<()> {
         let records = self
-            .client
+            .client()
             .dns_records(&self.config.zone_id, Some(hostname))
             .await
             .map_err(cloudflare_error)?;
@@ -59,7 +59,7 @@ impl CloudflareSync {
             .filter(|dns| matches(dns, hostname, tunnel_id))
         {
             match self
-                .client
+                .client()
                 .delete_dns_record(&self.config.zone_id, &dns.id)
                 .await
             {

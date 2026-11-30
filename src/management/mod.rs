@@ -31,13 +31,14 @@ pub struct RouteDetails {
     pub active: bool,
 }
 
-/// Cloudflare account, zone and the HTTP or Unix socket service reached by each tunnel.
-/// The authenticated API client is supplied separately to `start_cloudflare`.
-#[derive(Clone, Debug)]
+/// Cloudflare account, zone and the HTTP or Unix socket service reached by each tunnel, with
+/// the authenticated API client.
+#[derive(Clone)]
 pub struct CloudflareConfig {
     pub account_id: String,
     pub zone_id: String,
     pub proxy_service: String,
+    pub client: cloudflare_api::Cloudflare,
 }
 
 /// Management application service implementing the generated Interconnect server trait.

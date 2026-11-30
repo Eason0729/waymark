@@ -199,8 +199,9 @@ where
         account_id: config.account_id.clone(),
         zone_id: config.zone_id.clone(),
         proxy_service: service.clone(),
+        client: cloudflare,
     };
-    core.start_cloudflare(cloudflare_config, cloudflare)
+    core.start_cloudflare(cloudflare_config)
         .await
         .map_err(io::Error::other)?;
     let access_token = core

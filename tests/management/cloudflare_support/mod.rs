@@ -17,14 +17,7 @@ use waymark::management::{AssignedTunnel, CloudflareConfig, Core, CoreConfig};
 
 pub const TUNNEL: &str = "9c0a7922-53da-4a1f-9865-937a6bc93398";
 const IDENTIFIER: &str = "0123456789abcdef0123456789abcdef";
-
-pub fn config() -> CloudflareConfig {
-    CloudflareConfig {
-        account_id: IDENTIFIER.into(),
-        zone_id: IDENTIFIER.into(),
-        proxy_service: "http://localhost:3000".into(),
-    }
-}
+const PROXY_SERVICE: &str = "http://localhost:3000";
 
 pub fn tunnel() -> AssignedTunnel {
     AssignedTunnel {
@@ -82,6 +75,15 @@ impl Drop for Remote {
     }
 }
 impl Remote {
+    pub fn config(&self) -> CloudflareConfig {
+        CloudflareConfig {
+            account_id: IDENTIFIER.into(),
+            zone_id: IDENTIFIER.into(),
+            proxy_service: PROXY_SERVICE.into(),
+            client: self.client.clone(),
+        }
+    }
+
     pub async fn start() -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let state = Arc::new(Mutex::new(RemoteState::default()));
@@ -199,7 +201,7 @@ async fn handle(
         assert_eq!(method, "PUT");
         assert_eq!(
             body["config"]["ingress"],
-            json!([{"service":remote.proxy_service.clone().unwrap_or_else(||config().proxy_service)}])
+            json!([{"service":remote.proxy_service.clone().unwrap_or_else(|| PROXY_SERVICE.into())}])
         );
         return ok(json!({"version":1}));
     }

@@ -186,12 +186,16 @@ impl CloudflareSync {
     /// Delete the tunnel unless Cloudflare lists it as deleted already.
     async fn delete_tunnel(&self, id: Uuid) -> Result<()> {
         if self
-            .client
+            .client()
             .tunnel_exists(&self.config.account_id, id)
             .await
             .map_err(cloudflare_error)?
         {
-            match self.client.delete_tunnel(&self.config.account_id, id).await {
+            match self
+                .client()
+                .delete_tunnel(&self.config.account_id, id)
+                .await
+            {
                 Ok(()) | Err(cloudflare_api::Error::Rejected { status: 404, .. }) => (),
                 Err(error) => return Err(cloudflare_error(error)),
             }
@@ -205,7 +209,7 @@ impl CloudflareSync {
     ) -> Result<Option<cloudflare_api::Tunnel>> {
         let name = format!("waymark-{installation_id}");
         let tunnels = self
-            .client
+            .client()
             .tunnels_named(&self.config.account_id, &name)
             .await
             .map_err(cloudflare_error)?;
@@ -223,7 +227,7 @@ impl CloudflareSync {
         let tunnel = match self.find_installation_tunnel(installation_id).await? {
             Some(tunnel) => tunnel,
             None => self
-                .client
+                .client()
                 .create_tunnel(
                     &self.config.account_id,
                     &format!("waymark-{installation_id}"),
@@ -231,7 +235,7 @@ impl CloudflareSync {
                 .await
                 .map_err(cloudflare_error)?,
         };
-        self.client
+        self.client()
             .replace_http_service(
                 &self.config.account_id,
                 tunnel.id,
@@ -240,7 +244,7 @@ impl CloudflareSync {
             .await
             .map_err(cloudflare_error)?;
         let token = self
-            .client
+            .client()
             .tunnel_token(&self.config.account_id, tunnel.id)
             .await
             .map_err(cloudflare_error)?;
