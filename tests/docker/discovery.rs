@@ -44,13 +44,16 @@ async fn docker_inventory_registers_and_forwards_to_the_application() {
 }
 
 #[tokio::test]
-async fn conflicting_ports_disable_only_the_shared_label_and_recover() {
+async fn conflicting_authorization_disables_only_the_shared_label_and_recovers() {
     let engine = Arc::new(Engine::default());
     engine.put(container("abc", "shared", 1));
     engine.put(container("bcd", "independent", 1));
-    engine.put(container("def", "shared", 2));
+    let mut private = container("def", "shared", 1);
+    private["Config"]["Labels"]["waymark.auth"] = json!("user");
+    engine.put(private);
     let mut fixture = Fixture::start(engine.clone()).await;
-    assert_eq!(fixture.snapshot().await.len(), 2);
+    // The proxy, not Docker discovery, rejects the conflicting label.
+    assert!(fixture.snapshot().await.is_empty());
     fixture
         .status("independent.example.test", StatusCode::OK)
         .await;

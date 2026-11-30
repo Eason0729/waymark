@@ -4,22 +4,15 @@ use crate::docker::{
     observation::{Container, Event},
 };
 use crate::proxy::{ApplicationInstance, BackendRef, Service};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    net::SocketAddr,
-};
+use std::{collections::BTreeMap, net::SocketAddr};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 struct Instance {
     started_at: i128,
     addresses: Vec<SocketAddr>,
-    labels: Labels,
     backend: BackendRef,
     application: ApplicationInstance,
 }
-
-/// A route's service address: label and path.
-type RouteKey = (String, String);
 
 impl Instance {
     /// Keep execution identity across network changes. Keep its connector
@@ -41,27 +34,17 @@ impl Instance {
         let application = ApplicationInstance {
             instance_id,
             services: vec![Service {
-                label: labels.label.clone(),
-                route: labels.route.clone(),
+                label: labels.label,
+                route: labels.route,
                 backend: backend.clone(),
             }],
         };
         Self {
             started_at,
             addresses,
-            labels,
             backend,
             application,
         }
-    }
-
-    /// Remove the services at an incompatible route.
-    /// Returns whether any service was removed.
-    fn remove_routes(&mut self, incompatible: &BTreeSet<RouteKey>) -> bool {
-        let services = &mut self.application.services;
-        let count = services.len();
-        services.retain(|s| !incompatible.contains(&(s.label.clone(), s.route.path().into())));
-        services.len() != count
     }
 }
 
@@ -91,8 +74,8 @@ impl Instances {
         false
     }
 
-    /// Replace the inventory with the running, labelled containers, then drop
-    /// routes whose configuration conflicts at a shared service address.
+    /// Replace the inventory with the running, labelled containers. The proxy
+    /// rejects a label whose containers conflict.
     pub fn refresh(&mut self, containers: Vec<Container>) -> Result<Vec<Diagnostic>, Error> {
         let mut next = BTreeMap::new();
         let mut diagnostics = Vec::new();
@@ -108,15 +91,6 @@ impl Instances {
             }
         }
         self.0 = next;
-        let incompatible = self.incompatible_routes();
-        for (id, instance) in &mut self.0 {
-            if instance.remove_routes(&incompatible) {
-                diagnostics.push(diagnostic(
-                    id,
-                    "incompatible configuration at a shared service address",
-                ));
-            }
-        }
         Ok(diagnostics)
     }
 
@@ -152,35 +126,8 @@ impl Instances {
         Ok(Some(Instance::new(started_at, addresses, labels, previous)))
     }
 
-    /// Reject every participant of a conflicting service address, independent of
-    /// enumeration order.
-    fn incompatible_routes(&self) -> BTreeSet<RouteKey> {
-        let mut configurations = BTreeMap::<RouteKey, (&Labels, bool)>::new();
-        let routes = self.0.values().map(|instance| {
-            let labels = &instance.labels;
-            ((labels.label.clone(), labels.route.path().into()), labels)
-        });
-        for (key, labels) in routes {
-            configurations
-                .entry(key)
-                .and_modify(|(previous, incompatible)| {
-                    *incompatible |= previous.port != labels.port || previous.route != labels.route;
-                })
-                .or_insert((labels, false));
-        }
-        configurations
-            .into_iter()
-            .filter(|(_, (_, bad))| *bad)
-            .map(|(key, _)| key)
-            .collect()
-    }
-
     pub fn applications(&self) -> Vec<ApplicationInstance> {
-        self.0
-            .values()
-            .filter(|i| !i.application.services.is_empty())
-            .map(|i| i.application.clone())
-            .collect()
+        self.0.values().map(|i| i.application.clone()).collect()
     }
 }
 
