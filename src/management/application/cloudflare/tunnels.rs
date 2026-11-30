@@ -83,17 +83,18 @@ impl Core {
         installation_id: &str,
         tunnel: &AssignedTunnel,
     ) -> Result<()> {
-        let hub = self.0.hub.lock().await;
-        let authenticated = {
-            let (tx, _) = self.read().await?;
-            self.authenticate_installation(&hub, &tx, context).await
-        };
-        if let Err(reason) = authenticated {
-            self.0.store.record_unused_tunnel(tunnel).await?;
+        let write = self.write().await?;
+        if let Err(reason) = self
+            .authenticate_installation(&write.hub, &write.tx, context)
+            .await
+        {
+            write.tx.record_unused_tunnel(tunnel).await?;
+            write.commit().await?;
             self.0.cloudflare_changed.notify_one();
             return Err(reason);
         }
-        self.0.store.assign_tunnel(installation_id, tunnel).await
+        write.tx.assign_tunnel(installation_id, tunnel).await?;
+        write.commit().await
     }
 
     async fn stored_tunnel(
@@ -101,11 +102,9 @@ impl Core {
         context: &CallContext,
     ) -> Result<(Installation, Option<AssignedTunnel>)> {
         let hub = self.0.hub.lock().await;
-        let installation = {
-            let (tx, _) = self.read().await?;
-            self.authenticate_installation(&hub, &tx, context).await?
-        };
-        let tunnel = self.0.store.tunnel(&installation.id).await?;
+        let (tx, _) = self.read().await?;
+        let installation = self.authenticate_installation(&hub, &tx, context).await?;
+        let tunnel = tx.tunnel(&installation.id).await?;
         Ok((installation, tunnel))
     }
 
@@ -115,7 +114,7 @@ impl Core {
         &self,
         retries: &mut BTreeMap<String, retry::Retry>,
     ) -> Result<()> {
-        let unused = self.0.store.unused_tunnels().await?;
+        let unused = self.read().await?.0.unused_tunnels().await?;
         retries.retain(|id, _| unused.contains(id));
         for id in unused {
             if retries
@@ -146,12 +145,15 @@ impl Core {
     async fn delete_unused_tunnel(&self, id: &str) -> Result<()> {
         let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
         let _execution = cloudflare.operations.lock().await;
-        if !self.0.store.tunnel_is_unused(id).await? {
+        let unused = self.read().await?.0.tunnel_is_unused(id).await?;
+        if !unused {
             return Ok(());
         }
         let tunnel_id = Uuid::parse_str(id).map_err(|_| Error::TunnelIdInvalid)?;
         cloudflare.delete_tunnel(tunnel_id).await?;
-        self.0.store.forget_tunnel(id).await
+        let write = self.write().await?;
+        write.tx.forget_tunnel(id).await?;
+        write.commit().await
     }
 
     /// Bound Cloudflare I/O by `REQUEST_TIMEOUT`, the call's cancellation and service shutdown.

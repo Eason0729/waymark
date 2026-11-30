@@ -64,7 +64,8 @@ impl Core {
     /// other hostnames proceeds.
     async fn cloudflare_pass(&self, retries: &mut BTreeMap<i64, retry::Retry>) -> Result<()> {
         let mut blocked_hostnames = BTreeSet::new();
-        for work in self.0.store.cloudflare_work().await? {
+        let pending = self.read().await?.0.cloudflare_work().await?;
+        for work in pending {
             if blocked_hostnames.contains(&work.hostname) {
                 continue;
             }
@@ -115,7 +116,9 @@ impl Core {
         if !work.delete && current_tunnel.as_ref() == Some(&work.tunnel_id) {
             cloudflare.publish(&work.hostname, &work.tunnel_id).await?;
         }
-        self.0.store.finish_cloudflare_work(work.id).await
+        let write = self.write().await?;
+        write.tx.finish_cloudflare_work(work.id).await?;
+        write.commit().await
     }
 }
 

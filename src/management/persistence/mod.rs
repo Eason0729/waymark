@@ -275,41 +275,39 @@ impl Tx {
             .map_err(storage_error)?;
         Ok(())
     }
-}
 
-impl Store {
     /// Tunnels that neither an installation nor a route uses.
-    pub async fn unused_tunnels(&self) -> Result<Vec<String>> {
+    pub(crate) async fn unused_tunnels(&self) -> Result<Vec<String>> {
         let tunnels = tunnel::Entity::find()
             .filter(unused_tunnels())
-            .all(&self.db)
+            .all(&self.0)
             .await
             .map_err(storage_error)?;
         Ok(tunnels.into_iter().map(|tunnel| tunnel.id).collect())
     }
 
-    pub async fn tunnel_is_unused(&self, id: &str) -> Result<bool> {
+    pub(crate) async fn tunnel_is_unused(&self, id: &str) -> Result<bool> {
         Ok(tunnel::Entity::find_by_id(id)
             .filter(unused_tunnels())
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .is_some())
     }
 
     /// Forget a tunnel Cloudflare no longer has, unless an installation or route uses it.
-    pub async fn forget_tunnel(&self, id: &str) -> Result<()> {
+    pub(crate) async fn forget_tunnel(&self, id: &str) -> Result<()> {
         tunnel::Entity::delete_by_id(id)
             .filter(unused_tunnels())
-            .exec(&self.db)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         Ok(())
     }
 
-    pub async fn tunnel(&self, installation_id: &str) -> Result<Option<AssignedTunnel>> {
+    pub(crate) async fn tunnel(&self, installation_id: &str) -> Result<Option<AssignedTunnel>> {
         let Some(installation) = installation::Entity::find_by_id(installation_id)
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
         else {
@@ -317,7 +315,9 @@ impl Store {
         };
         mapping::tunnel_access(installation).map_err(storage_error)
     }
+}
 
+impl Store {
     /// Save a route and queue its DNS record when it is new or moved to another tunnel.
     pub async fn commit_route(&self, route: &RouteRecord, tunnel_changed: bool) -> Result<()> {
         let tx = self.begin_write().await?;
@@ -368,10 +368,13 @@ impl Store {
         .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)
     }
-    pub async fn cloudflare_work(&self) -> Result<Vec<CloudflareWork>> {
+}
+
+impl Tx {
+    pub(crate) async fn cloudflare_work(&self) -> Result<Vec<CloudflareWork>> {
         Ok(cloudflare_work::Entity::find()
             .order_by_asc(cloudflare_work::Column::Id)
-            .all(&self.db)
+            .all(&self.0)
             .await
             .map_err(storage_error)?
             .into_iter()
@@ -383,18 +386,19 @@ impl Store {
             })
             .collect())
     }
-    pub async fn finish_cloudflare_work(&self, id: i64) -> Result<()> {
+
+    pub(crate) async fn finish_cloudflare_work(&self, id: i64) -> Result<()> {
         cloudflare_work::Entity::delete_by_id(id)
-            .exec(&self.db)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         Ok(())
     }
-    pub async fn assign_tunnel(&self, id: &str, access: &AssignedTunnel) -> Result<()> {
-        let tx = self.begin_write().await?;
-        save_tunnel(&tx, access).await.map_err(storage_error)?;
+
+    pub(crate) async fn assign_tunnel(&self, id: &str, access: &AssignedTunnel) -> Result<()> {
+        save_tunnel(&self.0, access).await.map_err(storage_error)?;
         let installation = installation::Entity::find_by_id(id)
-            .one(&tx)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .ok_or_else(|| storage_error("installation missing"))?;
@@ -404,12 +408,12 @@ impl Store {
         let mut installation = installation.into_active_model();
         installation.tunnel_id = Set(Some(access.id.clone()));
         installation.connector_token = Set(Some(access.token.clone()));
-        installation.update(&tx).await.map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        installation.update(&self.0).await.map_err(storage_error)?;
+        Ok(())
     }
 
-    pub async fn record_unused_tunnel(&self, tunnel: &AssignedTunnel) -> Result<()> {
-        save_tunnel(&self.db, tunnel).await.map_err(storage_error)
+    pub(crate) async fn record_unused_tunnel(&self, tunnel: &AssignedTunnel) -> Result<()> {
+        save_tunnel(&self.0, tunnel).await.map_err(storage_error)
     }
 }
 
