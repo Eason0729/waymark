@@ -3,10 +3,11 @@ use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
-    authentication::{EncryptionKey, RefreshResponse},
+    authentication::EncryptionKey,
     domain::installation::{self, ACCESS_TOKEN_SECONDS},
     persistence::RefreshRotation,
 };
+use crate::protocol::installation::RefreshResponse;
 use zeroize::Zeroizing;
 
 /// The sealed part of a refresh response, replayed for a retried `request_id`.

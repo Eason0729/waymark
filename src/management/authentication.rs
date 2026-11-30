@@ -164,46 +164,6 @@ pub struct LoginChallenge {
     pub methods: Vec<String>,
 }
 
-/// `POST /interconnect/install` response.
-#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-pub struct InstallResponse {
-    pub id: String,
-    pub installation_token: String,
-    pub url: String,
-    pub expires_at: String,
-}
-/// `POST /interconnect/confirm` response, sealed for a retried confirmation.
-#[derive(Serialize, Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-pub struct ConfirmResponse {
-    pub client_id: String,
-    pub refresh_token: String,
-}
-/// `POST /interconnect/refresh` response.
-#[derive(Serialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-pub struct RefreshResponse {
-    pub refresh_token: String,
-    pub access_token: String,
-    pub expires_at: String,
-    pub installation_secret: String,
-}
-
-// Debug omits the tokens.
-impl std::fmt::Debug for InstallResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InstallResponse").finish_non_exhaustive()
-    }
-}
-impl std::fmt::Debug for ConfirmResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConfirmResponse").finish_non_exhaustive()
-    }
-}
-impl std::fmt::Debug for RefreshResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RefreshResponse").finish_non_exhaustive()
-    }
-}
-
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct InstallationDetails {
     pub id: String,

@@ -4,6 +4,10 @@
 mod command;
 mod storage;
 use crate::protocol::InstallationAccessToken;
+use crate::protocol::installation::{
+    CONFIRM_PATH, ConfirmRequest, ConfirmResponse, INSTALL_PATH, REFRESH_PATH, RefreshRequest,
+    RefreshResponse,
+};
 pub use command::install;
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
@@ -151,18 +155,6 @@ struct Created {
     url: String,
     expires_at: String,
 }
-#[derive(Deserialize)]
-struct Confirmation {
-    client_id: String,
-    refresh_token: String,
-}
-#[derive(Deserialize)]
-struct Rotation {
-    refresh_token: String,
-    access_token: String,
-    expires_at: String,
-    installation_secret: String,
-}
 
 pub struct Installation {
     core: Url,
@@ -254,7 +246,7 @@ impl Installation {
         }
         let response = self
             .http
-            .post(self.endpoint("/interconnect/install"))
+            .post(self.endpoint(INSTALL_PATH))
             .send()
             .await
             .map_err(transport_error)?;
@@ -288,8 +280,10 @@ impl Installation {
         };
         let response = self
             .http
-            .post(self.endpoint("/interconnect/confirm"))
-            .json(&serde_json::json!({ "installation_token": pending.installation_token }))
+            .post(self.endpoint(CONFIRM_PATH))
+            .json(&ConfirmRequest {
+                installation_token: pending.installation_token.clone(),
+            })
             .send()
             .await
             .map_err(transport_error)?;
@@ -304,13 +298,13 @@ impl Installation {
             }
             return Err(Error::Rejected(status));
         }
-        let value: Confirmation = decode(response).await?;
+        let value: ConfirmResponse = decode(response).await?;
         if value.client_id.is_empty() || value.refresh_token.is_empty() {
             return Err(Error::InvalidResponse);
         }
         self.record.state = State::Installed(Credentials {
-            client_id: value.client_id,
-            refresh_token: value.refresh_token,
+            client_id: value.client_id.clone(),
+            refresh_token: value.refresh_token.clone(),
             request_id: None,
             access: None,
             installation_secret: None,
@@ -329,25 +323,26 @@ impl Installation {
         force: bool,
     ) -> Result<InstallationAccessToken, Error> {
         let credentials = self.credentials_mut()?;
-        if credentials.request_id.is_none() {
-            if !force
-                && let Some(access) = &credentials.access
-                && credentials.installation_secret.is_some()
-                && parse_expires(&access.expires_at, Error::InvalidState)?
-                    > OffsetDateTime::now_utc() + time::Duration::minutes(5)
-            {
-                return self.current_access_token();
-            }
-            credentials.request_id = Some(uuid::Uuid::new_v4().to_string());
+        if credentials.request_id.is_none()
+            && !force
+            && let Some(access) = &credentials.access
+            && credentials.installation_secret.is_some()
+            && parse_expires(&access.expires_at, Error::InvalidState)?
+                > OffsetDateTime::now_utc() + time::Duration::minutes(5)
+        {
+            return self.current_access_token();
         }
-        let body = serde_json::json!({
-            "refresh_token": credentials.refresh_token,
-            "request_id": credentials.request_id
-        });
+        let body = RefreshRequest {
+            refresh_token: credentials.refresh_token.clone(),
+            request_id: credentials
+                .request_id
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone(),
+        };
         self.save()?;
         let response = self
             .http
-            .post(self.endpoint("/interconnect/refresh"))
+            .post(self.endpoint(REFRESH_PATH))
             .json(&body)
             .send()
             .await
@@ -355,7 +350,7 @@ impl Installation {
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Rejected(response.status().as_u16()));
         }
-        let value: Rotation = decode(response).await?;
+        let value: RefreshResponse = decode(response).await?;
         if value.refresh_token.is_empty()
             || value.access_token.is_empty()
             || value.installation_secret.is_empty()
@@ -374,11 +369,11 @@ impl Installation {
         {
             return Err(Error::CoreAuthenticationFailed);
         }
-        credentials.installation_secret = Some(value.installation_secret);
-        credentials.refresh_token = value.refresh_token;
+        credentials.installation_secret = Some(value.installation_secret.clone());
+        credentials.refresh_token = value.refresh_token.clone();
         credentials.access = Some(Access {
-            access_token: value.access_token,
-            expires_at: value.expires_at,
+            access_token: value.access_token.clone(),
+            expires_at: value.expires_at.clone(),
         });
         credentials.request_id = None;
         self.save()?;

@@ -8,10 +8,11 @@ use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
-    authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
+    authentication::InstallationDetails,
     domain::installation::{self, Confirmation, Installation},
     persistence::{InstallationRequest, Table},
 };
+use crate::protocol::installation::{ConfirmResponse, InstallResponse};
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
 

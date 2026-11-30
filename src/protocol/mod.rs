@@ -3,6 +3,7 @@
 mod access_token;
 pub mod cookies;
 mod error;
+pub mod installation;
 mod service;
 pub mod validation;
 pub use access_token::InstallationAccessToken;

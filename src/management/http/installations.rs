@@ -1,8 +1,11 @@
 use super::{DeleteQuery, body, dashboard_token, limited, valid_host};
 use crate::management::{
     Core, Kind,
-    authentication::{InstallationDetails, RefreshResponse},
+    authentication::InstallationDetails,
     error::{Error, Result},
+};
+use crate::protocol::installation::{
+    CONFIRM_PATH, ConfirmRequest, INSTALL_PATH, REFRESH_PATH, RefreshRequest, RefreshResponse,
 };
 use axum::{
     Json, Router,
@@ -18,18 +21,6 @@ use axum::{
 use http::{HeaderMap, StatusCode, header};
 use serde::Deserialize;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Confirmation {
-    installation_token: String,
-}
-#[derive(Deserialize, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
-#[serde(deny_unknown_fields)]
-struct Refresh {
-    refresh_token: String,
-    request_id: String,
-}
-
 #[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Decision {
@@ -40,7 +31,7 @@ pub(super) struct Decision {
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
     // `limits` already refused a request without a peer address.
     let budget = match crate::rate_limit::client_ip(&request) {
-        Some(ip) if request.uri().path() == "/interconnect/install" => core.0.limiter.sso(ip),
+        Some(ip) if request.uri().path() == INSTALL_PATH => core.0.limiter.sso(ip),
         _ => Ok(()),
     };
     let mut response = if let Err(e) = budget {
@@ -64,9 +55,9 @@ async fn limits(State(core): State<Core>, request: Request, next: Next) -> Respo
 }
 pub(super) fn router(core: Core) -> Router {
     Router::new()
-        .route("/interconnect/install", post(install))
-        .route("/interconnect/confirm", post(confirm))
-        .route("/interconnect/refresh", post(refresh))
+        .route(INSTALL_PATH, post(install))
+        .route(CONFIRM_PATH, post(confirm))
+        .route(REFRESH_PATH, post(refresh))
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn_with_state(core.clone(), guard))
         .layer(middleware::from_fn_with_state(core.clone(), limits))
@@ -84,7 +75,7 @@ async fn install(
 }
 async fn confirm(
     State(core): State<Core>,
-    input: Result<Json<Confirmation>, JsonRejection>,
+    input: Result<Json<ConfirmRequest>, JsonRejection>,
 ) -> Result<Response> {
     let input = body(input)?;
     if input.installation_token.is_empty() {
@@ -173,7 +164,7 @@ pub(super) async fn delete(
 
 async fn refresh(
     State(core): State<Core>,
-    input: Result<Json<Refresh>, JsonRejection>,
+    input: Result<Json<RefreshRequest>, JsonRejection>,
 ) -> Result<Json<RefreshResponse>> {
     let input = body(input)?;
     Ok(Json(
