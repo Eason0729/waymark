@@ -4,7 +4,11 @@
 use sea_orm::{DbErr, Set};
 
 use super::entities::*;
-use crate::management::domain::{installation::Installation, route::Route};
+use crate::management::domain::{
+    account::{EnrollmentState, TotpEnrollment},
+    installation::Installation,
+    route::Route,
+};
 
 fn invalid(field: &str) -> DbErr {
     DbErr::Type(format!("invalid persisted {field}"))
@@ -95,5 +99,46 @@ pub(super) fn route_active(route: &Route) -> route::ActiveModel {
         hostname: Set(route.hostname.clone()),
         installation_id: Set(route.installation_id.clone()),
         tunnel_id: Set(route.tunnel_id.clone()),
+    }
+}
+
+/// TOTP enrollment states as stored.
+pub(super) fn enrollment_state(state: EnrollmentState) -> &'static str {
+    match state {
+        EnrollmentState::Pending => "pending",
+        EnrollmentState::Confirmed => "confirmed",
+        EnrollmentState::Cancelled => "cancelled",
+    }
+}
+
+pub(super) fn totp_enrollment(model: totp_enrollment::Model) -> Result<TotpEnrollment, DbErr> {
+    let state = [
+        EnrollmentState::Pending,
+        EnrollmentState::Confirmed,
+        EnrollmentState::Cancelled,
+    ]
+    .into_iter()
+    .find(|state| enrollment_state(*state) == model.state)
+    .ok_or_else(|| invalid("TOTP enrollment state"))?;
+    Ok(TotpEnrollment {
+        id: model.id,
+        user_id: model.user_id,
+        secret: model.secret,
+        digits: model.digits,
+        credential_generation: model.credential_generation,
+        expires_at: model.expires_at,
+        state,
+    })
+}
+
+pub(super) fn totp_enrollment_model(enrollment: TotpEnrollment) -> totp_enrollment::Model {
+    totp_enrollment::Model {
+        id: enrollment.id,
+        user_id: enrollment.user_id,
+        secret: enrollment.secret,
+        digits: enrollment.digits,
+        credential_generation: enrollment.credential_generation,
+        expires_at: enrollment.expires_at,
+        state: enrollment_state(enrollment.state).to_owned(),
     }
 }

@@ -1,6 +1,9 @@
 //! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
-use super::{Tx, entities::*, storage_error};
-use crate::management::domain::{account::Account, installation::Installation};
+use super::{Tx, entities::*, mapping, storage_error};
+use crate::management::domain::{
+    account::{Account, EnrollmentState, TotpEnrollment},
+    installation::Installation,
+};
 use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
@@ -19,7 +22,6 @@ pub(crate) use oauth_access_token::Model as OAuthAccessToken;
 pub(crate) use oauth_approval::Model as OAuthApproval;
 pub(crate) use oauth_authorization_code::Model as OAuthAuthorizationCode;
 pub(crate) use oauth_consent::Model as OAuthConsent;
-pub(crate) use totp_enrollment::Model as TotpEnrollmentRecord;
 
 #[derive(FromQueryResult)]
 pub(crate) struct ServiceAuthentication {
@@ -68,17 +70,6 @@ fn account_models(account: &Account) -> (user::ActiveModel, account_authenticati
 impl BrowserSession {
     pub fn is_valid(&self, at: i64) -> bool {
         !self.revoked && self.expires_at > at
-    }
-}
-
-/// A TOTP enrollment. `state` is `PENDING` until it is confirmed or cancelled.
-impl TotpEnrollmentRecord {
-    pub const PENDING: &str = "pending";
-    pub const CONFIRMED: &str = "confirmed";
-    pub const CANCELLED: &str = "cancelled";
-
-    pub fn is_pending(&self, at: i64) -> bool {
-        self.state == Self::PENDING && self.expires_at > at
     }
 }
 
@@ -551,23 +542,30 @@ impl Tx {
         insert(&self.0, code).await
     }
 
-    pub(crate) async fn totp_enrollment(&self, id: &str) -> Result<Option<TotpEnrollmentRecord>> {
+    pub(crate) async fn totp_enrollment(&self, id: &str) -> Result<Option<TotpEnrollment>> {
         totp_enrollment::Entity::find_by_id(id)
             .one(&self.0)
             .await
+            .map_err(failed)?
+            .map(mapping::totp_enrollment)
+            .transpose()
             .map_err(failed)
     }
 
-    pub(crate) async fn insert_totp_enrollment(
-        &self,
-        enrollment: TotpEnrollmentRecord,
-    ) -> Result<()> {
-        insert(&self.0, enrollment).await
+    pub(crate) async fn insert_totp_enrollment(&self, enrollment: TotpEnrollment) -> Result<()> {
+        insert(&self.0, mapping::totp_enrollment_model(enrollment)).await
     }
 
-    pub(crate) async fn set_totp_enrollment_state(&self, id: &str, state: &str) -> Result<()> {
+    pub(crate) async fn set_totp_enrollment_state(
+        &self,
+        id: &str,
+        state: EnrollmentState,
+    ) -> Result<()> {
         totp_enrollment::Entity::update_many()
-            .col_expr(totp_enrollment::Column::State, Expr::value(state))
+            .col_expr(
+                totp_enrollment::Column::State,
+                Expr::value(mapping::enrollment_state(state)),
+            )
             .filter(totp_enrollment::Column::Id.eq(id))
             .exec(&self.0)
             .await
@@ -580,10 +578,13 @@ impl Tx {
         let result = totp_enrollment::Entity::update_many()
             .col_expr(
                 totp_enrollment::Column::State,
-                Expr::value(TotpEnrollmentRecord::CANCELLED),
+                Expr::value(mapping::enrollment_state(EnrollmentState::Cancelled)),
             )
             .filter(totp_enrollment::Column::UserId.eq(user_id))
-            .filter(totp_enrollment::Column::State.eq(TotpEnrollmentRecord::PENDING))
+            .filter(
+                totp_enrollment::Column::State
+                    .eq(mapping::enrollment_state(EnrollmentState::Pending)),
+            )
             .exec(&self.0)
             .await
             .map_err(failed)?;

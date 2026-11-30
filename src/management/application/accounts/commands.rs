@@ -13,8 +13,11 @@ use crate::management::{
         new_id,
     },
     authentication::*,
-    domain::account::{Account, check_keeps_an_administrator},
-    persistence::{Table, TotpEnrollmentRecord, Tx},
+    domain::{
+        self,
+        account::{Account, EnrollmentState, check_keeps_an_administrator},
+    },
+    persistence::{Table, Tx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 
@@ -209,7 +212,7 @@ impl Core {
         }
         let mut secret = [0u8; 20];
         OsRng.fill_bytes(&mut secret);
-        let enrollment = TotpEnrollmentRecord {
+        let enrollment = domain::account::TotpEnrollment {
             id: new_id(),
             user_id: account.user_id.clone(),
             secret: authentication
@@ -218,7 +221,7 @@ impl Core {
             digits,
             credential_generation: account.credential_generation,
             expires_at: at + policy.totp_enrollment_lifetime.as_secs() as i64,
-            state: TotpEnrollmentRecord::PENDING.into(),
+            state: EnrollmentState::Pending,
         };
         let secret = data_encoding::BASE32_NOPAD.encode(&secret);
         let result = TotpEnrollment {
@@ -249,12 +252,7 @@ impl Core {
             .await?
             .filter(|enrollment| enrollment.user_id == account.user_id)
             .ok_or(Error::EnrollmentUnknown)?;
-        let confirmable = enrollment.is_pending(at)
-            && enrollment.credential_generation == account.credential_generation
-            && account.totp_secret.is_none();
-        if !confirmable {
-            return Err(Error::EnrollmentUnavailable);
-        }
+        enrollment.check_confirmable(&account, at)?;
         let authentication = self.authentication()?;
         let secret = authentication
             .key
@@ -265,7 +263,7 @@ impl Core {
         account.revision += 1;
         // Cancels every pending TOTP enrollment, including this one, before confirming this one.
         cancel_pending_proofs(tx, &mut account).await?;
-        tx.set_totp_enrollment_state(enrollment_id, TotpEnrollmentRecord::CONFIRMED)
+        tx.set_totp_enrollment_state(enrollment_id, EnrollmentState::Confirmed)
             .await?;
         let codes = issue_recovery_codes(tx, &mut account, authentication).await?;
         tx.save_account(&account).await?;
@@ -282,10 +280,8 @@ impl Core {
             .await?
             .filter(|enrollment| enrollment.user_id == admitted.actor.user_id)
             .ok_or(Error::EnrollmentUnknown)?;
-        if enrollment.state == TotpEnrollmentRecord::CONFIRMED {
-            return Err(Error::EnrollmentUnavailable);
-        }
-        tx.set_totp_enrollment_state(enrollment_id, TotpEnrollmentRecord::CANCELLED)
+        enrollment.check_cancellable()?;
+        tx.set_totp_enrollment_state(enrollment_id, EnrollmentState::Cancelled)
             .await?;
         admitted.write.commit().await
     }

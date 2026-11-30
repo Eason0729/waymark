@@ -46,6 +46,47 @@ pub(crate) fn check_keeps_an_administrator(
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnrollmentState {
+    Pending,
+    Confirmed,
+    Cancelled,
+}
+
+/// A TOTP enrollment. It is pending until it is confirmed or cancelled.
+pub(crate) struct TotpEnrollment {
+    pub id: String,
+    pub user_id: String,
+    /// The sealed secret.
+    pub secret: Vec<u8>,
+    pub digits: u32,
+    pub credential_generation: i64,
+    pub expires_at: i64,
+    pub state: EnrollmentState,
+}
+
+impl TotpEnrollment {
+    /// The account confirms an unexpired pending enrollment it started with its current
+    /// credentials, while it has no TOTP.
+    pub fn check_confirmable(&self, account: &Account, at: i64) -> Result<()> {
+        let confirmable = self.state == EnrollmentState::Pending
+            && self.expires_at > at
+            && self.credential_generation == account.credential_generation
+            && account.totp_secret.is_none();
+        confirmable
+            .then_some(())
+            .ok_or(Error::EnrollmentUnavailable)
+    }
+
+    /// Any enrollment but a confirmed one can be cancelled.
+    pub fn check_cancellable(&self) -> Result<()> {
+        if self.state == EnrollmentState::Confirmed {
+            return Err(Error::EnrollmentUnavailable);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +133,63 @@ mod tests {
             let result = check_keeps_an_administrator(&accounts, user_id, changed);
             assert_eq!(result, expected, "case {index}");
         }
+    }
+
+    #[test]
+    fn only_a_current_pending_enrollment_is_confirmable() {
+        let enrollment = |state, expires_at, credential_generation| TotpEnrollment {
+            id: "enrollment".into(),
+            user_id: "a".into(),
+            secret: vec![],
+            digits: 6,
+            credential_generation,
+            expires_at,
+            state,
+        };
+        let mut with_totp = account("a", false, true);
+        with_totp.totp_secret = Some(vec![1]);
+        let plain = account("a", false, true);
+        use EnrollmentState::*;
+        let cases = [
+            (enrollment(Pending, 11, 1), &plain, Ok(())),
+            (
+                enrollment(Pending, 10, 1),
+                &plain,
+                Err(Error::EnrollmentUnavailable),
+            ),
+            (
+                enrollment(Pending, 11, 0),
+                &plain,
+                Err(Error::EnrollmentUnavailable),
+            ),
+            (
+                enrollment(Pending, 11, 1),
+                &with_totp,
+                Err(Error::EnrollmentUnavailable),
+            ),
+            (
+                enrollment(Confirmed, 11, 1),
+                &plain,
+                Err(Error::EnrollmentUnavailable),
+            ),
+            (
+                enrollment(Cancelled, 11, 1),
+                &plain,
+                Err(Error::EnrollmentUnavailable),
+            ),
+        ];
+        for (index, (enrollment, account, expected)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                enrollment.check_confirmable(account, 10),
+                expected,
+                "case {index}"
+            );
+        }
+        assert_eq!(enrollment(Pending, 0, 0).check_cancellable(), Ok(()));
+        assert_eq!(enrollment(Cancelled, 0, 0).check_cancellable(), Ok(()));
+        assert_eq!(
+            enrollment(Confirmed, 0, 0).check_cancellable(),
+            Err(Error::EnrollmentUnavailable)
+        );
     }
 }
