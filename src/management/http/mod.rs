@@ -110,17 +110,13 @@ pub(crate) fn set_cookie(
         value.parse().expect("generated opaque cookie"),
     );
 }
+/// A single `Host` header naming `hostname`, on the default HTTPS port.
 fn valid_host(headers: &HeaderMap, hostname: &str) -> bool {
-    let hosts: Vec<_> = headers.get_all(header::HOST).iter().collect();
-    let authority = hosts
-        .first()
-        .and_then(|v| v.to_str().ok())
-        .filter(|v| !v.contains('@'))
-        .and_then(|v| v.parse::<::http::uri::Authority>().ok());
-    hosts.len() == 1
-        && authority.is_some_and(|a| {
-            a.host().eq_ignore_ascii_case(hostname)
-                && (a.port_u16().is_none() || a.port_u16() == Some(443))
+    crate::protocol::validation::host_header(headers)
+        .ok()
+        .flatten()
+        .is_some_and(|a| {
+            a.host().eq_ignore_ascii_case(hostname) && matches!(a.port_u16(), None | Some(443))
         })
 }
 async fn guard(State(service): State<Core>, request: Request, next: Next) -> Response {

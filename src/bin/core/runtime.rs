@@ -270,8 +270,10 @@ fn tunnel_router(management_hostname: String, management: Router, proxy: Router)
         .fallback(move |request: axum::extract::Request| {
             let management = management.clone();
             let proxy = proxy.clone();
-            let is_management = request_host(&request)
-                .is_some_and(|host| host.eq_ignore_ascii_case(&management_hostname));
+            let is_management = waymark::protocol::validation::host_header(request.headers())
+                .ok()
+                .flatten()
+                .is_some_and(|a| a.host().eq_ignore_ascii_case(&management_hostname));
             async move {
                 if is_management {
                     management.oneshot(request).await
@@ -291,16 +293,6 @@ fn tunnel_router(management_hostname: String, management: Router, proxy: Router)
                 next.run(request).await
             },
         ))
-}
-
-fn request_host(request: &axum::extract::Request) -> Option<String> {
-    let mut hosts = request.headers().get_all(http::header::HOST).iter();
-    let value = hosts.next()?.to_str().ok()?;
-    if hosts.next().is_some() || value.contains('@') {
-        return None;
-    }
-    let authority = value.parse::<http::uri::Authority>().ok()?;
-    Some(authority.host().to_owned())
 }
 
 type ComponentTasks = tokio::task::JoinSet<io::Result<()>>;

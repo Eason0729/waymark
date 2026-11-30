@@ -110,46 +110,26 @@ pub(crate) fn response(status: StatusCode, message: &'static str) -> Response<Bo
 }
 
 pub(crate) fn hostname(request: &Request<Body>) -> Result<String, OperationError> {
-    fn canonical(value: &str) -> Option<String> {
-        if value.contains('@') {
-            return None;
-        }
-        let authority = value.parse::<http::uri::Authority>().ok()?;
+    let invalid = || OperationError::new(ErrorCode::InvalidArgument, "host_invalid");
+    let canonical = |authority: http::uri::Authority| -> Result<String, OperationError> {
         let host = authority.host().to_ascii_lowercase();
-        validation::hostname(&host).ok()?;
-        Some(host)
-    }
-    let hosts: Vec<_> = request.headers().get_all(header::HOST).iter().collect();
-    if hosts.len() > 1 {
-        return Err(OperationError::new(
-            ErrorCode::InvalidArgument,
-            "host_ambiguous",
-        ));
-    }
-    let header = hosts
-        .first()
-        .and_then(|h| h.to_str().ok())
-        .and_then(canonical);
-    if !hosts.is_empty() && header.is_none() {
-        return Err(OperationError::new(
-            ErrorCode::InvalidArgument,
-            "host_invalid",
-        ));
-    }
-    let authority = match request.uri().authority() {
-        Some(a) => Some(
-            canonical(a.as_str())
-                .ok_or_else(|| OperationError::new(ErrorCode::InvalidArgument, "host_invalid"))?,
-        ),
-        None => None,
+        validation::hostname(&host).map_err(|_| invalid())?;
+        Ok(host)
     };
+    let header = validation::host_header(request.headers())?
+        .map(canonical)
+        .transpose()?;
+    let authority = request
+        .uri()
+        .authority()
+        .map(|a| validation::authority(a.as_str()).ok_or_else(invalid))
+        .transpose()?
+        .map(canonical)
+        .transpose()?;
     match (header, authority) {
         (Some(h), Some(a)) if h == a => Ok(h),
         (Some(h), None) | (None, Some(h)) => Ok(h),
-        _ => Err(OperationError::new(
-            ErrorCode::InvalidArgument,
-            "host_invalid",
-        )),
+        _ => Err(invalid()),
     }
 }
 

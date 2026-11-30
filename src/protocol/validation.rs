@@ -25,6 +25,34 @@ pub fn hostname(host: &str) -> Result<(), OperationError> {
     Ok(())
 }
 
+/// A plain `host[:port]` authority, without user information.
+pub fn authority(value: &str) -> Option<http::uri::Authority> {
+    if value.contains('@') {
+        return None;
+    }
+    value.parse().ok()
+}
+
+/// The authority in a request's `Host` header; `None` when the header is absent. A repeated or
+/// malformed header is invalid. Callers check the host and port they accept.
+pub fn host_header(
+    headers: &http::HeaderMap,
+) -> Result<Option<http::uri::Authority>, OperationError> {
+    let mut hosts = headers.get_all(http::header::HOST).iter();
+    let Some(value) = hosts.next() else {
+        return Ok(None);
+    };
+    if hosts.next().is_some() {
+        return Err(invalid("host_ambiguous"));
+    }
+    value
+        .to_str()
+        .ok()
+        .and_then(authority)
+        .map(Some)
+        .ok_or_else(|| invalid("host_invalid"))
+}
+
 /// A single DNS label: the most specific label of a hostname under the configured zone.
 pub fn label(label: &str) -> Result<(), OperationError> {
     if label.contains('.') {
@@ -145,5 +173,28 @@ mod tests {
         ] {
             assert!(management_hostname(host, "sub.example.test").is_err());
         }
+    }
+
+    #[test]
+    fn the_host_header_is_one_plain_authority() {
+        let headers = |values: &[&str]| {
+            let mut headers = http::HeaderMap::new();
+            for value in values {
+                headers.append(http::header::HOST, value.parse().unwrap());
+            }
+            headers
+        };
+        assert_eq!(host_header(&headers(&[])).unwrap(), None);
+        let authority = host_header(&headers(&["App.example.test:443"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (authority.host(), authority.port_u16()),
+            ("App.example.test", Some(443))
+        );
+        let reason = |values: &[&str]| host_header(&headers(values)).unwrap_err().reason;
+        assert_eq!(reason(&["a.test", "a.test"]), "host_ambiguous");
+        assert_eq!(reason(&["user@a.test"]), "host_invalid");
+        assert_eq!(reason(&["a.test/path"]), "host_invalid");
     }
 }
