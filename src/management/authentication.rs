@@ -1,5 +1,5 @@
 //! Account and browser-authentication contracts shared by HTTP and local callers.
-use crate::management::error::{Error, Kind};
+use crate::management::error::{Error, Kind, Result};
 use crate::protocol::{ErrorCode, OperationError};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -52,7 +52,7 @@ impl Default for AuthenticationPolicy {
 impl AuthenticationPolicy {
     const MAXIMUM_LIFETIME: Duration = Duration::from_secs(366 * 86400);
 
-    pub(crate) fn validate(&self) -> AuthResult<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         let lifetimes = [
             self.session_lifetime,
             self.challenge_lifetime,
@@ -74,10 +74,7 @@ impl AuthenticationPolicy {
         if valid {
             Ok(())
         } else {
-            Err(AuthError::new(
-                ErrorKind::InvalidRequest,
-                "authentication_policy_invalid",
-            ))
+            Err(Error::AuthenticationPolicyInvalid)
         }
     }
 }

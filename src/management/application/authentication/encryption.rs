@@ -1,5 +1,6 @@
 //! Authenticated encryption and keyed digests under the deployment's encryption key.
-use crate::management::authentication::{AuthError, AuthResult, EncryptionKey, ErrorKind};
+use crate::management::authentication::EncryptionKey;
+use crate::management::error::{Error, Result};
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
@@ -13,7 +14,7 @@ const NONCE_LENGTH: usize = 24;
 
 impl EncryptionKey {
     /// Encrypt `bytes` bound to `context`; the context must match when unsealing.
-    pub(crate) fn seal(&self, context: &str, bytes: &[u8]) -> AuthResult<Vec<u8>> {
+    pub(crate) fn seal(&self, context: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         let mut nonce = [0u8; NONCE_LENGTH];
         OsRng.fill_bytes(&mut nonce);
         let payload = Payload {
@@ -23,13 +24,13 @@ impl EncryptionKey {
         let ciphertext = self
             .cipher()?
             .encrypt(XNonce::from_slice(&nonce), payload)
-            .map_err(|_| failed())?;
+            .map_err(|_| Error::EncryptionFailed)?;
         Ok([nonce.as_slice(), &ciphertext].concat())
     }
 
-    pub(crate) fn unseal(&self, context: &str, bytes: &[u8]) -> AuthResult<Zeroizing<Vec<u8>>> {
+    pub(crate) fn unseal(&self, context: &str, bytes: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if bytes.len() < NONCE_LENGTH {
-            return Err(failed());
+            return Err(Error::EncryptionFailed);
         }
         let (nonce, ciphertext) = bytes.split_at(NONCE_LENGTH);
         let payload = Payload {
@@ -39,7 +40,7 @@ impl EncryptionKey {
         self.cipher()?
             .decrypt(XNonce::from_slice(nonce), payload)
             .map(Zeroizing::new)
-            .map_err(|_| failed())
+            .map_err(|_| Error::EncryptionFailed)
     }
 
     /// HMAC-SHA256, for secrets that are compared but never recovered, such as recovery codes.
@@ -56,11 +57,7 @@ impl EncryptionKey {
         data_encoding::BASE64URL_NOPAD.encode(&digest)
     }
 
-    fn cipher(&self) -> AuthResult<XChaCha20Poly1305> {
-        XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| failed())
+    fn cipher(&self) -> Result<XChaCha20Poly1305> {
+        XChaCha20Poly1305::new_from_slice(self.0.as_ref()).map_err(|_| Error::EncryptionFailed)
     }
-}
-
-fn failed() -> AuthError {
-    AuthError::new(ErrorKind::Unavailable, "encryption_failed")
 }

@@ -111,10 +111,10 @@ async fn hash_new_password(authentication: &Authentication, password: &str) -> A
         }));
         return Err(error);
     }
-    authentication
+    Ok(authentication
         .passwords
         .hash(Zeroizing::new(password.to_owned()))
-        .await
+        .await?)
 }
 
 /// The password proof was checked against the admitted account; it is void if the password

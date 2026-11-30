@@ -37,6 +37,14 @@ pub enum Error {
     // Requests.
     InvalidRequest,
 
+    // Lifecycle and configuration.
+    AuthenticationPolicyInvalid,
+    EncryptionFailed,
+    PasswordWorkerFailed,
+
+    // Sign-in and sessions.
+    AuthenticationLimit,
+
     // OAuth.
     OAuthUrlInvalid,
     OAuthClientInvalid,
@@ -56,6 +64,10 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
+            Self::EncryptionFailed => "encryption_failed",
+            Self::PasswordWorkerFailed => "password_worker_failed",
+            Self::AuthenticationLimit => "authentication_limit",
             Self::OAuthUrlInvalid => "oauth_url_invalid",
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
@@ -71,6 +83,7 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::InvalidRequest
+            | Self::AuthenticationPolicyInvalid
             | Self::OAuthUrlInvalid
             | Self::OAuthClientInvalid
             | Self::OAuthRedirectInvalid
@@ -79,7 +92,9 @@ impl Error {
             | Self::InvalidScope
             | Self::InvalidTarget
             | Self::UnsupportedResponseType => Kind::InvalidArgument,
+            Self::AuthenticationLimit => Kind::ResourceExhausted,
             Self::OAuthMetadataUnavailable => Kind::Unavailable,
+            Self::EncryptionFailed | Self::PasswordWorkerFailed => Kind::Internal,
         }
     }
 }

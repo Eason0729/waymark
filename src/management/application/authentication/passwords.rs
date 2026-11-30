@@ -1,5 +1,5 @@
 //! Argon2 password hashing on a bounded pool of blocking workers.
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use argon2::{
     Argon2, PasswordHasher, PasswordVerifier,
     password_hash::{PasswordHash, SaltString, rand_core::OsRng},
@@ -15,7 +15,7 @@ pub(crate) struct Passwords {
 }
 
 impl Passwords {
-    pub async fn new(workers: usize) -> AuthResult<Self> {
+    pub async fn new(workers: usize) -> Result<Self> {
         Ok(Self {
             workers: Arc::new(Semaphore::new(workers)),
             dummy_hash: hash_on_worker(Zeroizing::new(super::token()), None).await?,
@@ -26,12 +26,12 @@ impl Passwords {
         &self.dummy_hash
     }
 
-    pub async fn hash(&self, password: Zeroizing<String>) -> AuthResult<String> {
+    pub async fn hash(&self, password: Zeroizing<String>) -> Result<String> {
         let permit = self.acquire_worker()?;
         hash_on_worker(password, Some(permit)).await
     }
 
-    pub async fn verify(&self, password: Zeroizing<String>, hash: String) -> AuthResult<bool> {
+    pub async fn verify(&self, password: Zeroizing<String>, hash: String) -> Result<bool> {
         let permit = self.acquire_worker()?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -42,14 +42,14 @@ impl Passwords {
             })
         })
         .await
-        .map_err(|_| failed())
+        .map_err(|_| Error::PasswordWorkerFailed)
     }
 
-    fn acquire_worker(&self) -> AuthResult<OwnedSemaphorePermit> {
+    fn acquire_worker(&self) -> Result<OwnedSemaphorePermit> {
         self.workers
             .clone()
             .try_acquire_owned()
-            .map_err(|_| AuthError::new(ErrorKind::RateLimited, "authentication_limit"))
+            .map_err(|_| Error::AuthenticationLimit)
     }
 }
 
@@ -57,18 +57,14 @@ impl Passwords {
 pub(super) async fn hash_on_worker(
     password: Zeroizing<String>,
     permit: Option<OwnedSemaphorePermit>,
-) -> AuthResult<String> {
+) -> Result<String> {
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         Argon2::default()
             .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
             .map(|hash| hash.to_string())
-            .map_err(|_| failed())
+            .map_err(|_| Error::PasswordWorkerFailed)
     })
     .await
-    .map_err(|_| failed())?
-}
-
-fn failed() -> AuthError {
-    AuthError::new(ErrorKind::Unavailable, "password_worker_failed")
+    .map_err(|_| Error::PasswordWorkerFailed)?
 }
