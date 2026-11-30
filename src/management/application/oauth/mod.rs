@@ -30,7 +30,8 @@ impl Core {
     ) -> Result<OAuthConsentRequest> {
         metadata.validate(&request)?;
         let label = request.validate(&self.0.config.zone)?;
-        let write = self.write_authentication().await?;
+        self.authentication()?;
+        let write = self.write().await?;
         let hostname = format!("{label}.{}", self.0.config.zone);
         if write.hub.route_by_hostname(&hostname).is_none() {
             return Err(Error::InvalidTarget);
@@ -83,7 +84,8 @@ impl Core {
         binding: &str,
         id: &str,
     ) -> Result<OAuthConsentDetails> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let consent = known_consent(&tx, &actor.user_id, binding, id, at).await?;
         let redirect_url = if consent.response.is_some() {
@@ -115,7 +117,8 @@ impl Core {
         id: &str,
         approve: bool,
     ) -> Result<OAuthDecision> {
-        let write = self.write_authentication().await?;
+        self.authentication()?;
+        let write = self.write().await?;
         let (tx, at) = (&write.tx, write.at);
         let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
         let mut consent = known_consent(tx, &actor.user_id, binding, id, at).await?;
@@ -221,7 +224,8 @@ impl Core {
     }
 
     pub async fn oauth_approvals(&self, dashboard_token: &str) -> Result<Vec<OAuthApproval>> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let mut approvals = Vec::new();
         for a in tx.oauth_approvals().await? {
@@ -245,7 +249,8 @@ impl Core {
     }
 
     pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> Result<()> {
-        let write = self.write_authentication().await?;
+        self.authentication()?;
+        let write = self.write().await?;
         let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
         write
             .tx

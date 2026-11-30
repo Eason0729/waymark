@@ -20,7 +20,7 @@ impl Core {
         if request.grant_type != "authorization_code" {
             return Err(Error::UnsupportedGrantType);
         }
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let result = redeem(&write.tx, request, &self.0.config.zone, write.at, policy).await;
         // OAuth errors still commit replay revocation; an unavailable store commits nothing.
         if result

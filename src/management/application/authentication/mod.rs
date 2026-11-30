@@ -5,33 +5,19 @@ mod second_factor;
 pub(crate) use passwords::Passwords;
 pub(crate) use second_factor::*;
 
-use super::InterconnectHub;
 use crate::management::{
     Core,
     authentication::*,
     error::{Error, Result},
-    persistence::{Account, Tx},
+    persistence::Account,
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
 use std::time::UNIX_EPOCH;
-use tokio::sync::MutexGuard;
 use zeroize::Zeroizing;
 
 const KEY_CHECK_CONTEXT: &str = "authentication-key";
 const KEY_CHECK_PLAINTEXT: &[u8] = b"Waymark authentication";
-
-/// An open authentication write transaction and the hub it holds.
-pub(crate) struct Write<'a> {
-    pub tx: Tx,
-    pub at: i64,
-    pub hub: MutexGuard<'a, InterconnectHub>,
-}
-impl Write<'_> {
-    pub(crate) async fn commit(self) -> Result<()> {
-        self.tx.commit().await
-    }
-}
 
 /// Configured once by `initialize_authentication`.
 pub(crate) struct Authentication {
@@ -83,23 +69,6 @@ impl Core {
             .authentication
             .get()
             .ok_or(Error::AuthenticationUnavailable)
-    }
-
-    /// Begin an authentication write. It holds the hub, so writes are ordered with the
-    /// notifications they cause.
-    pub(crate) async fn write_authentication(&self) -> Result<Write<'_>> {
-        self.authentication()?;
-        let hub = self.0.hub.lock().await;
-        let at = now(self);
-        let tx = self.0.store.write(at).await?;
-        Ok(Write { tx, at, hub })
-    }
-
-    /// Read authentication state in one SQLite snapshot, without the hub.
-    pub(crate) async fn read_authentication(&self) -> Result<(Tx, i64)> {
-        self.authentication()?;
-        let tx = self.0.store.read().await?;
-        Ok((tx, now(self)))
     }
 
     /// Configure authentication and initialize a new database once. Core prints a returned password

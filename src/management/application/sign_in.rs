@@ -143,7 +143,7 @@ impl Core {
         }
         let verified = self.verify_sign_in_password(name, password).await?;
         let return_url = self.parse_login_return_url(return_url)?;
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let (tx, at) = (&write.tx, write.at);
         // The password was verified outside the transaction; it must still be current.
         let account = tx
@@ -172,7 +172,7 @@ impl Core {
     async fn verify_sign_in_password(&self, name: &str, password: &str) -> Result<Account> {
         let authentication = self.authentication()?;
         let account = {
-            let (tx, _) = self.read_authentication().await?;
+            let (tx, _) = self.read().await?;
             tx.account_by_name(name).await?
         };
         let hash = account.as_ref().map_or_else(
@@ -198,7 +198,7 @@ impl Core {
         recovery_code: Option<&str>,
     ) -> Result<BrowserLogin> {
         let authentication = self.authentication()?;
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let (tx, at) = (&write.tx, write.at);
         let (mut challenge, account) =
             open_login_challenge(tx, authentication, id, binding, at).await?;
@@ -223,26 +223,30 @@ impl Core {
     }
 
     pub async fn current_user(&self, dashboard_token: &str) -> Result<User> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         Ok(User::from(
             &authenticate_dashboard(&tx, dashboard_token, at).await?,
         ))
     }
 
     pub async fn account_security(&self, dashboard_token: &str) -> Result<AccountSecurity> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
         account_security(&tx, &account).await
     }
 
     pub async fn list_users(&self, dashboard_token: &str) -> Result<Vec<User>> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
         Ok(tx.accounts().await?.iter().map(User::from).collect())
     }
 
     pub async fn user(&self, dashboard_token: &str, user_id: &str) -> Result<User> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
         Ok(User::from(&tx.existing_account(user_id).await?))
     }
@@ -253,7 +257,8 @@ impl Core {
         dashboard_token: &str,
         user_id: Option<&str>,
     ) -> Result<Vec<Session>> {
-        let (tx, at) = self.read_authentication().await?;
+        self.authentication()?;
+        let (tx, at) = self.read().await?;
         let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let target = user_id.unwrap_or(&account.user_id);
         if target != account.user_id {
@@ -279,7 +284,8 @@ impl Core {
         dashboard_token: &str,
         session_id: &str,
     ) -> Result<()> {
-        let write = self.write_authentication().await?;
+        self.authentication()?;
+        let write = self.write().await?;
         let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
         write
             .tx
@@ -293,8 +299,9 @@ impl Core {
 
     /// Revoke a browser session or OAuth access token.
     pub async fn logout(&self, token: &str) -> Result<()> {
+        self.authentication()?;
         let hash = digest(token);
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         write.tx.revoke_browser_session_by_token(&hash).await?;
         write
             .tx

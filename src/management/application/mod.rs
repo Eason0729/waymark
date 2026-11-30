@@ -13,6 +13,7 @@ mod sign_in;
 pub(crate) use hub::InterconnectHub;
 pub(super) use oauth::CONSENT_SECONDS;
 pub(super) use runtime::CoreContext;
+pub(crate) use runtime::Write;
 
 pub(crate) fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

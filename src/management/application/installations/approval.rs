@@ -116,7 +116,7 @@ impl Core {
     /// Start an installation: return its installation token and approval URL.
     pub async fn install(&self) -> Result<InstallResponse> {
         let policy = &self.authentication()?.policy;
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let at = write.at;
         if write
             .tx
@@ -162,7 +162,7 @@ impl Core {
     ) -> Result<()> {
         self.authentication()?;
         let name = installation_name(approve, name)?;
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         administrator(&write.tx, dashboard_token, write.at).await?;
         let mut request = write
             .tx
@@ -192,7 +192,7 @@ impl Core {
         installation_token: &str,
     ) -> Result<Option<ConfirmResponse>> {
         let authentication = self.authentication()?;
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let tx = &write.tx;
         let request = tx
             .installation_request_by_token(&digest(installation_token))
@@ -244,8 +244,9 @@ impl Core {
         &self,
         dashboard_token: &str,
     ) -> Result<Vec<InstallationDetails>> {
+        self.authentication()?;
         let (requests, installations) = {
-            let (tx, at) = self.read_authentication().await?;
+            let (tx, at) = self.read().await?;
             administrator(&tx, dashboard_token, at).await?;
             (tx.installation_requests().await?, tx.installations().await?)
         };
@@ -272,8 +273,9 @@ impl Core {
         dashboard_token: &str,
         installation_id: &str,
     ) -> Result<InstallationDetails> {
+        self.authentication()?;
         let (request, installation) = {
-            let (tx, at) = self.read_authentication().await?;
+            let (tx, at) = self.read().await?;
             administrator(&tx, dashboard_token, at).await?;
             (
                 tx.installation_request(installation_id).await?,

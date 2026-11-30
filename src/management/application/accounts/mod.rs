@@ -3,7 +3,8 @@
 mod commands;
 
 use super::{
-    authentication::{Authentication, Write, verify_second_factor},
+    Write,
+    authentication::{Authentication, verify_second_factor},
     sign_in::{authenticate_dashboard, require_administrator},
 };
 use crate::management::{
@@ -42,7 +43,7 @@ impl Core {
     ) -> Result<Admitted<'_>> {
         let authentication = self.authentication()?;
         let admitted = {
-            let (tx, at) = self.read_authentication().await?;
+            let (tx, at) = self.read().await?;
             authenticate_dashboard(&tx, dashboard_token, at).await?
         };
         if requirements.administrator {
@@ -55,7 +56,7 @@ impl Core {
             Some(password) => Some(hash_new_password(authentication, password).await?),
             None => None,
         };
-        let write = self.write_authentication().await?;
+        let write = self.write().await?;
         let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
         if requirements.administrator {
             require_administrator(&actor)?;

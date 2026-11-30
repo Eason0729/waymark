@@ -1,14 +1,14 @@
 //! Process lifetime, initialization and supervised application tasks.
-use super::InterconnectHub;
+use super::{InterconnectHub, authentication::now};
 use crate::management::{
     Core, CoreConfig,
     error::{Error, Result},
-    persistence::Store,
+    persistence::{Store, Tx},
 };
 use crate::protocol::validation;
 use futures_util::FutureExt;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 /// Everything a `Core` handle shares: configuration, persistence, the Interconnect hub and
@@ -18,7 +18,7 @@ pub(crate) struct CoreContext {
     pub limiter: crate::rate_limit::RateLimiter,
     pub authentication: std::sync::OnceLock<super::authentication::Authentication>,
     pub store: Store,
-    /// Also orders every write with the notifications it causes; see `transact_authentication`.
+    /// Also orders every write with the notifications it causes; see `Core::write`.
     pub hub: Mutex<InterconnectHub>,
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
@@ -40,7 +40,36 @@ impl Drop for CoreContext {
     }
 }
 
+/// An open write transaction, the time it runs at, and the hub it holds.
+pub(crate) struct Write<'a> {
+    pub tx: Tx,
+    pub at: i64,
+    pub hub: MutexGuard<'a, InterconnectHub>,
+}
+
+impl Write<'_> {
+    pub(crate) async fn commit(self) -> Result<()> {
+        self.tx.commit().await
+    }
+}
+
 impl Core {
+    /// Read in one SQLite snapshot, without the hub. Lock order is hub, then SQLite: a caller
+    /// that needs the hub takes it before `read` and never while it holds the `Tx`.
+    pub(crate) async fn read(&self) -> Result<(Tx, i64)> {
+        let tx = self.0.store.read().await?;
+        Ok((tx, now(self)))
+    }
+
+    /// Begin a write. It holds the hub, so writes are ordered with the hub changes and
+    /// notifications they cause. Never hold it across network I/O.
+    pub(crate) async fn write(&self) -> Result<Write<'_>> {
+        let hub = self.0.hub.lock().await;
+        let at = now(self);
+        let tx = self.0.store.write(at).await?;
+        Ok(Write { tx, at, hub })
+    }
+
     /// Supply a clock before sharing the Core handle. Integration tests use this to advance time.
     #[doc(hidden)]
     pub fn with_clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
