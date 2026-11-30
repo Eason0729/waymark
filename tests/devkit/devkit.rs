@@ -19,7 +19,6 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use waymark::interconnect::installation::Installation;
 use waymark::management::{Core, CoreConfig};
-use waymark::protocol::CoreAuthentication;
 
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/d");

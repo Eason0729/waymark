@@ -1,13 +1,18 @@
-//! Authenticated HTTP upgrade and gRPC over the resulting WebSocket.
+//! `GET /interconnect`: authenticate the upgrade, answer the installation's Core challenge, then
+//! serve gRPC over the WebSocket until the connection closes, its access token expires, or Core
+//! closes it.
 use crate::interconnect::{core_authentication, websocket};
+use crate::management::{Core, Kind, application::authentication::now, error::Error};
 use crate::protocol::interconnect_server::InterconnectServer;
-use crate::protocol::{
-    AuthenticatedConnection, CallContext, CoreAuthentication, InstallationAuthentication,
-    Interconnect, OperationError,
+use crate::protocol::{CallContext, Interconnect};
+use crate::rate_limit::{RequestPermit, ScheduledIo, UnclassifiedPermit};
+use axum::{
+    Router,
+    body::Body,
+    extract::{Request, State},
+    routing::get,
 };
-use crate::rate_limit::{RateLimiter, RequestPermit, ScheduledIo, UnclassifiedPermit};
-use axum::{Router, body::Body, routing::get};
-use http::{Request, Response, StatusCode, header};
+use http::{Response, StatusCode, header};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::{
     rt::{TokioExecutor, TokioIo, TokioTimer},
@@ -16,15 +21,13 @@ use hyper_util::{
 use std::io;
 use tokio_tungstenite::{WebSocketStream, tungstenite};
 use tower::ServiceExt;
-pub fn router<T: Interconnect + InstallationAuthentication + CoreAuthentication + Clone>(
-    service: T,
-    limiter: RateLimiter,
-) -> Router {
-    Router::new().route(
-        websocket::PATH,
-        get(move |request: Request<Body>| upgrade(service.clone(), limiter.clone(), request)),
-    )
+
+pub(super) fn router(core: Core) -> Router {
+    Router::new()
+        .route(websocket::PATH, get(upgrade))
+        .with_state(core)
 }
+
 fn rejected(status: StatusCode) -> Response<Body> {
     Response::builder()
         .status(status)
@@ -33,17 +36,13 @@ fn rejected(status: StatusCode) -> Response<Body> {
 }
 
 /// Validate and authenticate the upgrade request, answer the installation's Core challenge, then
-/// serve the Interconnect session in a background task once the WebSocket handshake completes.
-async fn upgrade<T: Interconnect + InstallationAuthentication + CoreAuthentication + Clone>(
-    service: T,
-    limiter: RateLimiter,
-    mut request: Request<Body>,
-) -> Response<Body> {
+/// serve the Interconnect connection in a background task once the WebSocket handshake completes.
+async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Body> {
     let Some(ip) = crate::rate_limit::client_ip(&request) else {
         return rejected(StatusCode::BAD_REQUEST);
     };
-    let permit = match limiter.request(ip) {
-        Ok(u) => u,
+    let permit = match core.0.limiter.request(ip) {
+        Ok(permit) => permit,
         Err(e) => return e.response(),
     };
     if !is_interconnect_upgrade(&request) {
@@ -58,34 +57,33 @@ async fn upgrade<T: Interconnect + InstallationAuthentication + CoreAuthenticati
     let Some(token) = access_token(&request) else {
         return reject_unauthenticated(permit, StatusCode::UNAUTHORIZED);
     };
-    let installation_id = match service.authenticate_connection(token).await {
+    let installation_id = match core.authenticate_connection(token).await {
         Ok(installation_id) => installation_id,
         Err(error) => {
-            tracing::info!(reason = %error.reason, "Interconnect connection rejected");
-            return reject_unauthenticated(permit, authentication_failure_status(&error));
+            tracing::info!(reason = %error, "Interconnect connection rejected");
+            return reject_unauthenticated(permit, authentication_failure_status(error));
         }
     };
     let permit = match permit.classify(true) {
         Ok(permit) => permit,
         Err(e) => return e.response(),
     };
-    let proof = match service.installation_secret(&installation_id) {
-        Ok(secret) => core_authentication::proof(&secret, &challenge),
+    let secret = match core.installation_secret(&installation_id) {
+        Ok(secret) => secret,
         Err(error) => {
-            tracing::error!(reason = %error.reason, "Core cannot answer the Core challenge");
-            return rejected(authentication_failure_status(&error));
+            tracing::error!(reason = %error, "Core cannot answer the Core challenge");
+            return rejected(authentication_failure_status(error));
         }
     };
-    let Ok(proof) = http::HeaderValue::from_str(&proof) else {
-        return rejected(StatusCode::INTERNAL_SERVER_ERROR);
-    };
-    response
-        .headers_mut()
-        .insert(core_authentication::PROOF_HEADER, proof);
+    let proof = core_authentication::proof(&secret, &challenge);
+    response.headers_mut().insert(
+        core_authentication::PROOF_HEADER,
+        http::HeaderValue::from_str(&proof).expect("Base64URL header value"),
+    );
     let token = token.to_owned();
     let upgraded = hyper::upgrade::on(&mut request);
     tokio::spawn(async move {
-        if let Err(error) = serve_session(service, &token, upgraded, permit).await {
+        if let Err(error) = serve_connection(core, &token, upgraded, permit).await {
             tracing::info!(%error, "Interconnect transport closed");
         }
     });
@@ -93,7 +91,7 @@ async fn upgrade<T: Interconnect + InstallationAuthentication + CoreAuthenticati
 }
 
 /// Accept only the Interconnect subprotocol and version, without a query string.
-fn is_interconnect_upgrade(request: &Request<Body>) -> bool {
+fn is_interconnect_upgrade(request: &Request) -> bool {
     let headers = request.headers();
     let subprotocol = headers
         .get(header::SEC_WEBSOCKET_PROTOCOL)
@@ -106,7 +104,7 @@ fn is_interconnect_upgrade(request: &Request<Body>) -> bool {
 }
 
 /// The well-formed Core challenge the client sent.
-fn core_challenge(request: &Request<Body>) -> Option<&str> {
+fn core_challenge(request: &Request) -> Option<&str> {
     request
         .headers()
         .get(core_authentication::CHALLENGE_HEADER)
@@ -115,7 +113,7 @@ fn core_challenge(request: &Request<Body>) -> Option<&str> {
 }
 
 /// The installation access token from `Authorization: Waymark <token>`.
-fn access_token(request: &Request<Body>) -> Option<&str> {
+fn access_token(request: &Request) -> Option<&str> {
     request
         .headers()
         .get(header::AUTHORIZATION)
@@ -124,8 +122,8 @@ fn access_token(request: &Request<Body>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn authentication_failure_status(error: &OperationError) -> StatusCode {
-    if error.code == crate::protocol::ErrorCode::Unauthenticated {
+fn authentication_failure_status(error: Error) -> StatusCode {
+    if error.kind() == Kind::Unauthenticated {
         StatusCode::UNAUTHORIZED
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -141,8 +139,8 @@ fn reject_unauthenticated(permit: UnclassifiedPermit, status: StatusCode) -> Res
 }
 
 /// The `101 Switching Protocols` response that selects the Interconnect subprotocol.
-fn switching_protocols(request: &Request<Body>) -> Option<Response<Body>> {
-    let mut head = Request::builder()
+fn switching_protocols(request: &Request) -> Option<Response<Body>> {
+    let mut head = http::Request::builder()
         .method(request.method())
         .uri(request.uri())
         .version(request.version())
@@ -162,9 +160,9 @@ fn switching_protocols(request: &Request<Body>) -> Option<Response<Body>> {
     Some(response)
 }
 
-/// Serve gRPC for one authenticated Interconnect session over the upgraded WebSocket.
-async fn serve_session<T: Interconnect + InstallationAuthentication + Clone>(
-    service: T,
+/// Serve gRPC for one authenticated Interconnect connection over the upgraded WebSocket.
+async fn serve_connection(
+    core: Core,
     token: &str,
     upgraded: OnUpgrade,
     permit: RequestPermit,
@@ -180,7 +178,7 @@ async fn serve_session<T: Interconnect + InstallationAuthentication + Clone>(
     )
     .await;
     // Recheck revocation under the hub lock after the HTTP upgrade has succeeded.
-    let connection = service
+    let connection = core
         .open_connection(token)
         .await
         .map_err(io::Error::other)?;
@@ -190,25 +188,21 @@ async fn serve_session<T: Interconnect + InstallationAuthentication + Clone>(
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Ok(()),
-        () = wait_for_expiry(&service, &connection) => Ok(()),
-        result = serve_rpc(service.clone(), context, socket) => result,
+        () = wait_for_expiry(&core, connection.expires_at) => Ok(()),
+        result = serve_rpc(core.clone(), context, socket) => result,
     };
     cancel.cancel();
-    service.end_connection(&connection).await;
+    core.end_connection(&connection).await;
     result
 }
 
 /// Recheck wall time after host suspend or a clock adjustment.
-async fn wait_for_expiry(
-    service: &impl InstallationAuthentication,
-    connection: &AuthenticatedConnection,
-) {
-    let Some(expires_at) = connection.expires_at else {
-        std::future::pending::<()>().await;
-        return;
+async fn wait_for_expiry(core: &Core, expires_at: Option<i64>) {
+    let Some(expires_at) = expires_at else {
+        return std::future::pending().await;
     };
     loop {
-        let remaining = expires_at - service.now();
+        let remaining = expires_at - now(core);
         if remaining <= 0 {
             return;
         }
@@ -216,7 +210,7 @@ async fn wait_for_expiry(
     }
 }
 
-/// Serve gRPC on the session's single HTTP/2 connection; returns when the connection closes.
+/// Serve gRPC on the connection's single HTTP/2 connection; returns when the connection closes.
 async fn serve_rpc<T: Interconnect, S>(
     service: T,
     context: CallContext,
@@ -227,7 +221,7 @@ where
 {
     let io = websocket::WebSocketIo::new(socket).with_cancellation(context.cancellation.clone());
     let service = InterconnectServer::new(service).map_request(
-        move |mut request: Request<hyper::body::Incoming>| {
+        move |mut request: http::Request<hyper::body::Incoming>| {
             request.extensions_mut().insert(context.clone());
             request
         },
@@ -242,5 +236,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "tests/http.rs"]
+#[path = "tests/interconnect.rs"]
 mod tests;

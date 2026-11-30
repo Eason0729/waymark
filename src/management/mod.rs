@@ -9,6 +9,7 @@ mod persistence;
 mod service;
 
 use crate::protocol::InstallationAccessToken;
+pub use application::AuthenticatedConnection;
 pub use error::{Error, Kind};
 pub use persistence::AssignedTunnel;
 use std::sync::Arc;

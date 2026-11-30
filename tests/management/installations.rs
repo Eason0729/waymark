@@ -15,7 +15,6 @@ use waymark::management::{
     Core, CoreConfig, Error, Kind,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
-use waymark::protocol::InstallationAuthentication;
 
 fn config() -> CoreConfig {
     CoreConfig {

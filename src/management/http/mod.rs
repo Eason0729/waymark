@@ -5,6 +5,7 @@ mod authentication;
 mod browser;
 mod domains;
 mod installations;
+mod interconnect;
 mod oauth;
 pub mod openapi;
 use crate::management::{
@@ -270,10 +271,7 @@ pub fn router(service: Core) -> Router {
         .with_state(service.clone());
     dashboard
         .merge(installations::router(service.clone()))
-        .merge(crate::interconnect::router(
-            service.clone(),
-            service.rate_limiter(),
-        ))
+        .merge(interconnect::router(service.clone()))
         .merge(oauth::router(service))
 }
 #[derive(serde::Deserialize)]

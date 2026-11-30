@@ -60,28 +60,3 @@ impl fmt::Debug for CallContext {
             .finish()
     }
 }
-
-/// An Interconnect connection whose access token Core accepted.
-pub struct AuthenticatedConnection {
-    pub installation_id: String,
-    /// Attached to every call on the connection; it owns the connection's lifetime.
-    pub context: CallContext,
-    pub expires_at: Option<i64>,
-}
-
-/// Authentication and lifetime of the outer HTTP WebSocket connection.
-#[async_trait::async_trait]
-pub trait InstallationAuthentication: Send + Sync + 'static {
-    async fn authenticate_connection(&self, access_token: &str) -> Result<String, OperationError>;
-    async fn open_connection(
-        &self,
-        access_token: &str,
-    ) -> Result<AuthenticatedConnection, OperationError>;
-    async fn end_connection(&self, connection: &AuthenticatedConnection);
-    fn now(&self) -> i64;
-}
-
-/// The secrets Core proves it holds to each installation.
-pub trait CoreAuthentication: Send + Sync + 'static {
-    fn installation_secret(&self, installation_id: &str) -> Result<String, OperationError>;
-}

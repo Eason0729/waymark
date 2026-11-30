@@ -16,7 +16,6 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use waymark::interconnect::installation::Installation;
 use waymark::management::{Core, CoreConfig};
-use waymark::protocol::CoreAuthentication;
 
 #[tokio::test]
 async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_termination() {

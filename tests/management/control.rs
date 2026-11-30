@@ -9,7 +9,7 @@ use waymark::management::{
     AssignedTunnel, Core,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
-use waymark::protocol::{CallContext, CoreAuthentication, Interconnect, *};
+use waymark::protocol::{CallContext, Interconnect, *};
 
 /// A client's `Connect` stream: each send reports the client's active labels.
 struct Session {

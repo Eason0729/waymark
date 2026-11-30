@@ -22,7 +22,6 @@ use waymark::management::{
     Core, CoreConfig,
     authentication::{AuthenticationPolicy, EncryptionKey},
 };
-use waymark::protocol::CoreAuthentication;
 
 fn directory() -> tempfile::TempDir {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/edge-start/reconnect");

@@ -158,7 +158,7 @@ async fn bounded<T>(
         .map_err(|_| OperationError::new(ErrorCode::Unavailable, "interconnect_dial_timeout"))?
 }
 
-pub(super) async fn connect_socket<S>(socket: WebSocketIo<S>) -> Result<Connection, OperationError>
+pub(crate) async fn connect_socket<S>(socket: WebSocketIo<S>) -> Result<Connection, OperationError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {

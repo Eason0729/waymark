@@ -55,10 +55,9 @@ async fn serving_ends_when_the_client_disconnects() {
     context.access_token = Some("connection".into());
     let served = tokio::spawn(serve_rpc(Api, context, server));
 
-    let connection =
-        crate::interconnect::client::connect_socket(websocket::WebSocketIo::new(client))
-            .await
-            .unwrap();
+    let connection = crate::interconnect::connect_socket(websocket::WebSocketIo::new(client))
+        .await
+        .unwrap();
     let mut api = connection.client.clone();
     let identity = api
         .authenticate(Token {

@@ -12,7 +12,7 @@ use crate::management::{
     error::{Error, Result},
     persistence::Tx,
 };
-use crate::protocol::{AuthenticatedConnection, CallContext, OperationError};
+use crate::protocol::CallContext;
 use sha2::{Digest, Sha256};
 
 impl Core {
@@ -117,6 +117,59 @@ impl Core {
         Ok(())
     }
 
+    /// The installation a presented access token belongs to.
+    pub(crate) async fn authenticate_connection(&self, access_token: &str) -> Result<String> {
+        let (tx, _) = self.read().await?;
+        let (installation, _) = self
+            .authenticate_presented_access_token(&tx, &CallContext::with_access_token(access_token))
+            .await?;
+        Ok(installation.id)
+    }
+
+    /// Authenticate a presented access token and register the installation's connection,
+    /// replacing its previous one. The hub stays locked across both, so a revocation either
+    /// refuses the token or closes the connection.
+    pub async fn open_connection(&self, access_token: &str) -> Result<AuthenticatedConnection> {
+        let mut hub = self.0.hub.lock().await;
+        let (installation, expires_at) = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_presented_access_token(
+                &tx,
+                &CallContext::with_access_token(access_token),
+            )
+            .await?
+        };
+        let mut context = CallContext::anonymous();
+        context.cancellation = self.0.shutdown.child_token();
+        let installation_id = installation.id.clone();
+        context.connection_installation_id = Some(installation_id.clone());
+        hub.open_connection(super::hub::InterconnectConnection {
+            installation,
+            cancel: context.cancellation.clone(),
+            expires_at,
+        });
+        Ok(AuthenticatedConnection {
+            installation_id,
+            context,
+            expires_at,
+        })
+    }
+
+    pub async fn end_connection(&self, connection: &AuthenticatedConnection) {
+        self.0.hub.lock().await.end_connection(
+            &connection.installation_id,
+            &connection.context.cancellation,
+        );
+    }
+
+    /// The secret Core proves it holds to the installation on each connection.
+    pub fn installation_secret(&self, installation_id: &str) -> Result<String> {
+        Ok(self
+            .authentication()?
+            .key
+            .installation_secret(installation_id))
+    }
+
     /// `tx` reads a presented access token; a connection is checked against the hub.
     pub(crate) async fn authenticate_installation(
         &self,
@@ -169,62 +222,12 @@ impl Core {
         Ok((installation, expires_at))
     }
 }
-#[async_trait::async_trait]
-impl crate::protocol::InstallationAuthentication for Core {
-    async fn authenticate_connection(&self, access_token: &str) -> Result<String, OperationError> {
-        let (tx, _) = self.read().await?;
-        let (installation, _) = self
-            .authenticate_presented_access_token(&tx, &CallContext::with_access_token(access_token))
-            .await?;
-        Ok(installation.id)
-    }
 
-    async fn open_connection(
-        &self,
-        access_token: &str,
-    ) -> Result<AuthenticatedConnection, OperationError> {
-        let mut hub = self.0.hub.lock().await;
-        let (installation, expires_at) = {
-            let (tx, _) = self.read().await?;
-            self.authenticate_presented_access_token(
-                &tx,
-                &CallContext::with_access_token(access_token),
-            )
-            .await?
-        };
-        let mut context = CallContext::anonymous();
-        context.cancellation = self.0.shutdown.child_token();
-        let installation_id = installation.id.clone();
-        context.connection_installation_id = Some(installation_id.clone());
-        hub.open_connection(super::hub::InterconnectConnection {
-            installation,
-            cancel: context.cancellation.clone(),
-            expires_at,
-        });
-        Ok(AuthenticatedConnection {
-            installation_id,
-            context,
-            expires_at,
-        })
-    }
-
-    async fn end_connection(&self, connection: &AuthenticatedConnection) {
-        self.0.hub.lock().await.end_connection(
-            &connection.installation_id,
-            &connection.context.cancellation,
-        );
-    }
-
-    fn now(&self) -> i64 {
-        super::authentication::now(self)
-    }
-}
-
-impl crate::protocol::CoreAuthentication for Core {
-    fn installation_secret(&self, installation_id: &str) -> Result<String, OperationError> {
-        let authentication = self
-            .authentication()
-            .map_err(|_| Error::AuthenticationUnavailable)?;
-        Ok(authentication.key.installation_secret(installation_id))
-    }
+/// An Interconnect connection whose access token Core accepted.
+pub struct AuthenticatedConnection {
+    pub installation_id: String,
+    /// Attached to every call on the connection; it owns the connection's lifetime.
+    pub context: CallContext,
+    /// When the access token expires; Core closes the connection then.
+    pub expires_at: Option<i64>,
 }

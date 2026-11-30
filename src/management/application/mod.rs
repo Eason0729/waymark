@@ -12,6 +12,7 @@ mod routes;
 mod runtime;
 mod sign_in;
 pub(crate) use hub::InterconnectHub;
+pub use installations::AuthenticatedConnection;
 pub(super) use oauth::CONSENT_SECONDS;
 pub(super) use runtime::CoreContext;
 pub(crate) use runtime::Write;
