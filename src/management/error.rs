@@ -315,6 +315,7 @@ impl Error {
             | Self::RouteActive
             | Self::RouteRecentlyOnline
             | Self::TunnelIdInvalid
+            | Self::TunnelNotProvisioned
             | Self::DnsRecordConflict
             | Self::OAuthConsentDecided
             | Self::OAuthConsentUnavailable => Kind::FailedPrecondition,
@@ -330,7 +331,6 @@ impl Error {
             | Self::CloudflareTimeout
             | Self::CloudflareUnavailable
             | Self::CloudflareTunnelConflict
-            | Self::TunnelNotProvisioned
             | Self::OAuthMetadataUnavailable => Kind::Unavailable,
             Self::StorageFailure
             | Self::BackgroundTaskFailed

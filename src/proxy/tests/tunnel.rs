@@ -592,7 +592,7 @@ async fn missing_tunnel_credentials_cannot_start_a_connector() {
         })
         .await
         .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Unavailable);
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
     f.shutdown().await;
 }
 
