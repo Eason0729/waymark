@@ -4,7 +4,7 @@ use crate::proxy::{
     authentication::{
         AuthenticationCache, AuthenticationError, CachedAuthentication, Connection, GRACE,
     },
-    authorization::AuthorizationError,
+    authorization::{AuthorizationError, Credential, Decision},
 };
 use futures_util::future::BoxFuture;
 use std::{
@@ -278,38 +278,34 @@ impl StreamGate {
             }
             result = self.cache.authenticate(&reauthentication.token, cancel) => result,
         };
-        let resumed = match result {
-            Ok(authentication) if authentication.reusable_until <= Instant::now() => {
-                return ControlFlow::Break(AuthorizationError::Unavailable);
-            }
-            Ok(authentication) if reauthentication.allows(&authentication) => {
-                self.resume_authenticated(&authentication)
-            }
-            Ok(_) => return ControlFlow::Break(AuthorizationError::Denied),
-            Err(AuthenticationError::Invalid) => {
-                return ControlFlow::Break(AuthorizationError::Invalid);
-            }
-            Err(AuthenticationError::Unavailable) if self.connection_changed(connection) => false,
-            Err(AuthenticationError::Unavailable) => {
-                return ControlFlow::Break(AuthorizationError::Unavailable);
-            }
-        };
-        if resumed {
-            *resume_by = None;
+        if matches!(result, Err(AuthenticationError::Unavailable))
+            && self.connection_changed(connection)
+        {
+            // The next connection authenticates the stream again.
+            return ControlFlow::Continue(());
         }
-        ControlFlow::Continue(())
+        if matches!(&result, Ok(a) if a.reusable_until <= Instant::now()) {
+            return ControlFlow::Break(AuthorizationError::Unavailable);
+        }
+        let decision = reauthentication
+            .rule
+            .decide(Credential::from(&result), &reauthentication.label);
+        match (decision, &result) {
+            (Decision::Allow { .. }, Ok(authentication)) => {
+                if self.resume_authenticated(authentication) {
+                    *resume_by = None;
+                }
+                ControlFlow::Continue(())
+            }
+            (Decision::Deny(error), _) => ControlFlow::Break(error),
+            // The identity the stream was opened with no longer authenticates.
+            _ => ControlFlow::Break(AuthorizationError::Invalid),
+        }
     }
 
     fn connection_changed(&self, connection: Connection) -> bool {
         let now = self.cache.connection();
         !now.connected || now.id != connection.id
-    }
-}
-
-impl Reauthentication {
-    fn allows(&self, authentication: &CachedAuthentication) -> bool {
-        self.rule
-            .allows(Some(&authentication.identity), &self.label)
     }
 }
 

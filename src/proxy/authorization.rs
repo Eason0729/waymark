@@ -98,29 +98,6 @@ pub(crate) enum Decision<'a> {
 }
 
 impl Authorization {
-    /// Whether the identity may use a route of `label`.
-    pub(crate) fn allows(&self, identity: Option<&Identity>, label: &str) -> bool {
-        let user = match identity {
-            Some(Identity::User(u)) => Some(u),
-            _ => None,
-        };
-        let mcp = match identity {
-            Some(Identity::Mcp { labels, user }) if labels.iter().any(|l| l == label) => {
-                Some(user.as_ref())
-            }
-            _ => None,
-        };
-        match self {
-            Self::Public | Self::OptionalUser => true,
-            Self::User => user.is_some(),
-            Self::Admin => user.is_some_and(|u| u.admin),
-            Self::NamedUser(n) => user.is_some_and(|u| u.name == *n),
-            Self::Mcp => mcp.is_some(),
-            Self::McpAdmin => mcp.flatten().is_some_and(|u| u.admin),
-            Self::McpUser(n) => mcp.flatten().is_some_and(|u| u.name == *n),
-        }
-    }
-
     /// Applies the rule to a credential presented for a route of `label`.
     pub(crate) fn decide<'a>(&self, credential: Credential<'a>, label: &str) -> Decision<'a> {
         let identity = match credential {
