@@ -7,7 +7,7 @@ use crate::management::{
 };
 use crate::protocol::validation;
 use futures_util::FutureExt;
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
+use std::{path::Path, sync::Arc, time::SystemTime};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -144,21 +144,11 @@ impl Core {
             .map_err(|_| Error::HostnameInvalid)?;
         validation::management_hostname(&config.hostname, &config.zone)
             .map_err(|_| Error::HostnameOutsideZone)?;
-        let routes: BTreeMap<_, _> = store
-            .read()
-            .await?
-            .routes()
-            .await?
-            .into_iter()
-            .map(|r| (r.id.clone(), r))
-            .collect();
-        if routes
-            .values()
-            .any(|route| route.hostname == config.hostname)
-        {
+        let routes = store.read().await?.routes().await?;
+        if routes.iter().any(|route| route.hostname == config.hostname) {
             return Err(Error::HostnameUsed);
         }
-        let hub = InterconnectHub::new(routes);
+        let hub = InterconnectHub::new(routes.into_iter().map(|route| route.id).collect());
         let service = Self(Arc::new(CoreContext {
             config,
             limiter,

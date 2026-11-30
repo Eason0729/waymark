@@ -33,10 +33,10 @@ impl Core {
         self.authentication()?;
         let write = self.write().await?;
         let hostname = format!("{label}.{}", self.0.config.zone);
-        if write.hub.route_by_hostname(&hostname).is_none() {
+        let (tx, at) = (&write.tx, write.at);
+        if tx.route_by_hostname(&hostname).await?.is_none() {
             return Err(Error::InvalidTarget);
         }
-        let (tx, at) = (&write.tx, write.at);
         let binding_token = Zeroizing::new(token());
         let id = new_id();
         if tx

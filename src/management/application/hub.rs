@@ -1,6 +1,9 @@
-//! Interconnect hub: the routes Core serves and each installation's live `Connect` session.
-//! Core holds the hub's mutex to order a route write with the activity it depends on.
-use crate::management::domain::{installation::Installation, route::Route};
+//! Interconnect hub: each installation's live `Connect` session and connection, and when routes
+//! and installations were last seen. Routes themselves are read from persistence. Core holds the
+//! hub's mutex to order a route write with the activity it depends on.
+use crate::management::domain::{
+    OFFLINE_BEFORE_DELETION, installation::Installation, route::Route,
+};
 use crate::management::error::Error;
 use std::{
     collections::{BTreeMap, HashSet},
@@ -8,9 +11,6 @@ use std::{
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
-
-/// A deletion waits until a route or an installation has been offline this long.
-pub(super) const OFFLINE_BEFORE_DELETION: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(crate) struct InterconnectSession {
     pub id: String,
@@ -34,8 +34,6 @@ pub(crate) struct InterconnectConnection {
 }
 
 pub(crate) struct InterconnectHub {
-    /// Routes by route ID, mirrored from persistence.
-    pub routes: BTreeMap<String, Route>,
     /// The current Interconnect session of each installation, by installation ID.
     pub sessions: BTreeMap<String, InterconnectSession>,
     pub connections: BTreeMap<String, InterconnectConnection>,
@@ -51,10 +49,8 @@ pub(crate) struct InterconnectHub {
     started_at: Instant,
 }
 impl InterconnectHub {
-    pub fn new(routes: BTreeMap<String, Route>) -> Self {
-        let retained_routes = routes.keys().cloned().collect();
+    pub fn new(retained_routes: HashSet<String>) -> Self {
         Self {
-            routes,
             sessions: BTreeMap::new(),
             connections: BTreeMap::new(),
             offline_since: BTreeMap::new(),
@@ -70,12 +66,6 @@ impl InterconnectHub {
             .get(&route.installation_id)
             .filter(|session| !session.cancel.is_cancelled())
             .is_some_and(|session| session.active_hostnames.contains(&route.hostname))
-    }
-
-    pub fn route_by_hostname(&self, hostname: &str) -> Option<&Route> {
-        self.routes
-            .values()
-            .find(|route| route.hostname == hostname)
     }
 
     /// Replace the installation's active hostnames.

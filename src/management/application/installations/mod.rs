@@ -98,9 +98,10 @@ impl Core {
             used_by_core: core_installation
                 .is_some_and(|core| core.installation_id == installation_id),
             connected: hub.is_connected(installation_id),
-            has_routes: hub
-                .routes
-                .values()
+            has_routes: tx
+                .routes()
+                .await?
+                .iter()
                 .any(|route| route.installation_id == installation_id),
             recently_connected: hub.recently_connected(installation_id),
             force,

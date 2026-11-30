@@ -1,6 +1,5 @@
 //! Browser sign-in, login challenges and browser sessions.
 use super::{
-    InterconnectHub,
     authentication::{
         Authentication, account_security, digest, timestamp, token, verify_second_factor,
     },
@@ -141,7 +140,7 @@ impl Core {
             tx.consume_login_challenges(&digest(previous)).await?;
         }
         let login = if account.totp_secret.is_none() {
-            self.check_login_destination(&write.hub, &return_url)?;
+            self.check_login_destination(tx, &return_url).await?;
             issue_browser_session(tx, &account, authentication, at, return_url.as_str()).await?
         } else {
             issue_login_challenge(tx, &account, authentication, at, return_url.as_str()).await?
@@ -195,7 +194,7 @@ impl Core {
             return Err(error);
         }
         let url = self.parse_login_return_url(Some(&challenge.return_url))?;
-        self.check_login_destination(&write.hub, &url)?;
+        self.check_login_destination(tx, &url).await?;
         let login =
             issue_browser_session(tx, &account, authentication, at, &challenge.return_url).await?;
         challenge.consumed = true;
@@ -311,10 +310,9 @@ impl Core {
     }
 
     /// Check route membership only after the account proves all required credentials.
-    fn check_login_destination(&self, hub: &InterconnectHub, url: &reqwest::Url) -> Result<()> {
-        if url.host_str().is_some_and(|host| {
-            host == self.0.config.hostname || hub.route_by_hostname(host).is_some()
-        }) {
+    async fn check_login_destination(&self, tx: &Tx, url: &reqwest::Url) -> Result<()> {
+        let host = url.host_str().ok_or(Error::ReturnUrlInvalid)?;
+        if host == self.0.config.hostname || tx.route_by_hostname(host).await?.is_some() {
             Ok(())
         } else {
             Err(Error::ReturnUrlInvalid)

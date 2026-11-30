@@ -96,20 +96,17 @@ impl Core {
     }
 
     /// Publish or remove the hostname's DNS record if the route still calls for it.
-    /// The hub lock covers only that check, so a slow Cloudflare call never delays authentication.
     /// A route change after the check queues later work, which corrects the record.
     async fn execute_cloudflare_work(&self, work: &CloudflareWork) -> Result<()> {
         let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
         let _execution = cloudflare.operations.lock().await;
         let current_tunnel = self
+            .read()
+            .await?
             .0
-            .hub
-            .lock()
-            .await
-            .routes
-            .values()
-            .find(|route| route.hostname == work.hostname)
-            .map(|route| route.tunnel_id.clone());
+            .route_by_hostname(&work.hostname)
+            .await?
+            .map(|route| route.tunnel_id);
         if work.delete && current_tunnel.is_none() {
             cloudflare.remove(&work.hostname, &work.tunnel_id).await?;
         }

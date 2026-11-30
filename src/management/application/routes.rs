@@ -1,6 +1,6 @@
 //! Route management for Interconnect installations and route administration from the dashboard.
 use super::{
-    InterconnectHub, Write,
+    InterconnectHub,
     authorization::{Role, authorize},
     new_id,
 };
@@ -26,21 +26,27 @@ impl Core {
         // installation needs its tunnel even if this route is refused.
         let tunnel = self.provision_tunnel(context.clone()).await?;
         let write = self.write().await?;
+        let tx = &write.tx;
         let installation = self
-            .authenticate_installation(&write.hub, &write.tx, &context)
+            .authenticate_installation(&write.hub, tx, &context)
             .await?;
-        let core_installation = write
-            .tx
-            .local_access_token()
-            .await?
-            .map(|t| t.installation_id);
-        let claim = claim_route(
-            &write.hub,
-            &hostname,
+        let core_installation = tx.local_access_token().await?.map(|t| t.installation_id);
+        let existing = tx.route_by_hostname(&hostname).await?;
+        let claim = route::claim(
+            existing.as_ref(),
             &installation.id,
             core_installation.as_deref(),
-        )?;
-        let route = match (claim, write.hub.route_by_hostname(&hostname)) {
+        )
+        .inspect_err(|reason| {
+            tracing::warn!(
+                hostname,
+                installation_id = installation.id,
+                owner = existing.as_ref().map(|r| r.installation_id.as_str()),
+                %reason,
+                "Route refused"
+            );
+        })?;
+        let saved = match (claim, &existing) {
             (Claim::Unchanged, _) => return Ok(()),
             (Claim::TakeOver, Some(existing)) => {
                 tracing::info!(
@@ -61,25 +67,18 @@ impl Core {
                 tunnel_id: tunnel.id,
             },
         };
-        let (hostname, installation_id) = (route.hostname.clone(), route.installation_id.clone());
-        self.save_route(write, route).await?;
-        tracing::info!(hostname, installation_id, "Route added");
-        Ok(())
-    }
-
-    async fn save_route(&self, write: Write<'_>, route: Route) -> Result<()> {
-        let previous = write.hub.routes.get(&route.id);
-        write.tx.save_route(&route).await?;
-        if route::publishes_dns(previous, &route) {
-            write
-                .tx
-                .queue_dns(&route.hostname, &route.tunnel_id, false)
+        tx.save_route(&saved).await?;
+        if route::publishes_dns(existing.as_ref(), &saved) {
+            tx.queue_dns(&saved.hostname, &saved.tunnel_id, false)
                 .await?;
         }
-        let Write { tx, mut hub, .. } = write;
-        tx.commit().await?;
-        hub.routes.insert(route.id.clone(), route);
+        write.commit().await?;
         self.0.cloudflare_changed.notify_one();
+        tracing::info!(
+            hostname = saved.hostname,
+            installation_id = saved.installation_id,
+            "Route added"
+        );
         Ok(())
     }
 
@@ -88,9 +87,10 @@ impl Core {
         let hub = self.0.hub.lock().await;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
-        Ok(hub
-            .routes
-            .values()
+        Ok(tx
+            .routes()
+            .await?
+            .iter()
             .map(|route| route_details(&hub, route))
             .collect())
     }
@@ -100,29 +100,22 @@ impl Core {
         let hub = self.0.hub.lock().await;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
-        let route = known_route(&hub, id)?;
-        Ok(route_details(&hub, route))
+        let route = tx.route(id).await?.ok_or(Error::RouteUnknown)?;
+        Ok(route_details(&hub, &route))
     }
 
     /// Delete an offline route, requiring confirmation for recent activity.
     pub async fn delete_route(&self, dashboard_token: &str, id: &str, force: bool) -> Result<()> {
         self.authentication()?;
         let write = self.write().await?;
-        authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
-        let route = known_route(&write.hub, id)?.clone();
-        route::check_deletion(
-            write.hub.is_active(&route),
-            write.hub.recently_online(&route),
-            force,
-        )?;
-        write.tx.delete_route(&route.id).await?;
-        write
-            .tx
-            .queue_dns(&route.hostname, &route.tunnel_id, true)
+        let (tx, hub) = (&write.tx, &write.hub);
+        authorize(tx, dashboard_token, write.at, Role::Administrator).await?;
+        let route = tx.route(id).await?.ok_or(Error::RouteUnknown)?;
+        route::check_deletion(hub.is_active(&route), hub.recently_online(&route), force)?;
+        tx.delete_route(&route.id).await?;
+        tx.queue_dns(&route.hostname, &route.tunnel_id, true)
             .await?;
-        let Write { tx, mut hub, .. } = write;
-        tx.commit().await?;
-        hub.routes.remove(&route.id);
+        write.commit().await?;
         self.0.cloudflare_changed.notify_one();
         tracing::info!(
             hostname = route.hostname,
@@ -130,29 +123,6 @@ impl Core {
         );
         Ok(())
     }
-}
-
-/// Decide the claim on the route that has the hostname; log a refusal.
-fn claim_route(
-    hub: &InterconnectHub,
-    hostname: &str,
-    installation_id: &str,
-    core_installation: Option<&str>,
-) -> Result<Claim> {
-    let existing = hub.route_by_hostname(hostname);
-    route::claim(existing, installation_id, core_installation).inspect_err(|reason| {
-        tracing::warn!(
-            hostname,
-            installation_id,
-            owner = existing.map(|r| r.installation_id.as_str()),
-            %reason,
-            "Route refused"
-        );
-    })
-}
-
-fn known_route<'a>(hub: &'a InterconnectHub, id: &str) -> Result<&'a Route> {
-    hub.routes.get(id).ok_or(Error::RouteUnknown)
 }
 
 fn route_details(hub: &InterconnectHub, route: &Route) -> RouteDetails {

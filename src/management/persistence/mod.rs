@@ -126,6 +126,23 @@ impl Tx {
             .collect())
     }
 
+    pub(crate) async fn route(&self, id: &str) -> Result<Option<Route>> {
+        Ok(route::Entity::find_by_id(id)
+            .one(&self.0)
+            .await
+            .map_err(storage_error)?
+            .map(mapping::route))
+    }
+
+    pub(crate) async fn route_by_hostname(&self, hostname: &str) -> Result<Option<Route>> {
+        Ok(route::Entity::find()
+            .filter(route::Column::Hostname.eq(hostname))
+            .one(&self.0)
+            .await
+            .map_err(storage_error)?
+            .map(mapping::route))
+    }
+
     pub(crate) async fn local_access_token(&self) -> Result<Option<InstallationAccessToken>> {
         Ok(local_access_token::Entity::find_by_id(1)
             .one(&self.0)
