@@ -141,7 +141,7 @@ impl Core {
                 .is_some_and(|at| at <= super::authentication::now(self))
             {
                 connection.cancel.cancel();
-                return Err(error(ErrorCode::Unavailable, "access_token_expired"));
+                return Err(error(ErrorCode::Unavailable, "connection_expired"));
             }
             return Ok(connection.installation.clone());
         }
