@@ -200,19 +200,16 @@ impl CloudflareSync {
         Ok(())
     }
 
-    async fn find_installation_tunnel(
-        &self,
-        installation_id: &str,
-    ) -> Result<Option<cloudflare_api::Tunnel>> {
-        let name = format!("waymark-{installation_id}");
+    /// The one Cloudflare tunnel with exactly this name, if any.
+    async fn find_tunnel(&self, name: &str) -> Result<Option<cloudflare_api::Tunnel>> {
         let tunnels = self
             .client()
-            .tunnels_named(&self.config.account_id, &name)
+            .tunnels_named(&self.config.account_id, name)
             .await
             .map_err(cloudflare_error)?;
         let mut matching = tunnels
             .into_iter()
-            .filter(|tunnel| tunnel.name.as_deref() == Some(&name));
+            .filter(|tunnel| tunnel.name.as_deref() == Some(name));
         let existing = matching.next();
         if matching.next().is_some() {
             return Err(Error::CloudflareTunnelConflict);
@@ -221,14 +218,13 @@ impl CloudflareSync {
     }
 
     async fn tunnel(&self, installation_id: &str) -> Result<AssignedTunnel> {
-        let tunnel = match self.find_installation_tunnel(installation_id).await? {
+        // The installation's stable name finds a tunnel created before an interrupted assignment.
+        let name = format!("waymark-{installation_id}");
+        let tunnel = match self.find_tunnel(&name).await? {
             Some(tunnel) => tunnel,
             None => self
                 .client()
-                .create_tunnel(
-                    &self.config.account_id,
-                    &format!("waymark-{installation_id}"),
-                )
+                .create_tunnel(&self.config.account_id, &name)
                 .await
                 .map_err(cloudflare_error)?,
         };
