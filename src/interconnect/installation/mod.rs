@@ -5,8 +5,8 @@ mod command;
 mod storage;
 use crate::protocol::InstallationAccessToken;
 use crate::protocol::installation::{
-    CONFIRM_PATH, ConfirmRequest, ConfirmResponse, INSTALL_PATH, REFRESH_PATH, RefreshRequest,
-    RefreshResponse,
+    CONFIRM_PATH, ConfirmRequest, ConfirmResponse, INSTALL_PATH, InstallResponse, REFRESH_PATH,
+    RefreshRequest, RefreshResponse,
 };
 pub use command::install;
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -149,13 +149,6 @@ impl From<InstallationRecord> for RecordFile {
         file
     }
 }
-#[derive(Deserialize)]
-struct Created {
-    installation_token: String,
-    url: String,
-    expires_at: String,
-}
-
 pub struct Installation {
     core: Url,
     http: reqwest::Client,
@@ -253,7 +246,7 @@ impl Installation {
         if response.status() != reqwest::StatusCode::CREATED {
             return Err(Error::Rejected(response.status().as_u16()));
         }
-        let created: Created = decode(response).await?;
+        let created: InstallResponse = decode(response).await?;
         let url = Url::parse(&created.url).map_err(|_| Error::InvalidResponse)?;
         if url.origin() != self.core.origin()
             || created.installation_token.is_empty()
@@ -264,9 +257,9 @@ impl Installation {
         }
         let approval_url = created.url.clone();
         self.record.state = State::Pending(PendingApproval {
-            installation_token: created.installation_token,
-            url: created.url,
-            expires_at: created.expires_at,
+            installation_token: created.installation_token.clone(),
+            url: created.url.clone(),
+            expires_at: created.expires_at.clone(),
         });
         self.save()?;
         Ok(Some(approval_url))
