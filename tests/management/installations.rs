@@ -12,8 +12,8 @@ use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark::interconnect::core_authentication;
 use waymark::management::{
-    Core, CoreConfig, Error, Kind,
-    authentication::{AuthenticationPolicy, EncryptionKey},
+    Core, CoreConfig, CoreOptions, Error, Kind,
+    authentication::{AuthenticationPolicy, BootstrapAccount, EncryptionKey},
 };
 
 fn config() -> CoreConfig {
@@ -31,11 +31,15 @@ fn policy() -> AuthenticationPolicy {
         ..AuthenticationPolicy::default()
     }
 }
-async fn open(path: Option<&Path>) -> Core {
-    crate::with_test_clock(match path {
-        Some(path) => Core::open(config(), path).await.unwrap(),
-        None => Core::in_memory(config()).await.unwrap(),
+async fn open(path: Option<&Path>) -> (Core, Option<BootstrapAccount>) {
+    Core::start(CoreOptions {
+        policy: policy(),
+        database: path.map(Path::to_path_buf),
+        clock: crate::test_clock(),
+        ..CoreOptions::new(config(), key())
     })
+    .await
+    .unwrap()
 }
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/installation-approval/tests");
@@ -49,13 +53,8 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(path: Option<&Path>) -> Self {
-        let core = open(path).await;
-        let password = core
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .unwrap()
-            .password;
+        let (core, account) = open(path).await;
+        let password = account.unwrap().password;
         let session = core
             .sign_in("admin", &password, None)
             .await
@@ -466,14 +465,8 @@ async fn concurrent_confirmation_is_atomic_and_the_secret_survives_restart_encry
     let id = issued["id"].as_str().unwrap();
     let token = issued["installation_token"].as_str().unwrap();
     assert_eq!(f.decide(id, true).await, StatusCode::NO_CONTENT);
-    let second = open(Some(&path)).await;
-    assert!(
-        second
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (second, account) = open(Some(&path)).await;
+    assert!(account.is_none());
     let (a, b) = tokio::join!(
         f.core.confirm_installation(token),
         second.confirm_installation(token)
@@ -526,14 +519,8 @@ async fn concurrent_confirmation_is_atomic_and_the_secret_survives_restart_encry
     f.core.shutdown().await.unwrap();
     drop(second);
     drop(f);
-    let restarted = open(Some(&path)).await;
-    assert!(
-        restarted
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (restarted, account) = open(Some(&path)).await;
+    assert!(account.is_none());
     assert_eq!(
         to_json(
             restarted
@@ -645,11 +632,7 @@ async fn approval_names_are_validated_and_survive_confirmation_expiry_and_restar
     let session = f.session.clone();
     f.core.shutdown().await.unwrap();
     drop(f);
-    let restarted = open(Some(&path)).await;
-    restarted
-        .initialize_authentication(key(), policy())
-        .await
-        .unwrap();
+    let (restarted, _) = open(Some(&path)).await;
     assert_eq!(
         restarted
             .installation(&session, id)
@@ -828,11 +811,7 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
         .await
         .1;
     let initial = confirmed["refresh_token"].as_str().unwrap();
-    let other = open(Some(&path)).await;
-    other
-        .initialize_authentication(key(), policy())
-        .await
-        .unwrap();
+    let (other, _) = open(Some(&path)).await;
     let (a, b) = tokio::join!(
         f.core.refresh_installation(initial, "first"),
         other.refresh_installation(initial, "first")
@@ -878,11 +857,7 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
     f.core.shutdown().await.unwrap();
     drop(other);
     drop(f);
-    let restarted = open(Some(&path)).await;
-    restarted
-        .initialize_authentication(key(), policy())
-        .await
-        .unwrap();
+    let (restarted, _) = open(Some(&path)).await;
     assert_eq!(
         to_json(
             restarted
@@ -1126,11 +1101,7 @@ async fn concurrent_opposite_decisions_cannot_change_the_first_decision() {
     let f = Fixture::new(Some(&path)).await;
     let issued = install(&f.router).await;
     let id = issued["id"].as_str().unwrap();
-    let other = open(Some(&path)).await;
-    other
-        .initialize_authentication(key(), policy())
-        .await
-        .unwrap();
+    let (other, _) = open(Some(&path)).await;
     let (approved, denied) = tokio::join!(
         f.core
             .decide_installation(&f.session, id, true, Some("Development laptop")),
@@ -1217,13 +1188,13 @@ async fn installation_http_validates_inputs_and_uses_shared_public_limits() {
         },
         ..Default::default()
     };
-    let core =
-        Core::in_memory_with_limiter(config(), waymark::rate_limit::RateLimiter::new(limits))
-            .await
-            .unwrap();
-    core.initialize_authentication(key(), policy())
-        .await
-        .unwrap();
+    let (core, _) = Core::start(CoreOptions {
+        policy: policy(),
+        limiter: waymark::rate_limit::RateLimiter::new(limits),
+        ..CoreOptions::new(config(), key())
+    })
+    .await
+    .unwrap();
     let router = waymark::management::http::router(core.clone());
     assert_eq!(
         call(&router, "POST", "/interconnect/install", None, None, false)

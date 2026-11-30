@@ -60,12 +60,6 @@ impl LoginParts for waymark::management::authentication::BrowserLogin {
     }
 }
 
-fn with_test_clock(core: waymark::management::Core) -> waymark::management::Core {
-    let wall = std::time::SystemTime::now();
-    let start = tokio::time::Instant::now();
-    core.with_clock(move || wall + start.elapsed())
-}
-
 /// A clock that follows Tokio's, so tests can advance it.
 fn test_clock() -> std::sync::Arc<dyn Fn() -> std::time::SystemTime + Send + Sync> {
     let wall = std::time::SystemTime::now();

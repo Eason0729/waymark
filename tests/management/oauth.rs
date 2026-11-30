@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use waymark::management::AssignedTunnel;
 use waymark::management::{
-    Core, CoreConfig, Kind,
-    authentication::{AuthenticationPolicy, EncryptionKey, Proof},
+    Core, CoreConfig, CoreOptions, Kind,
+    authentication::{EncryptionKey, Proof},
     oauth::*,
 };
 use waymark::protocol::{CallContext, Interconnect, Route};
@@ -33,19 +33,14 @@ struct Fixture {
 }
 impl Fixture {
     async fn new(path: Option<&std::path::Path>) -> Self {
-        let core = crate::with_test_clock(match path {
-            Some(path) => Core::open(config(), path).await.unwrap(),
-            None => Core::in_memory(config()).await.unwrap(),
-        });
-        let password = core
-            .initialize_authentication(
-                EncryptionKey::new([93; 32]),
-                AuthenticationPolicy::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .password;
+        let (core, account) = Core::start(CoreOptions {
+            database: path.map(std::path::Path::to_path_buf),
+            clock: crate::test_clock(),
+            ..CoreOptions::new(config(), EncryptionKey::new([93; 32]))
+        })
+        .await
+        .unwrap();
+        let password = account.unwrap().password;
         let admin = core
             .sign_in("admin", &password, None)
             .await
@@ -354,16 +349,13 @@ async fn consent_survives_restart_and_stores_no_plaintext_code_or_binding() {
         }
     }
     drop(f.core);
-    let core = Core::open(config(), &path).await.unwrap();
-    assert!(
-        core.initialize_authentication(
-            EncryptionKey::new([93; 32]),
-            AuthenticationPolicy::default()
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    let (core, account) = Core::start(CoreOptions {
+        database: Some(path),
+        ..CoreOptions::new(config(), EncryptionKey::new([93; 32]))
+    })
+    .await
+    .unwrap();
+    assert!(account.is_none());
     assert_eq!(
         core.decide_oauth_consent(&f.admin, &consent.binding_token, &consent.id, true)
             .await

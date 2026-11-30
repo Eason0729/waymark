@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark::management::{
-    Core, CoreConfig, Error, Kind,
-    authentication::{AuthenticationPolicy, EncryptionKey, Proof},
+    Core, CoreConfig, CoreOptions, Error, Kind,
+    authentication::{AuthenticationPolicy, BootstrapAccount, EncryptionKey, Proof},
 };
 use zeroize::Zeroizing;
 
@@ -27,11 +27,16 @@ fn key() -> EncryptionKey {
 fn policy() -> AuthenticationPolicy {
     AuthenticationPolicy::default()
 }
-async fn service(path: Option<&Path>) -> Core {
-    crate::with_test_clock(match path {
-        Some(p) => Core::open(config(), p).await.unwrap(),
-        None => Core::in_memory(config()).await.unwrap(),
-    })
+fn options(path: Option<&Path>) -> CoreOptions {
+    CoreOptions {
+        policy: policy(),
+        database: path.map(Path::to_path_buf),
+        clock: crate::test_clock(),
+        ..CoreOptions::new(config(), key())
+    }
+}
+async fn service(path: Option<&Path>) -> (Core, Option<BootstrapAccount>) {
+    Core::start(options(path)).await.unwrap()
 }
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/auth-implementation/scratch");
@@ -45,13 +50,8 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
-        let s = service(None).await;
-        let password = s
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .unwrap()
-            .password;
+        let (s, account) = service(None).await;
+        let password = account.unwrap().password;
         let token = s
             .sign_in("admin", &password, None)
             .await
@@ -153,40 +153,26 @@ fn totp(secret: &str, at: u64) -> String {
 async fn bootstrap_is_durable_and_never_replaces_an_existing_password() {
     let dir = directory();
     let path = dir.path().join("state.db");
-    let first = service(Some(&path)).await;
-    let second = service(Some(&path)).await;
-    let (a, b) = tokio::join!(
-        first.initialize_authentication(key(), policy()),
-        second.initialize_authentication(key(), policy())
-    );
-    let a = a.unwrap();
-    let b = b.unwrap();
-    assert_ne!(a.is_some(), b.is_some());
-    let password = a.or(b).unwrap().password;
+    // Two Cores cannot migrate a new database at once; the Core binary holds a lock.
+    let (first, a) = service(Some(&path)).await;
+    let (second, b) = service(Some(&path)).await;
+    assert!(b.is_none());
+    let password = a.unwrap().password;
     first.sign_in("admin", &password, None).await.unwrap();
     second.sign_in("admin", &password, None).await.unwrap();
     first.shutdown().await.unwrap();
     second.shutdown().await.unwrap();
     drop(first);
     drop(second);
-    let restarted = service(Some(&path)).await;
-    assert!(
-        restarted
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (restarted, account) = service(Some(&path)).await;
+    assert!(account.is_none());
     restarted.sign_in("admin", &password, None).await.unwrap();
-    let wrong_key = service(Some(&path)).await;
-    assert_eq!(
-        wrong_key
-            .initialize_authentication(EncryptionKey::new([19; 32]), policy())
-            .await
-            .err()
-            .unwrap(),
-        Error::EncryptionFailed
-    );
+    let wrong_key = Core::start(CoreOptions {
+        key: EncryptionKey::new([19; 32]),
+        ..options(Some(&path))
+    })
+    .await;
+    assert_eq!(wrong_key.err().unwrap(), Error::EncryptionFailed);
 }
 #[tokio::test]
 async fn passwords_preserve_sessions_and_void_the_old_proof() {
@@ -578,13 +564,8 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     use sea_orm::{ConnectionTrait, Database};
     let dir = directory();
     let path = dir.path().join("state.db");
-    let s = service(Some(&path)).await;
-    let password = s
-        .initialize_authentication(key(), policy())
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (s, account) = service(Some(&path)).await;
+    let password = account.unwrap().password;
     let token = s
         .sign_in("admin", &password, None)
         .await
@@ -616,14 +597,8 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     f.execute(new_password(), f.recovery_proof(&codes)).await;
     f.s.shutdown().await.unwrap();
     drop(f.s);
-    let restarted = service(Some(&path)).await;
-    assert!(
-        restarted
-            .initialize_authentication(key(), policy())
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (restarted, account) = service(Some(&path)).await;
+    assert!(account.is_none());
     assert!(restarted.current_user(&f.token).await.is_ok());
     let pending = restarted
         .sign_in("admin", "Another private password!", None)
@@ -703,15 +678,10 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
 }
 #[tokio::test]
 async fn expired_session_does_not_extend_on_use() {
-    let s = service(None).await;
-    let mut policy = policy();
-    policy.session_lifetime = Duration::from_secs(3 * 86400);
-    let password = s
-        .initialize_authentication(key(), policy)
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let mut options = options(None);
+    options.policy.session_lifetime = Duration::from_secs(3 * 86400);
+    let (s, account) = Core::start(options).await.unwrap();
+    let password = account.unwrap().password;
     let token = s
         .sign_in("admin", &password, None)
         .await
