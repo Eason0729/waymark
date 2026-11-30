@@ -2,7 +2,9 @@
 //! serve gRPC over the WebSocket until the connection closes, its access token expires, or Core
 //! closes it.
 use crate::interconnect::{core_authentication, websocket};
-use crate::management::{Core, Kind, application::authentication::now, error::Error};
+use crate::management::{
+    AuthenticatedConnection, Core, Kind, application::authentication::now, error::Error,
+};
 use crate::protocol::interconnect_server::InterconnectServer;
 use crate::protocol::{CallContext, Interconnect};
 use crate::rate_limit::{RequestPermit, ScheduledIo, UnclassifiedPermit};
@@ -35,8 +37,9 @@ fn rejected(status: StatusCode) -> Response<Body> {
         .expect("fixed response")
 }
 
-/// Validate and authenticate the upgrade request, answer the installation's Core challenge, then
-/// serve the Interconnect connection in a background task once the WebSocket handshake completes.
+/// Validate the upgrade request and open the installation's connection, answer its Core
+/// challenge, then serve the connection in a background task once the WebSocket handshake
+/// completes.
 async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Body> {
     let Some(ip) = crate::rate_limit::client_ip(&request) else {
         return rejected(StatusCode::BAD_REQUEST);
@@ -57,8 +60,8 @@ async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Bod
     let Some(token) = access_token(&request) else {
         return reject_unauthenticated(permit, StatusCode::UNAUTHORIZED);
     };
-    let installation_id = match core.authenticate_connection(token).await {
-        Ok(installation_id) => installation_id,
+    let connection = match core.open_connection(token).await {
+        Ok(connection) => connection,
         Err(error) => {
             tracing::info!(reason = %error, "Interconnect connection rejected");
             return reject_unauthenticated(permit, authentication_failure_status(error));
@@ -66,12 +69,16 @@ async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Bod
     };
     let permit = match permit.classify(true) {
         Ok(permit) => permit,
-        Err(e) => return e.response(),
+        Err(e) => {
+            core.end_connection(&connection).await;
+            return e.response();
+        }
     };
-    let secret = match core.installation_secret(&installation_id) {
+    let secret = match core.installation_secret(&connection.installation_id) {
         Ok(secret) => secret,
         Err(error) => {
             tracing::error!(reason = %error, "Core cannot answer the Core challenge");
+            core.end_connection(&connection).await;
             return rejected(authentication_failure_status(error));
         }
     };
@@ -80,13 +87,8 @@ async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Bod
         core_authentication::PROOF_HEADER,
         http::HeaderValue::from_str(&proof).expect("Base64URL header value"),
     );
-    let token = token.to_owned();
     let upgraded = hyper::upgrade::on(&mut request);
-    tokio::spawn(async move {
-        if let Err(error) = serve_connection(core, &token, upgraded, permit).await {
-            tracing::info!(%error, "Interconnect transport closed");
-        }
-    });
+    tokio::spawn(serve_connection(core, connection, upgraded, permit));
     response
 }
 
@@ -160,40 +162,27 @@ fn switching_protocols(request: &Request) -> Option<Response<Body>> {
     Some(response)
 }
 
-/// Serve gRPC for one authenticated Interconnect connection over the upgraded WebSocket.
+/// Serve the connection until it closes, its access token expires, or Core closes it; then
+/// remove it from the hub.
 async fn serve_connection(
     core: Core,
-    token: &str,
+    connection: AuthenticatedConnection,
     upgraded: OnUpgrade,
     permit: RequestPermit,
-) -> io::Result<()> {
-    let io = ScheduledIo::new(
-        TokioIo::new(upgraded.await.map_err(io::Error::other)?),
-        permit,
-    );
-    let socket = WebSocketStream::from_raw_socket(
-        io,
-        tungstenite::protocol::Role::Server,
-        Some(websocket::config()),
-    )
-    .await;
-    // Recheck revocation under the hub lock after the HTTP upgrade has succeeded.
-    let connection = core
-        .open_connection(token)
-        .await
-        .map_err(io::Error::other)?;
-    let context = connection.context.clone();
-    let cancel = context.cancellation.clone();
+) {
+    let cancel = connection.context.cancellation.clone();
     let _guard = cancel.clone().drop_guard();
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Ok(()),
         () = wait_for_expiry(&core, connection.expires_at) => Ok(()),
-        result = serve_rpc(core.clone(), context, socket) => result,
+        result = serve_upgraded(core.clone(), connection.context.clone(), upgraded, permit) => result,
     };
     cancel.cancel();
     core.end_connection(&connection).await;
-    result
+    if let Err(error) = result {
+        tracing::info!(%error, "Interconnect transport closed");
+    }
 }
 
 /// Recheck wall time after host suspend or a clock adjustment.
@@ -208,6 +197,25 @@ async fn wait_for_expiry(core: &Core, expires_at: Option<i64>) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(remaining.min(60) as u64)).await;
     }
+}
+
+async fn serve_upgraded(
+    core: Core,
+    context: CallContext,
+    upgraded: OnUpgrade,
+    permit: RequestPermit,
+) -> io::Result<()> {
+    let io = ScheduledIo::new(
+        TokioIo::new(upgraded.await.map_err(io::Error::other)?),
+        permit,
+    );
+    let socket = WebSocketStream::from_raw_socket(
+        io,
+        tungstenite::protocol::Role::Server,
+        Some(websocket::config()),
+    )
+    .await;
+    serve_rpc(core, context, socket).await
 }
 
 /// Serve gRPC on the connection's single HTTP/2 connection; returns when the connection closes.

@@ -382,10 +382,11 @@ async fn refresh_issues_the_installation_secret_and_each_upgrade_proves_it() {
     assert!(core_authentication::verify(secret(0), &challenge, proof));
     assert!(!core_authentication::verify(secret(1), &challenge, proof));
 
-    // oneshot() supplies no upgraded socket. Its failed upgrade starts no cooldown.
+    // oneshot() supplies no upgraded socket. The connection ends with the failed upgrade and
+    // counts as recent.
     tokio::task::yield_now().await;
     f.core
-        .delete_installation(&f.session, &installation_ids[0], false)
+        .delete_installation(&f.session, &installation_ids[0], true)
         .await
         .unwrap();
 

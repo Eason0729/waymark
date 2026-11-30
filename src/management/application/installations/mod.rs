@@ -117,15 +117,6 @@ impl Core {
         Ok(())
     }
 
-    /// The installation a presented access token belongs to.
-    pub(crate) async fn authenticate_connection(&self, access_token: &str) -> Result<String> {
-        let (tx, _) = self.read().await?;
-        let (installation, _) = self
-            .authenticate_presented_access_token(&tx, &CallContext::with_access_token(access_token))
-            .await?;
-        Ok(installation.id)
-    }
-
     /// Authenticate a presented access token and register the installation's connection,
     /// replacing its previous one. The hub stays locked across both, so a revocation either
     /// refuses the token or closes the connection.
