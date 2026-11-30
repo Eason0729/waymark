@@ -364,7 +364,7 @@ impl Proxy {
         };
         if !route
             .rule()
-            .allows(Some(&authentication.authentication), &route.label)
+            .allows(Some(&authentication.identity), &route.label)
         {
             return Err(Box::new(self.denied(
                 route,
@@ -381,7 +381,7 @@ impl Proxy {
         }
         let user = route
             .rule()
-            .forwarded_user(&authentication.authentication)
+            .forwarded_user(&authentication.identity)
             .cloned();
         let reauthentication = Reauthentication {
             rule: route.rule().clone(),

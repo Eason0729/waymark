@@ -675,8 +675,11 @@ async fn a_slow_lookup_takes_at_most_one_second_and_can_be_retried() {
     api.set(Ok(user("alice", false)));
     let second = cache.authenticate("token", &active).await.unwrap();
     assert_eq!(
-        second.authentication.identity,
-        user("alice", false).identity
+        second.identity,
+        crate::proxy::authentication::Identity::User(User {
+            name: "alice".into(),
+            admin: false
+        })
     );
     assert_eq!(api.calls(), 2);
 }
@@ -695,8 +698,8 @@ async fn reconnection_discards_an_authentication_response_that_was_already_in_fl
     let _ = release.send(());
     let result = lookup.await.unwrap().unwrap();
     assert!(matches!(
-        result.authentication.identity,
-        Some(authentication::Identity::User(User { admin: false, .. }))
+        result.identity,
+        crate::proxy::authentication::Identity::User(User { admin: false, .. })
     ));
     assert_eq!(api.calls(), 2);
     cache.disconnected_from(id);

@@ -325,7 +325,7 @@ impl StreamGate {
 impl Reauthentication {
     fn allows(&self, authentication: &CachedAuthentication) -> bool {
         self.rule
-            .allows(Some(&authentication.authentication), &self.label)
+            .allows(Some(&authentication.identity), &self.label)
     }
 }
 

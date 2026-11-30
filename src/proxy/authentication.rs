@@ -1,5 +1,5 @@
 //! Identity lookup and cache lifetime; service rules are applied by authorization.
-use crate::protocol::{Authentication, CallContext, Token};
+use crate::protocol::{Authentication, CallContext, Token, User, authentication};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -18,9 +18,19 @@ pub(crate) enum AuthenticationError {
     Invalid,
     Unavailable,
 }
+/// Who an authenticated token belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Identity {
+    User(User),
+    /// An MCP token approved for `labels`, with the approving user when Core names one.
+    Mcp {
+        labels: Vec<String>,
+        user: Option<User>,
+    },
+}
 #[derive(Clone)]
 pub(crate) struct CachedAuthentication {
-    pub authentication: Authentication,
+    pub identity: Identity,
     pub connection_id: u64,
     pub expires: Instant,
     pub reusable_until: Instant,
@@ -285,9 +295,14 @@ fn cached_authentication(
     version: u64,
     sent: Instant,
 ) -> Result<CachedAuthentication, AuthenticationError> {
-    if authentication.identity.is_none() {
-        return Err(AuthenticationError::Unavailable);
-    }
+    let identity = match authentication.identity {
+        Some(authentication::Identity::User(user)) => Identity::User(user),
+        Some(authentication::Identity::Mcp(mcp)) => Identity::Mcp {
+            labels: mcp.labels,
+            user: mcp.user,
+        },
+        None => return Err(AuthenticationError::Unavailable),
+    };
     let Some(expires_at) = authentication.expires_at else {
         return Err(AuthenticationError::Unavailable);
     };
@@ -303,7 +318,7 @@ fn cached_authentication(
     let expires = Instant::now() + remaining;
     let reusable_until = expires.min(sent + CACHE_LIFETIME);
     Ok(CachedAuthentication {
-        authentication,
+        identity,
         connection_id,
         expires,
         reusable_until,

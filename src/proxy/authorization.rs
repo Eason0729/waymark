@@ -1,7 +1,8 @@
 //! Service authorization stays local to the proxy.
+use crate::protocol::User;
 use crate::protocol::cookies::SESSION_COOKIE;
-use crate::protocol::{Authentication, User, authentication::Identity};
 use crate::proxy::{
+    authentication::Identity,
     cookies::{cookie_pairs, split_cookie},
     forwarding::response,
     streaming::AuthorizationError,
@@ -45,14 +46,15 @@ impl std::str::FromStr for Authorization {
 }
 impl Authorization {
     /// Whether the identity may use a route of `label`.
-    pub fn allows(&self, authentication: Option<&Authentication>, label: &str) -> bool {
-        let identity = authentication.and_then(|a| a.identity.as_ref());
+    pub(crate) fn allows(&self, identity: Option<&Identity>, label: &str) -> bool {
         let user = match identity {
             Some(Identity::User(u)) => Some(u),
             _ => None,
         };
         let mcp = match identity {
-            Some(Identity::Mcp(a)) if a.labels.iter().any(|l| l == label) => Some(a),
+            Some(Identity::Mcp { labels, user }) if labels.iter().any(|l| l == label) => {
+                Some(user.as_ref())
+            }
             _ => None,
         };
         match self {
@@ -61,23 +63,18 @@ impl Authorization {
             Self::Admin => user.is_some_and(|u| u.admin),
             Self::NamedUser(n) => user.is_some_and(|u| u.name == *n),
             Self::Mcp => mcp.is_some(),
-            Self::McpAdmin => mcp.and_then(|a| a.user.as_ref()).is_some_and(|u| u.admin),
-            Self::McpUser(n) => mcp
-                .and_then(|a| a.user.as_ref())
-                .is_some_and(|u| u.name == *n),
+            Self::McpAdmin => mcp.flatten().is_some_and(|u| u.admin),
+            Self::McpUser(n) => mcp.flatten().is_some_and(|u| u.name == *n),
         }
     }
 
     /// The signed-in user a cookie rule forwards to the application; MCP rules forward none.
-    pub(crate) fn forwarded_user<'a>(
-        &self,
-        authentication: &'a Authentication,
-    ) -> Option<&'a User> {
+    pub(crate) fn forwarded_user<'a>(&self, identity: &'a Identity) -> Option<&'a User> {
         if self.uses_bearer() || *self == Self::Public {
             return None;
         }
-        match authentication.identity.as_ref() {
-            Some(Identity::User(u)) => Some(u),
+        match identity {
+            Identity::User(u) => Some(u),
             _ => None,
         }
     }
