@@ -226,12 +226,10 @@ pub(crate) fn denied(
         AuthorizationError::Invalid if rule.uses_bearer() => bearer_challenge(hostname, path),
         AuthorizationError::Invalid => login_redirect(management_hostname, hostname, request_uri),
     };
-    if error != AuthorizationError::Malformed {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            http::HeaderValue::from_static("no-store"),
-        );
-    }
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        http::HeaderValue::from_static("no-store"),
+    );
     response
 }
 
