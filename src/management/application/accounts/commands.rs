@@ -12,7 +12,7 @@ use crate::management::{
         new_id,
     },
     authentication::*,
-    persistence::{Account, AuthTx, Table, TotpEnrollmentRecord},
+    persistence::{Account, Table, TotpEnrollmentRecord, Tx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 
@@ -326,7 +326,7 @@ impl Core {
     }
 }
 
-async fn replace_password(tx: &AuthTx, account: &mut Account, hash: String) -> Result<()> {
+async fn replace_password(tx: &Tx, account: &mut Account, hash: String) -> Result<()> {
     account.password_hash = hash;
     account.revision += 1;
     cancel_pending_proofs(tx, account).await.map(drop)
@@ -334,7 +334,7 @@ async fn replace_password(tx: &AuthTx, account: &mut Account, hash: String) -> R
 
 /// Remove TOTP, recovery codes and pending enrollments. The revision changes only when
 /// something was removed, so resetting an account without MFA is a no-op.
-async fn remove_second_factor(tx: &AuthTx, account: &mut Account) -> Result<()> {
+async fn remove_second_factor(tx: &Tx, account: &mut Account) -> Result<()> {
     let had_totp = account.totp_secret.is_some();
     account.totp_secret = None;
     account.recovery_set = None;
@@ -359,7 +359,7 @@ fn otpauth_uri(issuer: &str, account_name: &str, secret: &str, digits: u32) -> S
 }
 
 /// Administrators use self-service changes for their own password and MFA.
-async fn other_account(tx: &AuthTx, actor: &Account, user_id: &str) -> Result<Account> {
+async fn other_account(tx: &Tx, actor: &Account, user_id: &str) -> Result<Account> {
     if user_id == actor.user_id {
         return Err(Error::UseSelfService);
     }

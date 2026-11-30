@@ -4,7 +4,7 @@ use crate::management::error::{Error, Result};
 use crate::management::{
     Core, Kind,
     oauth::{OAuthTokenRequest, OAuthTokenResponse, label},
-    persistence::{self, AuthTx, Table},
+    persistence::{self, Table, Tx},
 };
 use subtle::ConstantTimeEq;
 
@@ -35,7 +35,7 @@ impl Core {
 }
 
 async fn redeem(
-    tx: &AuthTx,
+    tx: &Tx,
     request: &OAuthTokenRequest,
     zone: &str,
     at: i64,

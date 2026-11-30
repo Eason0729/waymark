@@ -10,7 +10,7 @@ use crate::management::error::{Error, Kind, Result};
 use crate::management::{
     Core,
     authentication::*,
-    persistence::{Account, AuthTx, BrowserSession, LoginChallengeRecord, Table},
+    persistence::{Account, BrowserSession, LoginChallengeRecord, Table, Tx},
 };
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 /// The enabled account that owns a valid `waymark_dashboard` token. The zone-wide
 /// `waymark_session` token reaches every proxy, so it never authenticates the dashboard.
 pub(crate) async fn authenticate_dashboard(
-    tx: &AuthTx,
+    tx: &Tx,
     dashboard_token: &str,
     at: i64,
 ) -> Result<Account> {
@@ -35,7 +35,7 @@ pub(crate) fn require_administrator(account: &Account) -> Result<()> {
 }
 
 async fn issue_browser_session(
-    tx: &AuthTx,
+    tx: &Tx,
     account: &Account,
     authentication: &Authentication,
     at: i64,
@@ -76,7 +76,7 @@ async fn issue_browser_session(
 }
 
 async fn issue_login_challenge(
-    tx: &AuthTx,
+    tx: &Tx,
     account: &Account,
     authentication: &Authentication,
     at: i64,
@@ -336,7 +336,7 @@ impl Core {
 /// A login challenge that is bound to `binding`, unexpired, unconsumed, and still has attempts,
 /// with its enabled account.
 async fn open_login_challenge(
-    tx: &AuthTx,
+    tx: &Tx,
     authentication: &Authentication,
     id: &str,
     binding: &str,

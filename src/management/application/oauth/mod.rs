@@ -12,7 +12,7 @@ use crate::management::{
     Core,
     authentication::User,
     oauth::*,
-    persistence::{self, AuthTx, Table},
+    persistence::{self, Table, Tx},
 };
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -161,7 +161,7 @@ impl Core {
 
     async fn create_oauth_authorization_code(
         &self,
-        tx: &AuthTx,
+        tx: &Tx,
         consent: &mut persistence::OAuthConsent,
         user_id: &str,
         at: i64,
@@ -189,7 +189,7 @@ impl Core {
 
     async fn replay_oauth_decision(
         &self,
-        tx: &AuthTx,
+        tx: &Tx,
         consent: &persistence::OAuthConsent,
         at: i64,
     ) -> Result<OAuthDecision> {
@@ -259,7 +259,7 @@ impl Core {
 }
 
 async fn known_consent(
-    tx: &AuthTx,
+    tx: &Tx,
     user_id: &str,
     binding: &str,
     id: &str,
@@ -286,7 +286,7 @@ async fn known_consent(
 /// The user's active approval of this client and service, created if needed. An expired one
 /// is revoked and replaced.
 async fn approval(
-    tx: &AuthTx,
+    tx: &Tx,
     consent: &persistence::OAuthConsent,
     user_id: &str,
     at: i64,

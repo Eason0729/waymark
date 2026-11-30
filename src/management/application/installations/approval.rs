@@ -9,12 +9,12 @@ use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
-    persistence::{Account, AuthTx, InstallationRequest, Table},
+    persistence::{Account, InstallationRequest, Table, Tx},
 };
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
 
-async fn administrator(tx: &AuthTx, dashboard_token: &str, at: i64) -> Result<Account> {
+async fn administrator(tx: &Tx, dashboard_token: &str, at: i64) -> Result<Account> {
     let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
     require_administrator(&actor)?;
     Ok(actor)

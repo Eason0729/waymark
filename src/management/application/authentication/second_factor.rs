@@ -4,7 +4,7 @@ use crate::management::error::{Error, Result};
 use crate::management::{
     application::new_id,
     authentication::{AccountSecurity, RecoveryCode, RecoveryCodes},
-    persistence::{Account, AuthTx},
+    persistence::{Account, Tx},
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
@@ -54,7 +54,7 @@ fn totp_code(secret: &[u8], step: i64, digits: u32) -> String {
 /// Accept a TOTP code once. Each enrollment keeps a durable high-water mark and rejects older
 /// steps too, so a restart or backward clock correction cannot resurrect a consumed code.
 pub(crate) async fn accept_totp_step(
-    tx: &AuthTx,
+    tx: &Tx,
     account: &Account,
     secret: &[u8],
     digits: u32,
@@ -76,7 +76,7 @@ pub(crate) async fn accept_totp_step(
 /// Verify the account's second factor: nothing without MFA, otherwise exactly one TOTP code or
 /// unused recovery code. A successful factor is consumed; a failed one changes nothing.
 pub(crate) async fn verify_second_factor(
-    tx: &AuthTx,
+    tx: &Tx,
     account: &Account,
     authentication: &Authentication,
     totp: Option<&str>,
@@ -106,7 +106,7 @@ pub(crate) async fn verify_second_factor(
 /// Replace the account's recovery codes with a new set. Returns the codes once, in clear text.
 /// The caller saves the account, which makes the new set current.
 pub(crate) async fn issue_recovery_codes(
-    tx: &AuthTx,
+    tx: &Tx,
     account: &mut Account,
     authentication: &Authentication,
 ) -> Result<RecoveryCodes> {
@@ -132,7 +132,7 @@ pub(crate) async fn issue_recovery_codes(
     })
 }
 
-pub(crate) async fn account_security(tx: &AuthTx, account: &Account) -> Result<AccountSecurity> {
+pub(crate) async fn account_security(tx: &Tx, account: &Account) -> Result<AccountSecurity> {
     Ok(AccountSecurity {
         totp_enabled: account.totp_secret.is_some(),
         recovery_codes_remaining: tx.recovery_codes_remaining(account).await?,
@@ -142,7 +142,7 @@ pub(crate) async fn account_security(tx: &AuthTx, account: &Account) -> Result<A
 /// Password and factor changes invalidate pending proofs: login challenges and TOTP
 /// enrollments bound to the previous credential generation stop working. Returns whether a
 /// pending TOTP enrollment was cancelled.
-pub(crate) async fn cancel_pending_proofs(tx: &AuthTx, account: &mut Account) -> Result<bool> {
+pub(crate) async fn cancel_pending_proofs(tx: &Tx, account: &mut Account) -> Result<bool> {
     account.credential_generation += 1;
     tx.cancel_pending_totp_enrollments(&account.user_id).await
 }

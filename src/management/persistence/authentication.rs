@@ -1,5 +1,5 @@
 //! Authentication queries. A write runs in one `BEGIN IMMEDIATE` transaction that first removes
-//! expired rows; dropping an `AuthTx` without `commit` rolls it back.
+//! expired rows; dropping a `Tx` without `commit` rolls it back.
 use super::{Installation, Store, entities::*, storage_error};
 use crate::management::error::{Error, Result};
 use sea_orm::{
@@ -99,7 +99,7 @@ impl TotpEnrollmentRecord {
     }
 }
 
-pub(crate) struct AuthTx(DatabaseTransaction);
+pub(crate) struct Tx(DatabaseTransaction);
 
 /// Tables whose size `AuthenticationPolicy::maximum_records` limits.
 pub(crate) enum Table {
@@ -116,13 +116,13 @@ pub(crate) enum Table {
 
 impl Store {
     /// Read authentication tables in one SQLite snapshot.
-    pub(crate) async fn read_authentication(&self) -> Result<AuthTx> {
-        Ok(AuthTx(self.begin_read().await?))
+    pub(crate) async fn read_authentication(&self) -> Result<Tx> {
+        Ok(Tx(self.begin_read().await?))
     }
 
     /// Begin an authentication write and remove expired rows before accepting new work.
-    pub(crate) async fn write_authentication(&self, at: i64) -> Result<AuthTx> {
-        let tx = AuthTx(self.begin_write().await?);
+    pub(crate) async fn write_authentication(&self, at: i64) -> Result<Tx> {
+        let tx = Tx(self.begin_write().await?);
         tx.prune_expired(at).await?;
         Ok(tx)
     }
@@ -203,7 +203,7 @@ where
     Ok(())
 }
 
-impl AuthTx {
+impl Tx {
     pub(crate) async fn commit(self) -> Result<()> {
         self.0.commit().await.map_err(failed)
     }

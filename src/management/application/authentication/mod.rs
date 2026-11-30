@@ -10,7 +10,7 @@ use crate::management::{
     Core,
     authentication::*,
     error::{Error, Result},
-    persistence::{Account, AuthTx},
+    persistence::{Account, Tx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 use sha2::{Digest, Sha256};
@@ -23,7 +23,7 @@ const KEY_CHECK_PLAINTEXT: &[u8] = b"Waymark authentication";
 
 /// An open authentication write transaction and the hub it holds.
 pub(crate) struct Write<'a> {
-    pub tx: AuthTx,
+    pub tx: Tx,
     pub at: i64,
     pub hub: MutexGuard<'a, InterconnectHub>,
 }
@@ -96,7 +96,7 @@ impl Core {
     }
 
     /// Read authentication state in one SQLite snapshot, without the hub.
-    pub(crate) async fn read_authentication(&self) -> Result<(AuthTx, i64)> {
+    pub(crate) async fn read_authentication(&self) -> Result<(Tx, i64)> {
         self.authentication()?;
         let tx = self.0.store.read_authentication().await?;
         Ok((tx, now(self)))
