@@ -269,31 +269,15 @@ impl Proxy {
             Ok(permit) => permit,
             Err(error) => return error.response(),
         };
-        let (hostname, path) = match request_address(&request) {
-            Ok(address) => address,
-            Err(message) => {
-                let response = forwarding::response(StatusCode::BAD_REQUEST, message);
-                return respond_unauthenticated(permit, response);
+        let route = match self.route_request(&request) {
+            Ok(route) => route,
+            // Answered without a credential: count it as unauthenticated.
+            Err(response) => {
+                return match permit.classify(false) {
+                    Ok(_) => *response,
+                    Err(error) => error.response(),
+                };
             }
-        };
-        let Some(label) = self.inner.config.label(&hostname) else {
-            let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
-            return respond_unauthenticated(permit, response);
-        };
-        let (route, metadata_resource) = {
-            let routing = self.inner.routing.read().expect("routing");
-            (
-                routing.longest_match(label, &path),
-                routing.metadata_resource(label, &path),
-            )
-        };
-        if let Some(resource) = metadata_resource {
-            let response = self.protected_resource_metadata(&request, &hostname, &resource);
-            return respond_unauthenticated(permit, response);
-        }
-        let Some(route) = route else {
-            let response = forwarding::response(StatusCode::NOT_FOUND, "Unknown service address");
-            return respond_unauthenticated(permit, response);
         };
         let Authorized {
             permit,
@@ -329,6 +313,33 @@ impl Proxy {
         }
         response_headers::strip_waymark_set_cookies(response.headers_mut());
         response
+    }
+
+    /// The route that forwards the request. `Err` answers the request here: an invalid or
+    /// unknown service address, or protected-resource metadata.
+    fn route_request(&self, request: &Request<Body>) -> Result<MatchedRoute, Box<Response<Body>>> {
+        let (hostname, path) = request_address(request)
+            .map_err(|message| Box::new(forwarding::response(StatusCode::BAD_REQUEST, message)))?;
+        let unknown = || {
+            Box::new(forwarding::response(
+                StatusCode::NOT_FOUND,
+                "Unknown service address",
+            ))
+        };
+        let label = self.inner.config.label(&hostname).ok_or_else(unknown)?;
+        let (route, metadata_resource) = {
+            let routing = self.inner.routing.read().expect("routing");
+            (
+                routing.longest_match(label, &path),
+                routing.metadata_resource(label, &path),
+            )
+        };
+        if let Some(resource) = metadata_resource {
+            return Err(Box::new(
+                self.protected_resource_metadata(request, &hostname, &resource),
+            ));
+        }
+        route.ok_or_else(unknown)
     }
 
     /// RFC 9728 discovery is public and exists only for a configured MCP address.
@@ -451,17 +462,6 @@ fn request_address(request: &Request<Body>) -> Result<(String, String), &'static
     let path =
         validation::canonical_path(request.uri().path()).map_err(|_| "Invalid request path")?;
     Ok((hostname, path))
-}
-
-/// Count the request against the unauthenticated rate limit, then answer it.
-fn respond_unauthenticated(
-    permit: crate::rate_limit::UnclassifiedPermit,
-    response: Response<Body>,
-) -> Response<Body> {
-    match permit.classify(false) {
-        Ok(_) => response,
-        Err(error) => error.response(),
-    }
 }
 
 fn proxy_stopped() -> OperationError {
