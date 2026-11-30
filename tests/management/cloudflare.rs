@@ -38,16 +38,8 @@ async fn wait_for_record(remote: &Remote, hostname: &str) {
 async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tunnel() {
     let remote = Remote::start().await;
     remote.state.lock().await.lose_dns_reply = true;
-    let core = management(None).await;
-    let password = core
-        .initialize_authentication(
-            waymark::management::authentication::EncryptionKey::new([11; 32]),
-            waymark::management::authentication::AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = management(None, Some(&remote)).await;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -55,7 +47,6 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         .dashboard_token();
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(remote.config()).await.unwrap();
     let request = Route {
         label: "app".into(),
     };
@@ -79,16 +70,8 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
     let remote = Remote::start().await;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     remote.state.lock().await.hold_dns_create = Some(gate.clone());
-    let core = management(None).await;
-    let password = core
-        .initialize_authentication(
-            waymark::management::authentication::EncryptionKey::new([11; 32]),
-            waymark::management::authentication::AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = management(None, Some(&remote)).await;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -96,7 +79,6 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
         .dashboard_token();
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(remote.config()).await.unwrap();
     core.add_route(context.request(Route {
         label: "app".into(),
     }))
@@ -121,10 +103,9 @@ async fn a_failing_hostname_does_not_hold_back_other_dns_work() {
         .await
         .unavailable_hostnames
         .push("app.example.test".into());
-    let core = management(None).await;
+    let (core, _) = management(None, Some(&remote)).await;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(remote.config()).await.unwrap();
     for label in ["app", "other"] {
         core.add_route(context.request(Route {
             label: label.into(),
@@ -147,10 +128,9 @@ async fn publishing_keeps_a_record_that_is_not_a_cname() {
         "ttl": 1,
     });
     remote.state.lock().await.dns.push(address.clone());
-    let core = management(None).await;
+    let (core, _) = management(None, Some(&remote)).await;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(remote.config()).await.unwrap();
     for label in ["app", "other"] {
         core.add_route(context.request(Route {
             label: label.into(),
@@ -176,10 +156,9 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     remote.state.lock().await.lose_tunnel_reply = true;
     let dir = scratch();
     let path = dir.path().join("core.db");
-    let core = management(Some(&path)).await;
+    let (core, _) = management(Some(&path), Some(&remote)).await;
     let access_token = core.bootstrap_local("test", None).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
-    core.start_cloudflare(remote.config()).await.unwrap();
     assert_eq!(
         core.get_tunnel(context.request(()))
             .await
@@ -196,7 +175,8 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     assert_eq!(remote.state.lock().await.tunnel_creates, 1);
     core.shutdown().await.unwrap();
     drop(core);
-    let restarted = management(Some(&path)).await;
+    // Without Cloudflare, Core still answers with the stored tunnel.
+    let (restarted, _) = management(Some(&path), None).await;
     assert_eq!(
         restarted
             .get_tunnel(context.request(()))
@@ -219,21 +199,18 @@ async fn wait_remote(remote: &Remote, done: impl Fn(&RemoteState) -> bool) {
 
 #[tokio::test]
 async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() {
-    use waymark::management::authentication::{AuthenticationPolicy, EncryptionKey};
+    use waymark::management::{Core, CoreOptions};
 
     let remote = Remote::start().await;
     let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
     remote.state.lock().await.hold_tunnel_create = Some(gate.clone());
-    let core = crate::with_test_clock(management(None).await);
-    let password = core
-        .initialize_authentication(
-            EncryptionKey::new([11; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = Core::start(CoreOptions {
+        clock: crate::test_clock(),
+        ..options(None, Some(&remote))
+    })
+    .await
+    .unwrap();
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -254,7 +231,6 @@ async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() 
         .await
         .unwrap();
     let context = CallContext::with_access_token(token.access_token.as_str());
-    core.start_cloudflare(remote.config()).await.unwrap();
     let provision = tokio::spawn({
         let core = core.clone();
         async move { core.get_tunnel(context.request(())).await }
@@ -273,16 +249,8 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     let remote = Remote::start().await;
     let scratch = scratch();
     let path = scratch.path().join("core.db");
-    let core = management(Some(&path)).await;
-    let password = core
-        .initialize_authentication(
-            waymark::management::authentication::EncryptionKey::new([11; 32]),
-            waymark::management::authentication::AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = management(Some(&path), Some(&remote)).await;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -303,7 +271,6 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
         .await
         .unwrap();
     let context = CallContext::with_access_token(refreshed.access_token.as_str());
-    core.start_cloudflare(remote.config()).await.unwrap();
     let route = Route {
         label: "app".into(),
     };
@@ -326,8 +293,7 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     drop(core);
     // The unused tunnel is durable: the next Core deletes it.
     remote.state.lock().await.connector_attached = false;
-    let restarted = management(Some(&path)).await;
-    restarted.start_cloudflare(remote.config()).await.unwrap();
+    let (restarted, _) = management(Some(&path), Some(&remote)).await;
     wait_remote(&remote, |state| state.tunnels.is_empty()).await;
     assert_eq!(remote.state.lock().await.tunnel_deletes, 2);
     restarted.shutdown().await.unwrap();

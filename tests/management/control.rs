@@ -5,10 +5,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
-use waymark::management::{
-    AssignedTunnel, Core,
-    authentication::{AuthenticationPolicy, EncryptionKey},
-};
+use waymark::management::{AssignedTunnel, Core};
 use waymark::protocol::{CallContext, Interconnect, *};
 
 /// A client's `Connect` stream: each send reports the client's active labels.
@@ -54,16 +51,8 @@ struct Edge {
 impl Fixture {
     async fn new() -> Self {
         let remote = cloudflare_support::Remote::start().await;
-        let core = cloudflare_support::management(None).await;
-        let password = core
-            .initialize_authentication(
-                EncryptionKey::new([42; 32]),
-                AuthenticationPolicy::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .password;
+        let (core, account) = cloudflare_support::management(None, Some(&remote)).await;
+        let password = account.unwrap().password;
         let login = core.sign_in("admin", &password, None).await.unwrap();
         let token = login.session_token().to_string();
         let dashboard = login.dashboard_token().to_string();
@@ -84,7 +73,6 @@ impl Fixture {
             )
             .await
             .unwrap();
-        core.start_cloudflare(remote.config()).await.unwrap();
         Self {
             core,
             context: CallContext::with_access_token(access_token.access_token),

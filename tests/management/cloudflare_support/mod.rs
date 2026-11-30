@@ -13,7 +13,10 @@ use tokio::{
     sync::{Mutex, Semaphore},
     task::JoinHandle,
 };
-use waymark::management::{AssignedTunnel, CloudflareConfig, Core, CoreConfig};
+use waymark::management::{
+    AssignedTunnel, CloudflareConfig, Core, CoreConfig, CoreOptions,
+    authentication::{BootstrapAccount, EncryptionKey},
+};
 
 pub const TUNNEL: &str = "9c0a7922-53da-4a1f-9865-937a6bc93398";
 const IDENTIFIER: &str = "0123456789abcdef0123456789abcdef";
@@ -26,15 +29,24 @@ pub fn tunnel() -> AssignedTunnel {
     }
 }
 
-pub async fn management(path: Option<&Path>) -> Core {
+/// Core on `path`, or in memory, with `remote` as its Cloudflare.
+pub fn options(path: Option<&Path>, remote: Option<&Remote>) -> CoreOptions {
     let config = CoreConfig {
         zone: "example.test".into(),
         hostname: "login.example.test".into(),
     };
-    match path {
-        Some(path) => Core::open(config, path).await.unwrap(),
-        None => Core::in_memory(config).await.unwrap(),
+    CoreOptions {
+        database: path.map(Path::to_path_buf),
+        cloudflare: remote.map(Remote::config),
+        ..CoreOptions::new(config, EncryptionKey::new([11; 32]))
     }
+}
+
+pub async fn management(
+    path: Option<&Path>,
+    remote: Option<&Remote>,
+) -> (Core, Option<BootstrapAccount>) {
+    Core::start(options(path, remote)).await.unwrap()
 }
 
 pub fn scratch() -> tempfile::TempDir {

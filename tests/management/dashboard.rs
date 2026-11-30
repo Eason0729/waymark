@@ -11,8 +11,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey, Proof},
+    Core, CoreConfig, CoreOptions,
+    authentication::{EncryptionKey, Proof},
 };
 use waymark::protocol::{CallContext, Interconnect, Labels, Route};
 
@@ -62,24 +62,20 @@ async fn serve_dashboard() {
         sso_ip: sso,
         ..Default::default()
     });
-    let core = Core::in_memory_with_limiter(
-        CoreConfig {
-            zone: "waymark.test".into(),
-            hostname: "login.waymark.test".into(),
-        },
+    // A fake Cloudflare assigns other installations' tunnels and takes DNS work.
+    let remote = cloudflare_support::Remote::start().await;
+    let config = CoreConfig {
+        zone: "waymark.test".into(),
+        hostname: "login.waymark.test".into(),
+    };
+    let (core, account) = Core::start(CoreOptions {
         limiter,
-    )
+        cloudflare: Some(remote.config()),
+        ..CoreOptions::new(config, EncryptionKey::new([37; 32]))
+    })
     .await
     .unwrap();
-    let password = core
-        .initialize_authentication(
-            EncryptionKey::new([37; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -130,9 +126,6 @@ async fn serve_dashboard() {
         .bootstrap_local("Core", Some(cloudflare_support::tunnel()))
         .await
         .unwrap();
-    // A fake Cloudflare assigns other installations' tunnels and takes DNS work.
-    let remote = cloudflare_support::Remote::start().await;
-    core.start_cloudflare(remote.config()).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
     for label in ["retained", "running", "remove"] {
         core.add_route(context.request(Route {

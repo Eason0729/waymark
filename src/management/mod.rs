@@ -10,9 +10,10 @@ mod service;
 
 use crate::protocol::InstallationAccessToken;
 pub use application::AuthenticatedConnection;
+use authentication::{AuthenticationPolicy, EncryptionKey};
 pub use error::{Error, Kind};
 pub use persistence::AssignedTunnel;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc, time::SystemTime};
 
 /// Cloudflare zone and the hostname serving Core.
 #[derive(Clone)]
@@ -39,6 +40,37 @@ pub struct CloudflareConfig {
     pub zone_id: String,
     pub proxy_service: String,
     pub client: cloudflare_api::Cloudflare,
+}
+
+/// Everything [`Core::start`] needs.
+#[derive(Clone)]
+pub struct CoreOptions {
+    pub config: CoreConfig,
+    pub key: EncryptionKey,
+    pub policy: AuthenticationPolicy,
+    /// The SQLite database file; `None` keeps the database in memory.
+    pub database: Option<PathBuf>,
+    pub limiter: crate::rate_limit::RateLimiter,
+    /// Without Cloudflare, Core creates no tunnels and publishes no DNS records.
+    pub cloudflare: Option<CloudflareConfig>,
+    /// Integration tests supply a clock they can advance.
+    pub clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+}
+
+impl CoreOptions {
+    /// An in-memory database, the default policy and rate limits, no Cloudflare and the system
+    /// clock.
+    pub fn new(config: CoreConfig, key: EncryptionKey) -> Self {
+        Self {
+            config,
+            key,
+            policy: AuthenticationPolicy::default(),
+            database: None,
+            limiter: crate::rate_limit::RateLimiter::default(),
+            cloudflare: None,
+            clock: Arc::new(SystemTime::now),
+        }
+    }
 }
 
 /// Management application service implementing the generated Interconnect server trait.

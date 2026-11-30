@@ -66,6 +66,13 @@ fn with_test_clock(core: waymark::management::Core) -> waymark::management::Core
     core.with_clock(move || wall + start.elapsed())
 }
 
+/// A clock that follows Tokio's, so tests can advance it.
+fn test_clock() -> std::sync::Arc<dyn Fn() -> std::time::SystemTime + Send + Sync> {
+    let wall = std::time::SystemTime::now();
+    let start = tokio::time::Instant::now();
+    std::sync::Arc::new(move || wall + start.elapsed())
+}
+
 /// Test shorthand for the account methods of `Core`, one variant per method.
 enum AccountCommand {
     EnrollUser {

@@ -1,7 +1,8 @@
 //! Process lifetime, initialization and supervised application tasks.
 use super::{InterconnectHub, authentication::now};
 use crate::management::{
-    Core, CoreConfig,
+    Core, CoreConfig, CoreOptions,
+    authentication::BootstrapAccount,
     error::{Error, Result},
     persistence::{Store, Tx},
 };
@@ -101,6 +102,30 @@ impl Core {
             }
             shutdown.cancel();
         });
+    }
+
+    /// Open the database, configure authentication and start the Cloudflare runner. A new
+    /// database gets an administrator, whose password is returned once for Core to print.
+    /// Existing accounts never receive a replacement password.
+    pub async fn start(options: CoreOptions) -> Result<(Self, Option<BootstrapAccount>)> {
+        let CoreOptions {
+            config,
+            key,
+            policy,
+            database,
+            limiter,
+            cloudflare,
+            clock,
+        } = options;
+        let store = Store::open(database.as_deref()).await?;
+        let core = Self::initialize(config, store, limiter)
+            .await?
+            .with_clock(move || clock());
+        let account = core.initialize_authentication(key, policy).await?;
+        if let Some(cloudflare) = cloudflare {
+            core.start_cloudflare(cloudflare).await?;
+        }
+        Ok((core, account))
     }
 
     pub async fn open(config: CoreConfig, path: impl AsRef<Path>) -> Result<Self> {
