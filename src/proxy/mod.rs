@@ -50,10 +50,33 @@ impl ProxyConfig {
 }
 use crate::protocol::{ErrorCode, OperationError, validation};
 use crate::rate_limit::RateLimiter;
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A public path prefix of a label and the authorization of its requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceRoute {
-    pub path: String,
-    pub authorization: Authorization,
+    path: String,
+    authorization: Authorization,
+}
+impl ServiceRoute {
+    /// `path` defaults to `/mcp` for MCP services, otherwise `/`, and must be canonical.
+    pub fn new(path: Option<&str>, authorization: Authorization) -> Result<Self, OperationError> {
+        let path = path.unwrap_or_else(|| authorization.default_path());
+        if validation::canonical_path(path)? != path {
+            return Err(OperationError::new(
+                ErrorCode::InvalidArgument,
+                "path_invalid",
+            ));
+        }
+        Ok(Self {
+            path: path.into(),
+            authorization,
+        })
+    }
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn authorization(&self) -> &Authorization {
+        &self.authorization
+    }
 }
 /// Forwarding keyed by (label, route path), plus the local application instances and
 /// Interconnect session status that the Interconnect client and request handler share.

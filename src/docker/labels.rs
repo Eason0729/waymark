@@ -23,20 +23,12 @@ impl Labels {
             .filter(|p| *p != 0)
             .ok_or("invalid waymark.port")?;
         let authorization: Authorization = auth.parse()?;
-        let path = labels
-            .get("waymark.path")
-            .map_or(authorization.default_path(), String::as_str);
-        let canonical = validation::canonical_path(path).map_err(|_| "invalid waymark.path")?;
-        if canonical != path {
-            return Err("invalid waymark.path");
-        }
+        let path = labels.get("waymark.path").map(String::as_str);
+        let route = ServiceRoute::new(path, authorization).map_err(|_| "invalid waymark.path")?;
         Ok(Some(Self {
             label: label.clone(),
             port,
-            routes: vec![ServiceRoute {
-                path: canonical,
-                authorization,
-            }],
+            routes: vec![route],
         }))
     }
 }
@@ -60,28 +52,25 @@ mod tests {
         labels.insert("waymark.path".into(), "/tools".into());
         assert_eq!(
             Labels::parse(&labels).unwrap().unwrap().routes[0],
-            ServiceRoute {
-                path: "/tools".into(),
-                authorization: Authorization::Public
-            }
+            ServiceRoute::new(Some("/tools"), Authorization::Public).unwrap()
         );
         labels.insert("waymark.auth".into(), "mcp:user:eason".into());
         assert_eq!(
             Labels::parse(&labels).unwrap().unwrap().routes[0],
-            ServiceRoute {
-                path: "/tools".into(),
-                authorization: Authorization::McpUser("eason".into())
-            }
+            ServiceRoute::new(Some("/tools"), Authorization::McpUser("eason".into())).unwrap()
         );
     }
     #[test]
     fn the_default_path_is_mcp_only_for_mcp_services() {
         let mut labels = labels();
-        assert_eq!(Labels::parse(&labels).unwrap().unwrap().routes[0].path, "/");
+        assert_eq!(
+            Labels::parse(&labels).unwrap().unwrap().routes[0].path(),
+            "/"
+        );
         for auth in ["mcp", "mcp:admin", "mcp:user:eason"] {
             labels.insert("waymark.auth".into(), auth.into());
             assert_eq!(
-                Labels::parse(&labels).unwrap().unwrap().routes[0].path,
+                Labels::parse(&labels).unwrap().unwrap().routes[0].path(),
                 "/mcp",
                 "{auth}"
             );

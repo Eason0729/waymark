@@ -15,8 +15,7 @@ pub(crate) struct ServiceConfig {
 impl ServiceConfig {
     pub fn validate(&self) -> io::Result<()> {
         waymark::protocol::validation::label(&self.label).map_err(io::Error::other)?;
-        waymark::protocol::validation::paths(std::slice::from_ref(&self.path))
-            .map_err(io::Error::other)?;
+        self.route()?;
         match &self.backend {
             Backend::Port(0) => Err(io::Error::other("service port must be nonzero")),
             Backend::Socket(path) if !path.is_absolute() => {
@@ -25,14 +24,14 @@ impl ServiceConfig {
             _ => Ok(()),
         }
     }
+    fn route(&self) -> io::Result<ServiceRoute> {
+        ServiceRoute::new(Some(&self.path), self.authorization.clone()).map_err(io::Error::other)
+    }
     pub fn service(&self, backend: BackendRef) -> io::Result<Service> {
         self.validate()?;
         Ok(Service {
             label: self.label.clone(),
-            routes: vec![ServiceRoute {
-                path: self.path.clone(),
-                authorization: self.authorization.clone(),
-            }],
+            routes: vec![self.route()?],
             backend,
         })
     }

@@ -61,7 +61,7 @@ impl Instance {
         let services = &mut self.application.services;
         for service in services.iter_mut() {
             service.routes.retain(|route| {
-                !incompatible.contains(&(service.label.clone(), route.path.clone()))
+                !incompatible.contains(&(service.label.clone(), route.path().into()))
             });
         }
         let emptied = services.iter().any(|s| s.routes.is_empty());
@@ -166,7 +166,7 @@ impl Instances {
             labels
                 .routes
                 .iter()
-                .map(move |route| ((labels.label.clone(), route.path.clone()), labels))
+                .map(move |route| ((labels.label.clone(), route.path().into()), labels))
         });
         for (key, labels) in routes {
             configurations
