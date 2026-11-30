@@ -1,4 +1,5 @@
 //! Accounts: dashboard access, administrators and TOTP enrollment.
+use super::session::BrowserSession;
 use crate::management::error::{Error, Result};
 
 /// A user and its credentials.
@@ -23,6 +24,35 @@ impl Account {
     fn is_enabled_administrator(&self) -> bool {
         self.enabled && self.admin
     }
+}
+
+/// What a dashboard use case requires of its user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Role {
+    #[default]
+    User,
+    Administrator,
+}
+
+/// The account a dashboard request acts as: the enabled account of a valid browser session,
+/// with `role`.
+pub(crate) fn dashboard_actor(
+    session: Option<&BrowserSession>,
+    account: Option<Account>,
+    role: Role,
+    at: i64,
+) -> Result<Account> {
+    let account = account
+        .filter(|account| account.enabled)
+        .filter(|account| {
+            session
+                .is_some_and(|session| session.user_id == account.user_id && session.is_valid(at))
+        })
+        .ok_or(Error::SessionInvalid)?;
+    if role == Role::Administrator && !account.admin {
+        return Err(Error::AdministratorRequired);
+    }
+    Ok(account)
 }
 
 /// Refuse a change that leaves no enabled administrator. `accounts` are all accounts before the
@@ -103,6 +133,55 @@ mod tests {
             totp_secret: None,
             totp_digits: 6,
             recovery_set: None,
+        }
+    }
+
+    fn session(user_id: &str, expires_at: i64, revoked: bool) -> BrowserSession {
+        BrowserSession {
+            id: "session".into(),
+            user_id: user_id.into(),
+            token_hash: vec![],
+            dashboard_token_hash: vec![],
+            created_at: 0,
+            expires_at,
+            revoked,
+        }
+    }
+
+    #[test]
+    fn dashboard_actor_requires_a_valid_session_an_enabled_account_and_the_role() {
+        use Role::*;
+        let (valid, expired, revoked) = (
+            session("a", 11, false),
+            session("a", 10, false),
+            session("a", 11, true),
+        );
+        let (user, admin, disabled) = (
+            account("a", false, true),
+            account("a", true, true),
+            account("a", true, false),
+        );
+        let other = account("b", true, true);
+        let invalid = Err(Error::SessionInvalid);
+        let cases = [
+            (Some(&valid), Some(&user), User, Ok(())),
+            (Some(&valid), Some(&admin), Administrator, Ok(())),
+            (
+                Some(&valid),
+                Some(&user),
+                Administrator,
+                Err(Error::AdministratorRequired),
+            ),
+            (Some(&valid), Some(&disabled), User, invalid),
+            (Some(&expired), Some(&admin), User, invalid),
+            (Some(&revoked), Some(&admin), User, invalid),
+            (Some(&valid), Some(&other), User, invalid),
+            (Some(&valid), None, User, invalid),
+            (None, Some(&admin), User, invalid),
+        ];
+        for (index, (session, account, role, expected)) in cases.into_iter().enumerate() {
+            let actor = dashboard_actor(session, account.cloned(), role, 10);
+            assert_eq!(actor.map(drop), expected, "case {index}");
         }
     }
 

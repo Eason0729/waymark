@@ -340,26 +340,16 @@ impl Tx {
 
     // Browser sessions and login challenges.
 
-    /// The enabled account that owns an unrevoked, unexpired `waymark_dashboard` token digest.
-    pub(crate) async fn dashboard_account(
+    pub(crate) async fn browser_session_by_dashboard_token(
         &self,
         dashboard_token_hash: &[u8],
-        at: i64,
-    ) -> Result<Option<Account>> {
-        let Some(session) = browser_session::Entity::find()
+    ) -> Result<Option<BrowserSession>> {
+        Ok(browser_session::Entity::find()
             .filter(browser_session::Column::DashboardTokenHash.eq(dashboard_token_hash.to_vec()))
             .one(&self.0)
             .await
             .map_err(failed)?
-            .map(mapping::browser_session)
-            .filter(|session| session.is_valid(at))
-        else {
-            return Ok(None);
-        };
-        Ok(self
-            .account(&session.user_id)
-            .await?
-            .filter(|account| account.enabled))
+            .map(mapping::browser_session))
     }
 
     pub(crate) async fn insert_browser_session(&self, session: BrowserSession) -> Result<()> {
