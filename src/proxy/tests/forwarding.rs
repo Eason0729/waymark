@@ -352,7 +352,7 @@ async fn unsupported_access_and_ambiguous_paths_never_reach_application() {
     publication.install("/", crate::proxy::Authorization::User);
     assert_eq!(
         publication.proxy.handle(request("/")).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::SEE_OTHER
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     publication.shutdown().await;
@@ -458,7 +458,7 @@ async fn a_private_path_does_not_disable_other_public_paths() {
     publication.install("/admin", crate::proxy::Authorization::User);
     assert_eq!(
         publication.proxy.handle(request("/%61dmin")).await.status(),
-        StatusCode::SERVICE_UNAVAILABLE
+        StatusCode::SEE_OTHER
     );
     assert_eq!(
         publication

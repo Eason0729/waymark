@@ -340,12 +340,6 @@ impl Proxy {
         };
         let credential = match (&token, &result) {
             (Err(()), _) => Credential::Malformed,
-            (Ok(None), None)
-                if *route.rule() != Authorization::OptionalUser
-                    && !self.inner.authentication.connection().connected =>
-            {
-                Credential::Unavailable
-            }
             (_, None) => Credential::Absent,
             (_, Some(result)) => Credential::from(result),
         };
