@@ -158,18 +158,15 @@ async fn assets_use_regular_routes_and_api_errors_do_not_fall_back_to_index() {
     }
 }
 #[tokio::test]
-async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
-    use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter};
-    let config = RateLimitConfig {
-        sso_ip: Budget {
-            amount: 1,
-            window: std::time::Duration::from_secs(60),
-            burst: 1,
-        },
-        ..Default::default()
+async fn the_sso_limiter_protects_sign_in() {
+    use waymark::rate_limit::{Budget, SsoLimiter};
+    let minute = |amount| Budget {
+        amount,
+        window: std::time::Duration::from_secs(60),
+        burst: amount,
     };
     let (core, _) = waymark::management::Core::start(CoreOptions {
-        limiter: RateLimiter::new(config),
+        sso_limiter: SsoLimiter::new(minute(40), minute(1)),
         ..CoreOptions::new(
             waymark::management::CoreConfig {
                 zone: "example.test".into(),
@@ -209,17 +206,14 @@ async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
 }
 #[tokio::test]
 async fn the_sign_in_budget_limits_installation_and_oauth_requests() {
-    use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter};
-    let config = RateLimitConfig {
-        sso_ip: Budget {
-            amount: 1,
-            window: std::time::Duration::from_secs(60),
-            burst: 1,
-        },
-        ..Default::default()
+    use waymark::rate_limit::{Budget, SsoLimiter};
+    let minute = |amount| Budget {
+        amount,
+        window: std::time::Duration::from_secs(60),
+        burst: amount,
     };
     let (core, _) = waymark::management::Core::start(CoreOptions {
-        limiter: RateLimiter::new(config),
+        sso_limiter: SsoLimiter::new(minute(40), minute(1)),
         ..CoreOptions::new(
             waymark::management::CoreConfig {
                 zone: "example.test".into(),

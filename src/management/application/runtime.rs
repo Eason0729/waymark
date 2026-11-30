@@ -21,6 +21,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(crate) struct CoreContext {
     pub config: CoreConfig,
     pub limiter: crate::rate_limit::RateLimiter,
+    pub sso_limiter: crate::rate_limit::SsoLimiter,
     pub authentication: Authentication,
     pub store: Store,
     /// Also orders every write with the notifications it causes; see `Core::write`.
@@ -111,6 +112,7 @@ impl Core {
             policy,
             database,
             limiter,
+            sso_limiter,
             cloudflare,
             clock,
         } = options;
@@ -126,6 +128,7 @@ impl Core {
         let core = Self(Arc::new(CoreContext {
             config,
             limiter,
+            sso_limiter,
             authentication,
             store,
             hub: Mutex::new(hub),

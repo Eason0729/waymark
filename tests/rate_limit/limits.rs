@@ -1,5 +1,5 @@
 use std::{net::IpAddr, time::Duration};
-use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter};
+use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter, SsoLimiter};
 fn budget(amount: u64, burst: u64) -> Budget {
     Budget {
         amount,
@@ -12,16 +12,6 @@ fn config() -> RateLimitConfig {
         global: budget(10, 20),
         authenticated: budget(10, 20),
         unauthenticated: budget(1, 2),
-        sso_global: Budget {
-            amount: 4,
-            window: Duration::from_secs(60),
-            burst: 4,
-        },
-        sso_ip: Budget {
-            amount: 2,
-            window: Duration::from_secs(60),
-            burst: 2,
-        },
     }
 }
 fn ip(n: u8) -> IpAddr {
@@ -55,16 +45,21 @@ async fn authenticated_and_anonymous_requests_share_the_ip_total_and_global_tota
 }
 #[tokio::test(start_paused = true)]
 async fn sso_uses_its_own_minute_budget_before_password_work() {
-    let limiter = RateLimiter::new(config());
-    limiter.sso(ip(1)).unwrap();
-    limiter.sso(ip(1)).unwrap();
-    assert!(limiter.sso(ip(1)).is_err());
-    limiter.sso(ip(2)).unwrap();
-    limiter.sso(ip(2)).unwrap();
-    assert!(limiter.sso(ip(3)).is_err());
+    let minute = |amount| Budget {
+        amount,
+        window: Duration::from_secs(60),
+        burst: amount,
+    };
+    let limiter = SsoLimiter::new(minute(4), minute(2));
+    limiter.request(ip(1)).unwrap();
+    limiter.request(ip(1)).unwrap();
+    assert!(limiter.request(ip(1)).is_err());
+    limiter.request(ip(2)).unwrap();
+    limiter.request(ip(2)).unwrap();
+    assert!(limiter.request(ip(3)).is_err());
     tokio::time::advance(Duration::from_secs(30)).await;
-    limiter.sso(ip(1)).unwrap();
-    assert!(limiter.sso(ip(1)).is_err());
+    limiter.request(ip(1)).unwrap();
+    assert!(limiter.request(ip(1)).is_err());
 }
 #[test]
 fn forwarded_ip_is_only_trusted_on_a_tunnel_connection() {

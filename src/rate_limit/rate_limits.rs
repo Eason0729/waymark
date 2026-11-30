@@ -21,11 +21,6 @@ pub struct RateLimitConfig {
     pub global: Budget,
     pub authenticated: Budget,
     pub unauthenticated: Budget,
-    /// Requests that create a pending authentication record: sign-in, installation requests
-    /// and OAuth authorization, from all addresses together.
-    pub sso_global: Budget,
-    /// The same requests from one IP address.
-    pub sso_ip: Budget,
 }
 fn budget(amount: u64, seconds: u64, burst: u64) -> Budget {
     Budget {
@@ -40,8 +35,6 @@ impl Default for RateLimitConfig {
             global: budget(512, 1, 1024),
             authenticated: budget(128, 1, 256),
             unauthenticated: budget(64, 1, 128),
-            sso_global: budget(40, 60, 40),
-            sso_ip: budget(20, 60, 20),
         }
     }
 }
@@ -81,7 +74,6 @@ struct IpBuckets {
     /// the larger per-IP budget.
     requests: TokenBucket,
     unauthenticated: TokenBucket,
-    sso: TokenBucket,
     last_request_at: Instant,
 }
 impl IpBuckets {
@@ -89,14 +81,12 @@ impl IpBuckets {
         Self {
             requests: TokenBucket::new(config.authenticated, now),
             unauthenticated: TokenBucket::new(config.unauthenticated, now),
-            sso: TokenBucket::new(config.sso_ip, now),
             last_request_at: now,
         }
     }
 }
 struct RateLimitState {
     global: TokenBucket,
-    sso: TokenBucket,
     ips: HashMap<IpAddr, IpBuckets>,
     last_cleanup: Instant,
 }
@@ -155,19 +145,8 @@ impl Default for RateLimiter {
 }
 impl RateLimiter {
     pub fn new(config: RateLimitConfig) -> Self {
-        let budgets = [
-            config.global,
-            config.authenticated,
-            config.unauthenticated,
-            config.sso_global,
-            config.sso_ip,
-        ];
-        for budget in budgets {
-            assert!(
-                budget.amount > 0 && budget.burst > 0 && !budget.window.is_zero(),
-                "rate budgets must be positive"
-            );
-        }
+        let budgets = [config.global, config.authenticated, config.unauthenticated];
+        budgets.iter().for_each(assert_positive);
         let idle_timeout = budgets
             .into_iter()
             .map(|budget| {
@@ -185,7 +164,6 @@ impl RateLimiter {
             egress: scheduling::Scheduler::default(),
             state: Mutex::new(RateLimitState {
                 global: TokenBucket::new(config.global, now),
-                sso: TokenBucket::new(config.sso_global, now),
                 ips: HashMap::new(),
                 last_cleanup: now,
             }),
@@ -220,21 +198,63 @@ impl RateLimiter {
             ip,
         }))
     }
-    /// Charge one request against the `sso_global` and `sso_ip` budgets.
-    pub fn sso(&self, ip: IpAddr) -> Result<(), RateLimitError> {
+}
+fn assert_positive(budget: &Budget) {
+    assert!(
+        budget.amount > 0 && budget.burst > 0 && !budget.window.is_zero(),
+        "rate budgets must be positive"
+    );
+}
+
+/// Limits requests that create a pending authentication record: sign-in, installation
+/// requests and OAuth authorization, from all addresses together and from one IP address.
+#[derive(Clone)]
+pub struct SsoLimiter(Arc<Mutex<SsoState>>);
+struct SsoState {
+    ip_budget: Budget,
+    global: TokenBucket,
+    ips: HashMap<IpAddr, TokenBucket>,
+    last_cleanup: Instant,
+}
+impl Default for SsoLimiter {
+    fn default() -> Self {
+        Self::new(budget(40, 60, 40), budget(20, 60, 20))
+    }
+}
+impl SsoLimiter {
+    pub fn new(global: Budget, ip: Budget) -> Self {
+        [global, ip].iter().for_each(assert_positive);
         let now = Instant::now();
-        let mut state = self.0.state.lock().expect("rate limits");
-        self.prune_idle(&mut state, now);
-        // A new IP cannot allocate state when the global SSO budget is exhausted.
-        if let Some(retry_after) = state.sso.delay(1, now) {
+        Self(Arc::new(Mutex::new(SsoState {
+            ip_budget: ip,
+            global: TokenBucket::new(global, now),
+            ips: HashMap::new(),
+            last_cleanup: now,
+        })))
+    }
+    /// Charge one request against both budgets.
+    pub fn request(&self, ip: IpAddr) -> Result<(), RateLimitError> {
+        let now = Instant::now();
+        let mut state = self.0.lock().expect("rate limits");
+        let state = &mut *state;
+        // An address whose bucket is full again needs no state.
+        if now.duration_since(state.last_cleanup) > Duration::from_secs(120) {
+            state.ips.retain(|_, bucket| {
+                bucket.refill(now);
+                bucket.available < bucket.config.burst as f64
+            });
+            state.last_cleanup = now;
+        }
+        // A new IP cannot allocate state when the global budget is exhausted.
+        if let Some(retry_after) = state.global.delay(1, now) {
             return Err(RateLimitError { retry_after });
         }
-        let RateLimitState { sso, ips, .. } = &mut *state;
-        let entry = ips
+        let ip_budget = state.ip_budget;
+        let bucket = state
+            .ips
             .entry(ip)
-            .or_insert_with(|| IpBuckets::new(&self.0.config, now));
-        entry.last_request_at = now;
-        charge(&mut [sso, &mut entry.sso], 1, now)
+            .or_insert_with(|| TokenBucket::new(ip_budget, now));
+        charge(&mut [&mut state.global, bucket], 1, now)
     }
 }
 /// An admitted request that has not yet been counted as authenticated or unauthenticated.

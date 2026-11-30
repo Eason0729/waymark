@@ -57,11 +57,7 @@ async fn serve_dashboard() {
         burst: 1000,
         window: std::time::Duration::from_secs(1),
     };
-    let limiter = waymark::rate_limit::RateLimiter::new(waymark::rate_limit::RateLimitConfig {
-        sso_global: sso,
-        sso_ip: sso,
-        ..Default::default()
-    });
+    let sso_limiter = waymark::rate_limit::SsoLimiter::new(sso, sso);
     // A fake Cloudflare assigns other installations' tunnels and takes DNS work.
     let remote = cloudflare_support::Remote::start().await;
     let config = CoreConfig {
@@ -69,7 +65,7 @@ async fn serve_dashboard() {
         hostname: "login.waymark.test".into(),
     };
     let (core, account) = Core::start(CoreOptions {
-        limiter,
+        sso_limiter,
         cloudflare: Some(remote.config()),
         ..CoreOptions::new(config, EncryptionKey::new([37; 32]))
     })

@@ -19,17 +19,13 @@ pub(crate) async fn run() -> Result<(), super::Error> {
         burst: 1000,
         window: std::time::Duration::from_secs(1),
     };
-    let limiter = waymark::rate_limit::RateLimiter::new(waymark::rate_limit::RateLimitConfig {
-        sso_global: budget,
-        sso_ip: budget,
-        ..Default::default()
-    });
+    let sso_limiter = waymark::rate_limit::SsoLimiter::new(budget, budget);
     let config = CoreConfig {
         zone: ZONE.into(),
         hostname: HOSTNAME.into(),
     };
     let (core, account) = Core::start(CoreOptions {
-        limiter,
+        sso_limiter,
         ..CoreOptions::new(config, EncryptionKey::new([7; 32]))
     })
     .await?;

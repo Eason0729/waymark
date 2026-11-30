@@ -51,6 +51,7 @@ pub struct CoreOptions {
     /// The SQLite database file; `None` keeps the database in memory.
     pub database: Option<PathBuf>,
     pub limiter: crate::rate_limit::RateLimiter,
+    pub sso_limiter: crate::rate_limit::SsoLimiter,
     /// Without Cloudflare, Core creates no tunnels and publishes no DNS records.
     pub cloudflare: Option<CloudflareConfig>,
     /// Integration tests supply a clock they can advance.
@@ -67,6 +68,7 @@ impl CoreOptions {
             policy: AuthenticationPolicy::default(),
             database: None,
             limiter: crate::rate_limit::RateLimiter::default(),
+            sso_limiter: crate::rate_limit::SsoLimiter::default(),
             cloudflare: None,
             clock: Arc::new(SystemTime::now),
         }

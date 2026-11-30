@@ -128,7 +128,7 @@ async fn guard(State(service): State<Core>, request: Request, next: Next) -> Res
             request.uri().path(),
             "/web/session" | "/web/session/challenge"
         )
-        && let Err(e) = service.0.limiter.sso(ip)
+        && let Err(e) = service.0.sso_limiter.request(ip)
     {
         return e.response().into_response();
     }

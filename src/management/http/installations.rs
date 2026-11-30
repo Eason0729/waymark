@@ -31,7 +31,7 @@ pub(super) struct Decision {
 async fn guard(State(core): State<Core>, request: Request, next: Next) -> Response {
     // `limits` already refused a request without a peer address.
     let budget = match crate::rate_limit::client_ip(&request) {
-        Some(ip) if request.uri().path() == INSTALL_PATH => core.0.limiter.sso(ip),
+        Some(ip) if request.uri().path() == INSTALL_PATH => core.0.sso_limiter.request(ip),
         _ => Ok(()),
     };
     let mut response = if let Err(e) = budget {

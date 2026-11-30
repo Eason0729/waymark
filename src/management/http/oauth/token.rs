@@ -46,7 +46,7 @@ async fn guard(State(core): State<Core>, request: Request, next: Next) -> Respon
     let signs_in =
         path == "/oauth/authorize" || path == "/oauth/token" && request.method() == Method::POST;
     let budget = match crate::rate_limit::client_ip(&request) {
-        Some(ip) if signs_in => core.0.limiter.sso(ip),
+        Some(ip) if signs_in => core.0.sso_limiter.request(ip),
         _ => Ok(()),
     };
     let mut response = if let Err(e) = budget {
