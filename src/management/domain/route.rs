@@ -53,6 +53,25 @@ pub(crate) fn publishes_dns(previous: Option<&Route>, route: &Route) -> bool {
     previous.is_none_or(|previous| previous.tunnel_id != route.tunnel_id)
 }
 
+/// What queued DNS work does once Cloudflare is reachable.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DnsAction {
+    Publish,
+    Remove,
+    /// The route changed after the work was queued; later work corrects the record.
+    Skip,
+}
+
+/// DNS work follows the route as it is now: publish only while the hostname's route still uses
+/// the work's tunnel, and remove only while the hostname has no route.
+pub(crate) fn dns_action(delete: bool, tunnel_id: &str, current_tunnel: Option<&str>) -> DnsAction {
+    match (delete, current_tunnel) {
+        (true, None) => DnsAction::Remove,
+        (false, Some(current)) if current == tunnel_id => DnsAction::Publish,
+        _ => DnsAction::Skip,
+    }
+}
+
 /// An administrator deletes a route only while its installation does not report it, and
 /// confirms (`force`) while it was reported recently.
 pub(crate) fn check_deletion(active: bool, recently_online: bool, force: bool) -> Result<()> {
@@ -113,6 +132,25 @@ mod tests {
         assert!(publishes_dns(None, &current));
         assert!(!publishes_dns(Some(&current), &current));
         assert!(publishes_dns(Some(&route("core", "t0")), &current));
+    }
+
+    #[test]
+    fn dns_work_follows_the_current_route() {
+        let cases = [
+            (false, Some("t1"), DnsAction::Publish),
+            (false, Some("t2"), DnsAction::Skip),
+            (false, None, DnsAction::Skip),
+            (true, None, DnsAction::Remove),
+            (true, Some("t1"), DnsAction::Skip),
+            (true, Some("t2"), DnsAction::Skip),
+        ];
+        for (delete, current, expected) in cases {
+            assert_eq!(
+                dns_action(delete, "t1", current),
+                expected,
+                "delete {delete}, current {current:?}"
+            );
+        }
     }
 
     #[test]

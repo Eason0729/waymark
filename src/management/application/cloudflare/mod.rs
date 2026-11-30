@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::CoreContext;
 use crate::management::{
     CloudflareConfig, Core,
+    domain::route::{DnsAction, dns_action},
     error::{Error, Result},
     persistence::CloudflareWork,
 };
@@ -95,18 +96,16 @@ impl Core {
         work: &CloudflareWork,
     ) -> Result<()> {
         let _execution = cloudflare.operations.lock().await;
-        let current_tunnel = self
-            .read()
-            .await?
-            .0
-            .route_by_hostname(&work.hostname)
-            .await?
-            .map(|route| route.tunnel_id);
-        if work.delete && current_tunnel.is_none() {
-            cloudflare.remove(&work.hostname, &work.tunnel_id).await?;
-        }
-        if !work.delete && current_tunnel.as_ref() == Some(&work.tunnel_id) {
-            cloudflare.publish(&work.hostname, &work.tunnel_id).await?;
+        let current_tunnel = {
+            let (tx, _) = self.read().await?;
+            tx.route_by_hostname(&work.hostname)
+                .await?
+                .map(|route| route.tunnel_id)
+        };
+        match dns_action(work.delete, &work.tunnel_id, current_tunnel.as_deref()) {
+            DnsAction::Publish => cloudflare.publish(&work.hostname, &work.tunnel_id).await?,
+            DnsAction::Remove => cloudflare.remove(&work.hostname, &work.tunnel_id).await?,
+            DnsAction::Skip => (),
         }
         let write = self.write().await?;
         write.tx.finish_cloudflare_work(work.id).await?;
