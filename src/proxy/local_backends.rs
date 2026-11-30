@@ -112,21 +112,29 @@ fn routes_unchanged(
         })
 }
 
+/// Refuse empty or repeated instance IDs.
+fn check_instance_ids(instances: &[ApplicationInstance]) -> Result<(), OperationError> {
+    let mut ids = std::collections::BTreeSet::new();
+    if instances
+        .iter()
+        .any(|instance| instance.instance_id.is_empty() || !ids.insert(&instance.instance_id))
+    {
+        return Err(OperationError::new(
+            ErrorCode::InvalidArgument,
+            "instance_id_invalid",
+        ));
+    }
+    Ok(())
+}
+
 impl ApplicationSource {
     pub fn replace_instances(
         &mut self,
         instances: Vec<ApplicationInstance>,
     ) -> Result<(), OperationError> {
-        let mut ids = std::collections::BTreeSet::new();
-        if instances
-            .iter()
-            .any(|instance| instance.instance_id.is_empty() || !ids.insert(&instance.instance_id))
-        {
+        if let Err(error) = check_instance_ids(&instances) {
             self.invalidate();
-            return Err(OperationError::new(
-                ErrorCode::InvalidArgument,
-                "instance_id_invalid",
-            ));
+            return Err(error);
         }
         let (next, refused) = collect_backends(instances);
         self.0.update_instances(|routing| {
