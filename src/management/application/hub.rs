@@ -39,25 +39,27 @@ pub(crate) struct InterconnectHub {
     /// The current Interconnect session of each installation, by installation ID.
     pub sessions: BTreeMap<String, InterconnectSession>,
     pub connections: BTreeMap<String, InterconnectConnection>,
-    pub offline_since: BTreeMap<String, Instant>,
+    /// When an installation's session last stopped reporting a hostname, by installation ID and
+    /// hostname. Entries older than `OFFLINE_BEFORE_DELETION` are dropped.
+    offline_since: BTreeMap<(String, String), Instant>,
     /// When each installation's latest session ended, by installation ID.
     pub disconnected_since: BTreeMap<String, Instant>,
-    /// An installation with no session since then counts as disconnected since then.
+    /// IDs of the routes stored when Core started.
+    retained_routes: HashSet<String>,
+    /// Retained routes and installations count as offline since then, so they get a full
+    /// offline window after restart.
     started_at: Instant,
 }
 impl InterconnectHub {
     pub fn new(routes: BTreeMap<String, Route>) -> Self {
-        // Retained routes get a full offline window after restart.
-        let offline_since = routes
-            .keys()
-            .map(|id| (id.clone(), Instant::now()))
-            .collect();
+        let retained_routes = routes.keys().cloned().collect();
         Self {
             routes,
             sessions: BTreeMap::new(),
             connections: BTreeMap::new(),
-            offline_since,
+            offline_since: BTreeMap::new(),
             disconnected_since: BTreeMap::new(),
+            retained_routes,
             started_at: Instant::now(),
         }
     }
@@ -82,7 +84,7 @@ impl InterconnectHub {
             return;
         };
         let previous = std::mem::replace(&mut session.active_hostnames, active.clone());
-        self.record_transitions(installation_id, &previous, &active);
+        self.went_offline(installation_id, previous.difference(&active));
     }
 
     /// Remove the installation's session; its routes go offline.
@@ -90,36 +92,37 @@ impl InterconnectHub {
         let session = self.sessions.remove(installation_id)?;
         self.disconnected_since
             .insert(installation_id.to_owned(), Instant::now());
-        self.record_transitions(installation_id, &session.active_hostnames, &HashSet::new());
+        self.went_offline(installation_id, session.active_hostnames.iter());
         Some(session)
     }
 
-    /// Record when each of the installation's routes went online or offline.
-    fn record_transitions(
+    fn went_offline<'a>(
         &mut self,
         installation_id: &str,
-        previous: &HashSet<String>,
-        active: &HashSet<String>,
+        hostnames: impl Iterator<Item = &'a String>,
     ) {
-        let owned = self
-            .routes
-            .values()
-            .filter(|route| route.installation_id == installation_id);
-        for route in owned {
-            let was = previous.contains(&route.hostname);
-            let is = active.contains(&route.hostname);
-            if is {
-                self.offline_since.remove(&route.id);
-            } else if was {
-                self.offline_since.insert(route.id.clone(), Instant::now());
-            }
+        let now = Instant::now();
+        self.offline_since
+            .retain(|_, since| now.duration_since(*since) < OFFLINE_BEFORE_DELETION);
+        for hostname in hostnames {
+            self.offline_since
+                .insert((installation_id.to_owned(), hostname.clone()), now);
         }
     }
 
-    pub fn recently_online(&self, route_id: &str) -> bool {
-        self.offline_since
-            .get(route_id)
-            .is_none_or(|since| since.elapsed() < OFFLINE_BEFORE_DELETION)
+    /// A route is recently online while its installation's session, even a closing one,
+    /// reports it, and for `OFFLINE_BEFORE_DELETION` after that.
+    pub fn recently_online(&self, route: &Route) -> bool {
+        let reported = self
+            .sessions
+            .get(&route.installation_id)
+            .is_some_and(|session| session.active_hostnames.contains(&route.hostname));
+        let key = (route.installation_id.clone(), route.hostname.clone());
+        let offline_since = self.offline_since.get(&key).or(self
+            .retained_routes
+            .contains(&route.id)
+            .then_some(&self.started_at));
+        reported || offline_since.is_some_and(|since| since.elapsed() < OFFLINE_BEFORE_DELETION)
     }
 
     /// Remote installations are connected while their authenticated WebSocket is live.

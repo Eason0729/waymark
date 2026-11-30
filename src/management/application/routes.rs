@@ -10,7 +10,6 @@ use crate::management::{
     error::{Error, Result},
 };
 use crate::protocol::{CallContext, validation};
-use tokio::time::Instant;
 impl Core {
     /// Add a route for the installation's label; `route::claim` decides conflicts.
     pub(crate) async fn record_route(
@@ -79,9 +78,6 @@ impl Core {
         }
         let Write { tx, mut hub, .. } = write;
         tx.commit().await?;
-        hub.offline_since
-            .entry(route.id.clone())
-            .or_insert_with(|| Instant::now() - super::hub::OFFLINE_BEFORE_DELETION);
         hub.routes.insert(route.id.clone(), route);
         self.0.cloudflare_changed.notify_one();
         Ok(())
@@ -116,7 +112,7 @@ impl Core {
         let route = known_route(&write.hub, id)?.clone();
         route::check_deletion(
             write.hub.is_active(&route),
-            write.hub.recently_online(id),
+            write.hub.recently_online(&route),
             force,
         )?;
         write.tx.delete_route(&route.id).await?;
@@ -127,7 +123,6 @@ impl Core {
         let Write { tx, mut hub, .. } = write;
         tx.commit().await?;
         hub.routes.remove(&route.id);
-        hub.offline_since.remove(&route.id);
         self.0.cloudflare_changed.notify_one();
         tracing::info!(
             hostname = route.hostname,
