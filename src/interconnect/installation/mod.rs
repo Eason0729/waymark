@@ -229,10 +229,7 @@ impl Installation {
     pub async fn approval_url(&mut self) -> Result<Option<String>, Error> {
         match &self.record.state {
             State::Installed(_) => return Ok(None),
-            State::Pending(pending)
-                if parse_expires(&pending.expires_at, Error::InvalidState)?
-                    > OffsetDateTime::now_utc() =>
-            {
+            State::Pending(pending) if pending.is_valid(OffsetDateTime::now_utc())? => {
                 return Ok(Some(pending.url.clone()));
             }
             State::Pending(_) | State::Fresh => (),
@@ -247,22 +244,12 @@ impl Installation {
             return Err(Error::Rejected(response.status().as_u16()));
         }
         let created: InstallResponse = decode(response).await?;
-        let url = Url::parse(&created.url).map_err(|_| Error::InvalidResponse)?;
-        if url.origin() != self.core.origin()
-            || created.installation_token.is_empty()
-            || parse_expires(&created.expires_at, Error::InvalidResponse)?
-                <= OffsetDateTime::now_utc()
-        {
-            return Err(Error::InvalidResponse);
-        }
-        let approval_url = created.url.clone();
-        self.record.state = State::Pending(PendingApproval {
-            installation_token: created.installation_token.clone(),
-            url: created.url.clone(),
-            expires_at: created.expires_at.clone(),
-        });
+        let pending =
+            PendingApproval::from_response(&created, &self.core, OffsetDateTime::now_utc())?;
+        let url = pending.url.clone();
+        self.record.state = State::Pending(pending);
         self.save()?;
-        Ok(Some(approval_url))
+        Ok(Some(url))
     }
     /// A pending response leaves the saved installation token available for the next poll.
     pub async fn confirm(&mut self) -> Result<bool, Error> {
@@ -285,23 +272,14 @@ impl Installation {
         }
         if response.status() != reqwest::StatusCode::OK {
             let status = response.status().as_u16();
-            if matches!(status, 403 | 404 | 410) {
+            if restarts_installation(status) {
                 self.record.state = State::Fresh;
                 self.save()?;
             }
             return Err(Error::Rejected(status));
         }
-        let value: ConfirmResponse = decode(response).await?;
-        if value.client_id.is_empty() || value.refresh_token.is_empty() {
-            return Err(Error::InvalidResponse);
-        }
-        self.record.state = State::Installed(Credentials {
-            client_id: value.client_id.clone(),
-            refresh_token: value.refresh_token.clone(),
-            request_id: None,
-            access: None,
-            installation_secret: None,
-        });
+        let confirmed: ConfirmResponse = decode(response).await?;
+        self.record.state = State::Installed(Credentials::confirmed(&confirmed)?);
         self.save()?;
         Ok(true)
     }
@@ -316,22 +294,10 @@ impl Installation {
         force: bool,
     ) -> Result<InstallationAccessToken, Error> {
         let credentials = self.credentials_mut()?;
-        if credentials.request_id.is_none()
-            && !force
-            && let Some(access) = &credentials.access
-            && credentials.installation_secret.is_some()
-            && parse_expires(&access.expires_at, Error::InvalidState)?
-                > OffsetDateTime::now_utc() + time::Duration::minutes(5)
-        {
-            return self.current_access_token();
+        if !credentials.needs_refresh(OffsetDateTime::now_utc(), force)? {
+            return credentials.access_token();
         }
-        let body = RefreshRequest {
-            refresh_token: credentials.refresh_token.clone(),
-            request_id: credentials
-                .request_id
-                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
-                .clone(),
-        };
+        let body = credentials.refresh_request();
         self.save()?;
         let response = self
             .http
@@ -343,34 +309,12 @@ impl Installation {
         if response.status() != reqwest::StatusCode::OK {
             return Err(Error::Rejected(response.status().as_u16()));
         }
-        let value: RefreshResponse = decode(response).await?;
-        if value.refresh_token.is_empty()
-            || value.access_token.is_empty()
-            || value.installation_secret.is_empty()
-            || parse_expires(&value.expires_at, Error::InvalidResponse)?
-                <= OffsetDateTime::now_utc()
-        {
-            return Err(Error::InvalidResponse);
-        }
+        let rotated: RefreshResponse = decode(response).await?;
         let credentials = self.credentials_mut()?;
-        if let Some(pinned) = &credentials.installation_secret
-            && !bool::from(
-                pinned
-                    .as_bytes()
-                    .ct_eq(value.installation_secret.as_bytes()),
-            )
-        {
-            return Err(Error::CoreAuthenticationFailed);
-        }
-        credentials.installation_secret = Some(value.installation_secret.clone());
-        credentials.refresh_token = value.refresh_token.clone();
-        credentials.access = Some(Access {
-            access_token: value.access_token.clone(),
-            expires_at: value.expires_at.clone(),
-        });
-        credentials.request_id = None;
+        credentials.apply_rotation(&rotated, OffsetDateTime::now_utc())?;
+        let access_token = credentials.access_token();
         self.save()?;
-        self.current_access_token()
+        access_token
     }
     /// The secret Core proves it holds on each connection; present once [`Self::access_token`]
     /// succeeds.
@@ -386,13 +330,108 @@ impl Installation {
             State::Fresh | State::Pending(_) => Err(Error::InvalidState),
         }
     }
-    fn current_access_token(&self) -> Result<InstallationAccessToken, Error> {
-        let State::Installed(credentials) = &self.record.state else {
-            return Err(Error::InvalidState);
+}
+
+/// Core denied the installation, or its installation token is unknown or expired: the next
+/// approval starts over.
+fn restarts_installation(status: u16) -> bool {
+    matches!(status, 403 | 404 | 410)
+}
+impl PendingApproval {
+    /// Validate Core's install response: an unexpired token approved on Core's own origin.
+    fn from_response(
+        created: &InstallResponse,
+        core: &Url,
+        now: OffsetDateTime,
+    ) -> Result<Self, Error> {
+        let url = Url::parse(&created.url).map_err(|_| Error::InvalidResponse)?;
+        if url.origin() != core.origin()
+            || created.installation_token.is_empty()
+            || parse_expires(&created.expires_at, Error::InvalidResponse)? <= now
+        {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(Self {
+            installation_token: created.installation_token.clone(),
+            url: created.url.clone(),
+            expires_at: created.expires_at.clone(),
+        })
+    }
+    fn is_valid(&self, now: OffsetDateTime) -> Result<bool, Error> {
+        Ok(parse_expires(&self.expires_at, Error::InvalidState)? > now)
+    }
+}
+impl Credentials {
+    fn confirmed(confirmed: &ConfirmResponse) -> Result<Self, Error> {
+        if confirmed.client_id.is_empty() || confirmed.refresh_token.is_empty() {
+            return Err(Error::InvalidResponse);
+        }
+        Ok(Self {
+            client_id: confirmed.client_id.clone(),
+            refresh_token: confirmed.refresh_token.clone(),
+            request_id: None,
+            access: None,
+            installation_secret: None,
+        })
+    }
+    /// Refresh when asked to, when a refresh is unfinished, without a pinned installation
+    /// secret, or within 5 minutes of the access token's expiry.
+    fn needs_refresh(&self, now: OffsetDateTime, force: bool) -> Result<bool, Error> {
+        let Some(access) = &self.access else {
+            return Ok(true);
         };
-        let access = credentials.access.as_ref().ok_or(Error::InvalidState)?;
+        Ok(force
+            || self.request_id.is_some()
+            || self.installation_secret.is_none()
+            || parse_expires(&access.expires_at, Error::InvalidState)?
+                <= now + time::Duration::minutes(5))
+    }
+    /// The refresh to send, reusing the request ID of an unfinished refresh.
+    fn refresh_request(&mut self) -> RefreshRequest {
+        RefreshRequest {
+            refresh_token: self.refresh_token.clone(),
+            request_id: self
+                .request_id
+                .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+                .clone(),
+        }
+    }
+    /// Store a refresh response. The first one pins the installation secret; a later one with a
+    /// different secret comes from another Core and changes nothing.
+    fn apply_rotation(
+        &mut self,
+        rotated: &RefreshResponse,
+        now: OffsetDateTime,
+    ) -> Result<(), Error> {
+        if rotated.refresh_token.is_empty()
+            || rotated.access_token.is_empty()
+            || rotated.installation_secret.is_empty()
+            || parse_expires(&rotated.expires_at, Error::InvalidResponse)? <= now
+        {
+            return Err(Error::InvalidResponse);
+        }
+        if let Some(pinned) = &self.installation_secret
+            && !bool::from(
+                pinned
+                    .as_bytes()
+                    .ct_eq(rotated.installation_secret.as_bytes()),
+            )
+        {
+            return Err(Error::CoreAuthenticationFailed);
+        }
+        self.installation_secret = Some(rotated.installation_secret.clone());
+        self.refresh_token = rotated.refresh_token.clone();
+        self.access = Some(Access {
+            access_token: rotated.access_token.clone(),
+            expires_at: rotated.expires_at.clone(),
+        });
+        self.request_id = None;
+        Ok(())
+    }
+    fn access_token(&self) -> Result<InstallationAccessToken, Error> {
+        let access = self.access.as_ref().ok_or(Error::InvalidState)?;
         Ok(InstallationAccessToken {
-            installation_id: credentials.client_id.clone(),
+            installation_id: self.client_id.clone(),
             access_token: access.access_token.clone(),
             expires_at: Some(parse_expires(&access.expires_at, Error::InvalidState)?.into()),
         })
@@ -518,6 +557,145 @@ mod tests {
             json!({"pending":pending,"client_id":"id","refresh_token":"refresh"}),
         ] {
             assert!(serde_json::from_value::<InstallationRecord>(file(inconsistent)).is_err());
+        }
+    }
+
+    fn at(value: &str) -> OffsetDateTime {
+        OffsetDateTime::parse(value, &Rfc3339).unwrap()
+    }
+    const NOW: &str = "2030-01-01T00:00:00Z";
+    fn installed(expires_at: &str, installation_secret: Option<&str>) -> Credentials {
+        Credentials {
+            client_id: "id".into(),
+            refresh_token: "refresh".into(),
+            request_id: None,
+            access: Some(Access {
+                access_token: "access".into(),
+                expires_at: expires_at.into(),
+            }),
+            installation_secret: installation_secret.map(Into::into),
+        }
+    }
+    fn rotation(installation_secret: &str) -> RefreshResponse {
+        RefreshResponse {
+            refresh_token: "rotated".into(),
+            access_token: "new access".into(),
+            expires_at: "2030-01-08T00:00:00Z".into(),
+            installation_secret: installation_secret.into(),
+        }
+    }
+
+    #[test]
+    fn access_tokens_refresh_five_minutes_before_expiry_or_without_a_pinned_secret() {
+        let now = at(NOW);
+        let fresh = installed("2030-01-01T00:05:01Z", Some("secret"));
+        assert!(!fresh.needs_refresh(now, false).unwrap());
+        assert!(fresh.needs_refresh(now, true).unwrap());
+        let expiring = installed("2030-01-01T00:05:00Z", Some("secret"));
+        assert!(expiring.needs_refresh(now, false).unwrap());
+        let unpinned = installed("2030-01-02T00:00:00Z", None);
+        assert!(unpinned.needs_refresh(now, false).unwrap());
+        let mut unfinished = fresh.clone();
+        let first = unfinished.refresh_request();
+        assert!(unfinished.needs_refresh(now, false).unwrap());
+        // A restart retries the unfinished refresh with the same ID.
+        assert_eq!(unfinished.refresh_request().request_id, first.request_id);
+        let mut confirmed = fresh;
+        confirmed.access = None;
+        assert!(confirmed.needs_refresh(now, false).unwrap());
+    }
+
+    #[test]
+    fn the_first_refresh_pins_the_installation_secret_and_a_different_one_is_refused() {
+        let now = at(NOW);
+        let mut credentials = installed(NOW, None);
+        credentials.refresh_request();
+        credentials
+            .apply_rotation(&rotation("secret"), now)
+            .unwrap();
+        assert_eq!(credentials.installation_secret.as_deref(), Some("secret"));
+        assert_eq!(credentials.refresh_token, "rotated");
+        assert!(credentials.request_id.is_none());
+        assert_eq!(
+            credentials.access_token().unwrap().access_token,
+            "new access"
+        );
+
+        let mut pinned = installed(NOW, Some("secret"));
+        pinned.refresh_request();
+        assert!(matches!(
+            pinned.apply_rotation(&rotation("another Core's secret"), now),
+            Err(Error::CoreAuthenticationFailed)
+        ));
+        assert_eq!(pinned.installation_secret.as_deref(), Some("secret"));
+        assert_eq!(pinned.refresh_token, "refresh");
+        assert!(pinned.request_id.is_some());
+        pinned.apply_rotation(&rotation("secret"), now).unwrap();
+        assert_eq!(pinned.refresh_token, "rotated");
+    }
+
+    #[test]
+    fn malformed_core_responses_are_refused() {
+        let now = at(NOW);
+        let changed = |change: fn(&mut RefreshResponse)| {
+            let mut response = rotation("secret");
+            change(&mut response);
+            response
+        };
+        for malformed in [
+            changed(|r| r.refresh_token.clear()),
+            changed(|r| r.access_token.clear()),
+            changed(|r| r.installation_secret.clear()),
+            changed(|r| r.expires_at = NOW.into()),
+            changed(|r| r.expires_at = "tomorrow".into()),
+        ] {
+            let mut credentials = installed(NOW, None);
+            assert!(matches!(
+                credentials.apply_rotation(&malformed, now),
+                Err(Error::InvalidResponse)
+            ));
+            assert!(credentials.installation_secret.is_none());
+        }
+        for (client_id, refresh_token) in [("", "refresh"), ("id", "")] {
+            let confirmed = ConfirmResponse {
+                client_id: client_id.into(),
+                refresh_token: refresh_token.into(),
+            };
+            assert!(Credentials::confirmed(&confirmed).is_err());
+        }
+        let core = Url::parse("https://core.example.com").unwrap();
+        let created = |url: &str, installation_token: &str, expires_at: &str| InstallResponse {
+            id: "1".into(),
+            installation_token: installation_token.into(),
+            url: url.into(),
+            expires_at: expires_at.into(),
+        };
+        let approve = "https://core.example.com/approve?id=1";
+        let later = "2030-01-01T00:10:00Z";
+        let pending = PendingApproval::from_response(&created(approve, "token", later), &core, now);
+        assert!(pending.unwrap().is_valid(now).unwrap());
+        assert!(
+            !PendingApproval::from_response(&created(approve, "token", later), &core, now)
+                .unwrap()
+                .is_valid(at(later))
+                .unwrap()
+        );
+        for refused in [
+            created("https://elsewhere.example.com/approve?id=1", "token", later),
+            created(approve, "", later),
+            created(approve, "token", NOW),
+        ] {
+            assert!(PendingApproval::from_response(&refused, &core, now).is_err());
+        }
+    }
+
+    #[test]
+    fn a_denied_unknown_or_expired_installation_starts_over() {
+        for status in [403, 404, 410] {
+            assert!(restarts_installation(status));
+        }
+        for status in [400, 401, 429, 500, 503] {
+            assert!(!restarts_installation(status));
         }
     }
 }
