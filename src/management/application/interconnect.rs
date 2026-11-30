@@ -53,7 +53,10 @@ impl Core {
             };
             let labels = match message {
                 None => break Ok(()),
-                Some(Err(reason)) => break Err(reason),
+                Some(Err(cause)) => {
+                    tracing::debug!(installation_id, %cause, "Interconnect session input failed");
+                    break Err(error(ErrorCode::Unavailable, "connection_closed"));
+                }
                 Some(Ok(labels)) => labels,
             };
             if let Err(reason) = self
