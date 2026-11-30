@@ -124,7 +124,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
             .delete_route(&admin, &route.id, false)
             .await
             .unwrap_err()
-            .reason,
+            .code(),
         "route_recently_online"
     );
     tokio::time::advance(Duration::from_secs(3)).await;

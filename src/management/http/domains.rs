@@ -1,24 +1,23 @@
 //! Dashboard access to routes; activity and deletion remain Core operations.
 use super::{DeleteQuery, dashboard_token};
 use crate::management::{
-    Core, RouteDetails,
+    Core, Error, Kind, RouteDetails,
     authentication::{AuthError, AuthResult, ErrorKind},
 };
-use crate::protocol::{ErrorCode, OperationError};
 use axum::{
     Json,
     extract::{Path, Query, State, rejection::QueryRejection},
 };
 use http::{HeaderMap, StatusCode};
 
-fn error(error: OperationError) -> AuthError {
+fn error(error: Error) -> AuthError {
     let reasons = [
         "route_unknown",
         "route_active",
         "route_recently_online",
         "administrator_required",
     ];
-    AuthError::operation(error, &reasons, "registration_unavailable")
+    AuthError::operation(error.into(), &reasons, "registration_unavailable")
 }
 
 #[utoipa::path(get, path = "/web/domains", operation_id = "list_registrations",
@@ -55,7 +54,7 @@ pub(super) async fn delete(
         query.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_query"))?;
     match core.delete_route(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(error) if error.code == ErrorCode::NotFound => Ok(StatusCode::NO_CONTENT),
+        Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
         Err(reason) => Err(error(reason)),
     }
 }

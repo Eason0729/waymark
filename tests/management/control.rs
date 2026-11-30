@@ -458,7 +458,7 @@ async fn deletion_requires_three_seconds_offline() {
             core.delete_route(&admin, &id, false)
                 .await
                 .unwrap_err()
-                .reason
+                .code()
         }
     };
     assert_eq!(reason(&f).await, "route_active");
