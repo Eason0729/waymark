@@ -4,6 +4,7 @@ use super::{
     authentication::{
         Authentication, account_security, digest, timestamp, token, verify_second_factor,
     },
+    authorization::{Role, authorize},
     new_id,
 };
 use crate::management::error::{Error, Kind, Result};
@@ -14,25 +15,6 @@ use crate::management::{
 };
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
-
-/// The enabled account that owns a valid `waymark_dashboard` token. The zone-wide
-/// `waymark_session` token reaches every proxy, so it never authenticates the dashboard.
-pub(crate) async fn authenticate_dashboard(
-    tx: &Tx,
-    dashboard_token: &str,
-    at: i64,
-) -> Result<Account> {
-    tx.dashboard_account(&digest(dashboard_token), at)
-        .await?
-        .ok_or(Error::SessionInvalid)
-}
-
-pub(crate) fn require_administrator(account: &Account) -> Result<()> {
-    if !account.admin {
-        return Err(Error::AdministratorRequired);
-    }
-    Ok(())
-}
 
 async fn issue_browser_session(
     tx: &Tx,
@@ -226,28 +208,28 @@ impl Core {
         self.authentication()?;
         let (tx, at) = self.read().await?;
         Ok(User::from(
-            &authenticate_dashboard(&tx, dashboard_token, at).await?,
+            &authorize(&tx, dashboard_token, at, Role::User).await?,
         ))
     }
 
     pub async fn account_security(&self, dashboard_token: &str) -> Result<AccountSecurity> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
+        let account = authorize(&tx, dashboard_token, at, Role::User).await?;
         account_security(&tx, &account).await
     }
 
     pub async fn list_users(&self, dashboard_token: &str) -> Result<Vec<User>> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
+        authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         Ok(tx.accounts().await?.iter().map(User::from).collect())
     }
 
     pub async fn user(&self, dashboard_token: &str, user_id: &str) -> Result<User> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
+        authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         Ok(User::from(&tx.existing_account(user_id).await?))
     }
 
@@ -259,10 +241,10 @@ impl Core {
     ) -> Result<Vec<Session>> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
+        let account = authorize(&tx, dashboard_token, at, Role::User).await?;
         let target = user_id.unwrap_or(&account.user_id);
-        if target != account.user_id {
-            require_administrator(&account)?;
+        if target != account.user_id && !account.admin {
+            return Err(Error::AdministratorRequired);
         }
         Ok(tx
             .browser_sessions(target)
@@ -286,7 +268,7 @@ impl Core {
     ) -> Result<()> {
         self.authentication()?;
         let write = self.write().await?;
-        let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
+        let actor = authorize(&write.tx, dashboard_token, write.at, Role::User).await?;
         write
             .tx
             .browser_session(session_id)

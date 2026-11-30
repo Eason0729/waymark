@@ -3,8 +3,8 @@ mod token;
 
 use super::{
     authentication::{digest, timestamp, token},
+    authorization::{Role, authorize},
     new_id,
-    sign_in::authenticate_dashboard,
 };
 use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
@@ -86,7 +86,7 @@ impl Core {
     ) -> Result<OAuthConsentDetails> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
+        let actor = authorize(&tx, dashboard_token, at, Role::User).await?;
         let consent = known_consent(&tx, &actor.user_id, binding, id, at).await?;
         let redirect_url = if consent.response.is_some() {
             match self.replay_oauth_decision(&tx, &consent, at).await {
@@ -120,7 +120,7 @@ impl Core {
         self.authentication()?;
         let write = self.write().await?;
         let (tx, at) = (&write.tx, write.at);
-        let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
+        let actor = authorize(tx, dashboard_token, at, Role::User).await?;
         let mut consent = known_consent(tx, &actor.user_id, binding, id, at).await?;
         if consent.approved.is_some_and(|previous| previous != approve) {
             return Err(Error::OAuthConsentDecided);
@@ -226,7 +226,7 @@ impl Core {
     pub async fn oauth_approvals(&self, dashboard_token: &str) -> Result<Vec<OAuthApproval>> {
         self.authentication()?;
         let (tx, at) = self.read().await?;
-        let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
+        let actor = authorize(&tx, dashboard_token, at, Role::User).await?;
         let mut approvals = Vec::new();
         for a in tx.oauth_approvals().await? {
             if a.user_id != actor.user_id && !actor.admin {
@@ -251,7 +251,7 @@ impl Core {
     pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> Result<()> {
         self.authentication()?;
         let write = self.write().await?;
-        let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
+        let actor = authorize(&write.tx, dashboard_token, write.at, Role::User).await?;
         write
             .tx
             .oauth_approval(id)

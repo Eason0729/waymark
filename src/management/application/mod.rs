@@ -2,6 +2,7 @@
 //! area of the spec; `hub` holds live Interconnect sessions and `runtime` owns task lifetime.
 mod accounts;
 pub(crate) mod authentication;
+mod authorization;
 mod cloudflare;
 mod hub;
 mod installations;

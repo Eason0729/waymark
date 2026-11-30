@@ -1,24 +1,19 @@
 //! Installation confirmation and administrator decisions in the account transaction.
 use super::super::{
     authentication::{digest, timestamp, token},
+    authorization::{Role, authorize},
     new_id,
-    sign_in::{authenticate_dashboard, require_administrator},
 };
 use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
-    persistence::{Account, InstallationRequest, Table, Tx},
+    persistence::{InstallationRequest, Table},
 };
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
 
-async fn administrator(tx: &Tx, dashboard_token: &str, at: i64) -> Result<Account> {
-    let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
-    require_administrator(&actor)?;
-    Ok(actor)
-}
 /// What the hub and Core's own installation record say about installations.
 struct Activity {
     /// Installation IDs with an open Interconnect session.
@@ -163,7 +158,7 @@ impl Core {
         self.authentication()?;
         let name = installation_name(approve, name)?;
         let write = self.write().await?;
-        administrator(&write.tx, dashboard_token, write.at).await?;
+        authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
         let mut request = write
             .tx
             .installation_request(installation_id)
@@ -247,7 +242,7 @@ impl Core {
         self.authentication()?;
         let (requests, installations) = {
             let (tx, at) = self.read().await?;
-            administrator(&tx, dashboard_token, at).await?;
+            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
             (tx.installation_requests().await?, tx.installations().await?)
         };
         let activity = self.installation_activity().await?;
@@ -276,7 +271,7 @@ impl Core {
         self.authentication()?;
         let (request, installation) = {
             let (tx, at) = self.read().await?;
-            administrator(&tx, dashboard_token, at).await?;
+            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
             (
                 tx.installation_request(installation_id).await?,
                 tx.installation(installation_id).await?,

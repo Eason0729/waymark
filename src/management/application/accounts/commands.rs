@@ -1,6 +1,7 @@
 //! One `Core` method per dashboard account change. Each commits in the transaction `admit`
 //! opened after checking the actor's authority and proof.
 use super::Requirements;
+use crate::management::application::authorization::Role;
 use crate::management::error::{Error, Result};
 use crate::management::{
     Core,
@@ -17,7 +18,7 @@ use crate::management::{
 use argon2::password_hash::rand_core::{OsRng, RngCore};
 
 const ADMINISTRATOR: Requirements = Requirements {
-    administrator: true,
+    role: Role::Administrator,
     proof: None,
     new_password: None,
 };

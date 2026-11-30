@@ -5,7 +5,7 @@ mod commands;
 use super::{
     Write,
     authentication::{Authentication, verify_second_factor},
-    sign_in::{authenticate_dashboard, require_administrator},
+    authorization::{Role, authorize},
 };
 use crate::management::{
     Core, Kind,
@@ -15,10 +15,10 @@ use crate::management::{
 };
 use zeroize::Zeroizing;
 
-/// What a change requires besides an authenticated dashboard user.
+/// What a change requires of its dashboard user.
 #[derive(Clone, Copy, Default)]
 struct Requirements<'a> {
-    administrator: bool,
+    role: Role,
     /// `Some` when the change requires the actor's re-authentication.
     proof: Option<Option<&'a Proof>>,
     new_password: Option<&'a str>,
@@ -44,11 +44,8 @@ impl Core {
         let authentication = self.authentication()?;
         let admitted = {
             let (tx, at) = self.read().await?;
-            authenticate_dashboard(&tx, dashboard_token, at).await?
+            authorize(&tx, dashboard_token, at, requirements.role).await?
         };
-        if requirements.administrator {
-            require_administrator(&admitted)?;
-        }
         if let Some(proof) = requirements.proof {
             verify_password_proof(authentication, &admitted, proof).await?;
         }
@@ -57,10 +54,7 @@ impl Core {
             None => None,
         };
         let write = self.write().await?;
-        let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
-        if requirements.administrator {
-            require_administrator(&actor)?;
-        }
+        let actor = authorize(&write.tx, dashboard_token, write.at, requirements.role).await?;
         if let Some(proof) = requirements.proof {
             consume_proof_factor(&write, authentication, &admitted, &actor, proof).await?;
         }
