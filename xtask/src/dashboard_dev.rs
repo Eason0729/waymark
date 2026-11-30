@@ -2,8 +2,7 @@
 //! `just dashboard-dev` starts it behind the Vite dev server, which rewrites Host and Origin.
 use std::net::SocketAddr;
 use waymark::management::{
-    AssignedTunnel, Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey},
+    AssignedTunnel, Core, CoreConfig, CoreOptions, authentication::EncryptionKey,
 };
 use waymark::protocol::{CallContext, Interconnect, Labels, Route};
 
@@ -29,10 +28,12 @@ pub(crate) async fn run() -> Result<(), super::Error> {
         zone: ZONE.into(),
         hostname: HOSTNAME.into(),
     };
-    let core = Core::in_memory_with_limiter(config, limiter).await?;
-    let initial = core
-        .initialize_authentication(EncryptionKey::new([7; 32]), AuthenticationPolicy::default())
-        .await?
+    let (core, account) = Core::start(CoreOptions {
+        limiter,
+        ..CoreOptions::new(config, EncryptionKey::new([7; 32]))
+    })
+    .await?;
+    let initial = account
         .ok_or("authentication already initialized")?
         .password;
     let waymark::management::authentication::BrowserLogin::Session {
