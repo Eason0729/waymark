@@ -6,16 +6,13 @@ use super::{
 };
 use crate::management::{
     Core, RouteDetails,
-    domain::route::{self, Route},
+    domain::route::{self, Claim, Route},
     error::{Error, Result},
 };
 use crate::protocol::{CallContext, validation};
 use tokio::time::Instant;
 impl Core {
-    /// Add a route for the installation's label. Core serializes route writes:
-    /// - the same installation adding its label again changes nothing;
-    /// - another installation's label stays theirs (`ALREADY_EXISTS`), unless Core claims it;
-    /// - Core's own label is kept against every other installation.
+    /// Add a route for the installation's label; `route::claim` decides conflicts.
     pub(crate) async fn record_route(
         &self,
         context: CallContext,
@@ -31,12 +28,13 @@ impl Core {
             let (tx, _) = self.read().await?;
             let installation = self.authenticate_installation(&hub, &tx, &context).await?;
             let core_installation = tx.local_access_token().await?.map(|t| t.installation_id);
-            if !can_add_route(
+            let claim = claim_route(
                 &hub,
                 &hostname,
                 &installation.id,
                 core_installation.as_deref(),
-            )? {
+            )?;
+            if claim == Claim::Unchanged {
                 return Ok(());
             }
         }
@@ -51,16 +49,15 @@ impl Core {
             .local_access_token()
             .await?
             .map(|t| t.installation_id);
-        if !can_add_route(
+        let claim = claim_route(
             &write.hub,
             &hostname,
             &installation.id,
             core_installation.as_deref(),
-        )? {
-            return Ok(());
-        }
-        let route = match write.hub.route_by_hostname(&hostname) {
-            Some(existing) => {
+        )?;
+        let route = match (claim, write.hub.route_by_hostname(&hostname)) {
+            (Claim::Unchanged, _) => return Ok(()),
+            (Claim::TakeOver, Some(existing)) => {
                 tracing::info!(
                     hostname,
                     previous_owner = existing.installation_id,
@@ -72,7 +69,7 @@ impl Core {
                     ..existing.clone()
                 }
             }
-            None => Route {
+            _ => Route {
                 id: new_id(),
                 hostname,
                 installation_id: installation.id,
@@ -155,34 +152,23 @@ impl Core {
     }
 }
 
-fn can_add_route(
+/// Decide the claim on the route that has the hostname; log a refusal.
+fn claim_route(
     hub: &InterconnectHub,
     hostname: &str,
     installation_id: &str,
     core_installation: Option<&str>,
-) -> Result<bool> {
-    let Some(existing) = hub.route_by_hostname(hostname) else {
-        return Ok(true);
-    };
-    if existing.installation_id == installation_id {
-        return Ok(false);
-    }
-    if core_installation == Some(installation_id) {
-        return Ok(true);
-    }
-    let error = if core_installation == Some(existing.installation_id.as_str()) {
-        Error::LabelUsedByCore
-    } else {
-        Error::LabelUsed
-    };
-    tracing::warn!(
-        hostname,
-        installation_id,
-        owner = existing.installation_id,
-        reason = %error,
-        "Route refused"
-    );
-    Err(error)
+) -> Result<Claim> {
+    let existing = hub.route_by_hostname(hostname);
+    route::claim(existing, installation_id, core_installation).inspect_err(|reason| {
+        tracing::warn!(
+            hostname,
+            installation_id,
+            owner = existing.map(|r| r.installation_id.as_str()),
+            %reason,
+            "Route refused"
+        );
+    })
 }
 
 fn known_route<'a>(hub: &'a InterconnectHub, id: &str) -> Result<&'a Route> {

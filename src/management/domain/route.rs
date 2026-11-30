@@ -1,5 +1,6 @@
 //! Routes: one DNS label under the zone, served through the tunnel of the installation that owns
 //! it. Core serializes route writes (feature map, "Route are idempotent operations").
+use crate::management::error::{Error, Result};
 
 /// A route as Core stores it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -9,6 +10,41 @@ pub(crate) struct Route {
     pub hostname: String,
     pub installation_id: String,
     pub tunnel_id: String,
+}
+
+/// What adding a route does to the route that already has its hostname.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// No route has the hostname.
+    Add,
+    /// The requester already owns it.
+    Unchanged,
+    /// Core takes the route over from another installation.
+    TakeOver,
+}
+
+/// Decide an installation's request to add a route for a hostname:
+/// - the same installation adding its label again changes nothing;
+/// - Core's own label is kept against every other installation;
+/// - Core takes over another installation's label;
+/// - otherwise the first installation keeps it.
+pub(crate) fn claim(
+    existing: Option<&Route>,
+    requester: &str,
+    core_installation: Option<&str>,
+) -> Result<Claim> {
+    let Some(existing) = existing else {
+        return Ok(Claim::Add);
+    };
+    if existing.installation_id == requester {
+        Ok(Claim::Unchanged)
+    } else if core_installation == Some(requester) {
+        Ok(Claim::TakeOver)
+    } else if core_installation == Some(existing.installation_id.as_str()) {
+        Err(Error::LabelUsedByCore)
+    } else {
+        Err(Error::LabelUsed)
+    }
 }
 
 /// Whether saving `route` over `previous` must publish its DNS record: the route is new or
@@ -27,6 +63,35 @@ mod tests {
             hostname: "app.example.test".into(),
             installation_id: installation_id.into(),
             tunnel_id: tunnel_id.into(),
+        }
+    }
+
+    #[test]
+    fn claim_follows_the_conflict_rules() {
+        let edge = route("edge", "t1");
+        let core = route("core", "t0");
+        let cases = [
+            (None, "edge", Some("core"), Ok(Claim::Add)),
+            (None, "edge", None, Ok(Claim::Add)),
+            (Some(&edge), "edge", Some("core"), Ok(Claim::Unchanged)),
+            (Some(&core), "core", Some("core"), Ok(Claim::Unchanged)),
+            (Some(&edge), "core", Some("core"), Ok(Claim::TakeOver)),
+            (Some(&edge), "other", Some("core"), Err(Error::LabelUsed)),
+            (Some(&edge), "other", None, Err(Error::LabelUsed)),
+            (
+                Some(&core),
+                "edge",
+                Some("core"),
+                Err(Error::LabelUsedByCore),
+            ),
+        ];
+        for (existing, requester, core_installation, expected) in cases {
+            assert_eq!(
+                claim(existing, requester, core_installation),
+                expected,
+                "{requester} over {:?}",
+                existing.map(|r| &r.installation_id)
+            );
         }
     }
 
