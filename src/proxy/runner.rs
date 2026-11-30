@@ -180,7 +180,6 @@ impl ProxyRunner {
         let connect = async move { rpc.connect(request).await };
         tokio::pin!(connect);
         let connection_id = self.inner.authentication.connected(service.clone());
-        self.inner.routing.write().expect("routing").connected = true;
         let _connection = ConnectionGuard {
             cache: self.inner.authentication.clone(),
             id: connection_id,
@@ -234,7 +233,6 @@ impl ProxyRunner {
                 result = self.session(initial.take()) => result,
             };
             self.inner.authentication.disconnected();
-            self.inner.routing.write().expect("routing").connected = false;
             match outcome {
                 Err(error) if !error.is_transient() => {
                     tracing::error!(%error, "Interconnect session failed; not retrying");

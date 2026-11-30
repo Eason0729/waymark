@@ -83,7 +83,7 @@ impl ServiceRoute {
     }
 }
 /// Forwarding keyed by (label, route path), plus the local application instances and
-/// Interconnect session status that the Interconnect client and request handler share.
+/// Interconnect session that the Interconnect client and request handler share.
 #[derive(Default)]
 struct RoutingTable {
     forwarding: BTreeMap<(String, String), Arc<Forwarding>>,
@@ -91,7 +91,6 @@ struct RoutingTable {
     local_refusals: BTreeMap<String, OperationError>,
     services: Option<local_backends::ServiceBackendsByLabel>,
     session_cancel: Option<CancellationToken>,
-    connected: bool,
     stopped: bool,
 }
 struct Inner {
@@ -109,7 +108,6 @@ impl Inner {
     fn stop(&self) {
         let mut routing = self.routing.write().expect("routing");
         routing.stopped = true;
-        routing.connected = false;
         routing.cancel_session_and_forwarding();
         self.authentication.disconnected();
         self.closed.cancel();
@@ -137,7 +135,11 @@ impl RoutingTable {
 
     /// `Ready` once every service route forwards with its requested authorization,
     /// or once Core rejected one of the hostnames.
-    fn poll_services(&self, services: &[Service]) -> Poll<Result<(), OperationError>> {
+    fn poll_services(
+        &self,
+        services: &[Service],
+        connected: bool,
+    ) -> Poll<Result<(), OperationError>> {
         if self.stopped {
             return Poll::Ready(Err(proxy_stopped()));
         }
@@ -149,7 +151,7 @@ impl RoutingTable {
         if let Some(error) = rejected {
             return Poll::Ready(Err(error.clone()));
         }
-        if self.connected && services.iter().all(|service| self.forwards(service)) {
+        if connected && services.iter().all(|service| self.forwards(service)) {
             return Poll::Ready(Ok(()));
         }
         Poll::Pending
@@ -223,12 +225,13 @@ impl Proxy {
     pub async fn wait_for_services(&self, services: &[Service]) -> Result<(), OperationError> {
         let mut changed = self.inner.routing_changed.subscribe();
         loop {
+            let connected = self.inner.authentication.connection().connected;
             let readiness = self
                 .inner
                 .routing
                 .read()
                 .expect("routing")
-                .poll_services(services);
+                .poll_services(services, connected);
             if let Poll::Ready(result) = readiness {
                 return result;
             }
