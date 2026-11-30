@@ -30,9 +30,9 @@ pub(crate) struct CloudflareSync {
 
 impl CloudflareSync {
     pub(crate) fn new(config: CloudflareConfig) -> Result<Self> {
-        let valid = is_cloudflare_id(&config.account_id)
-            && is_cloudflare_id(&config.zone_id)
-            && is_proxy_service(&config.proxy_service);
+        let valid = cloudflare_api::valid_identifier(&config.account_id)
+            && cloudflare_api::valid_identifier(&config.zone_id)
+            && cloudflare_api::valid_http_service(&config.proxy_service);
         if !valid {
             return Err(Error::CloudflareConfigurationInvalid);
         }
@@ -154,29 +154,6 @@ async fn run_cloudflare(
             _ = tokio::time::sleep(Duration::from_secs(1)) => (),
         }
     }
-}
-
-/// Cloudflare account and zone IDs are 32 hexadecimal digits.
-fn is_cloudflare_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// An HTTP(S) origin with no path, or a `unix:` socket path, without credentials or query.
-fn is_proxy_service(service: &str) -> bool {
-    let Ok(url) = reqwest::Url::parse(service) else {
-        return false;
-    };
-    let http_origin =
-        matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.path() == "/";
-    let unix_socket = url.scheme() == "unix"
-        && url.host().is_none()
-        && url.path().starts_with('/')
-        && url.path() != "/";
-    (http_origin || unix_socket)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none()
 }
 
 /// Clients see only `cloudflare_unavailable`; the operator log keeps Cloudflare's explanation.

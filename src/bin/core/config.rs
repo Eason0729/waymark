@@ -98,7 +98,7 @@ fn cloudflare_ids(args: &ArgMatches) -> io::Result<(String, String)> {
         ("WAYMARK_CLOUDFLARE_ACCOUNT_ID", &account_id),
         ("WAYMARK_CLOUDFLARE_ZONE_ID", &zone_id),
     ] {
-        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !cloudflare_api::valid_identifier(id) {
             return Err(io::Error::other(format!(
                 "{name} must be a 32-digit hexadecimal identifier"
             )));

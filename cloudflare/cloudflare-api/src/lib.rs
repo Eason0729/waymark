@@ -441,8 +441,12 @@ fn http_client(token: &str) -> Result<reqwest::Client, Box<dyn std::error::Error
 }
 
 /// Cloudflare account, zone, and DNS record identifiers are 32 hexadecimal characters.
+pub fn valid_identifier(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
 fn identifier(id: &str) -> Result<&str, Error> {
-    if id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()) {
+    if valid_identifier(id) {
         Ok(id)
     } else {
         Err(Error::InvalidInput("DNS identifier"))
@@ -461,8 +465,12 @@ fn record_path(zone_id: &str, record_id: &str) -> Result<String, Error> {
     ))
 }
 
-fn validate_http_service(service: &str) -> Result<(), Error> {
-    let url = Url::parse(service).map_err(|_| Error::InvalidInput("HTTP service URL"))?;
+/// An HTTP(S) origin with no path, or a `unix:` socket path, without credentials, query, or
+/// fragment.
+pub fn valid_http_service(service: &str) -> bool {
+    let Ok(url) = Url::parse(service) else {
+        return false;
+    };
     let plain = url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
@@ -473,11 +481,20 @@ fn validate_http_service(service: &str) -> Result<(), Error> {
         && url.host().is_none()
         && url.path().starts_with('/')
         && url.path() != "/";
-    if plain && (http || unix) {
+    plain && (http || unix)
+}
+
+fn validate_http_service(service: &str) -> Result<(), Error> {
+    if valid_http_service(service) {
         Ok(())
     } else {
         Err(Error::InvalidInput("HTTP service URL"))
     }
+}
+
+/// The CNAME target that routes a hostname to a tunnel.
+pub fn tunnel_dns_target(tunnel_id: Uuid) -> String {
+    format!("{tunnel_id}.cfargotunnel.com")
 }
 
 fn dns_body(hostname: &str, id: Uuid) -> Result<Value, Error> {
@@ -488,7 +505,7 @@ fn dns_body(hostname: &str, id: Uuid) -> Result<Value, Error> {
     Ok(json!({
         "type": "CNAME",
         "name": hostname,
-        "content": format!("{id}.cfargotunnel.com"),
+        "content": tunnel_dns_target(id),
         "proxied": true,
         "ttl": 1,
     }))
