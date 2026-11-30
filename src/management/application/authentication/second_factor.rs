@@ -1,10 +1,9 @@
 //! TOTP verification with single-use steps, and recovery codes.
 use super::Authentication;
+use crate::management::error::{Error, Result};
 use crate::management::{
     application::new_id,
-    authentication::{
-        AccountSecurity, AuthError, AuthResult, ErrorKind, RecoveryCode, RecoveryCodes,
-    },
+    authentication::{AccountSecurity, RecoveryCode, RecoveryCodes},
     persistence::{Account, AuthTx},
 };
 use hmac::{Hmac, Mac};
@@ -61,9 +60,8 @@ pub(crate) async fn accept_totp_step(
     digits: u32,
     code: &str,
     at: i64,
-) -> AuthResult<()> {
-    let failed = || AuthError::new(ErrorKind::Unauthenticated, "authentication_failed");
-    let step = totp_step(secret, code, at, digits).ok_or_else(failed)?;
+) -> Result<()> {
+    let step = totp_step(secret, code, at, digits).ok_or(Error::AuthenticationFailed)?;
     let factor_id = Sha256::digest(secret).to_vec();
     if tx
         .accept_totp_step(&account.user_id, factor_id, step)
@@ -71,7 +69,7 @@ pub(crate) async fn accept_totp_step(
     {
         Ok(())
     } else {
-        Err(failed())
+        Err(Error::AuthenticationFailed)
     }
 }
 
@@ -84,8 +82,7 @@ pub(crate) async fn verify_second_factor(
     totp: Option<&str>,
     recovery_code: Option<&str>,
     at: i64,
-) -> AuthResult<()> {
-    let failed = || AuthError::new(ErrorKind::Unauthenticated, "authentication_failed");
+) -> Result<()> {
     match (&account.totp_secret, totp, recovery_code) {
         (None, None, None) => Ok(()),
         (Some(sealed_secret), Some(code), None) => {
@@ -99,10 +96,10 @@ pub(crate) async fn verify_second_factor(
             if tx.consume_recovery_code(account, &hash).await? {
                 Ok(())
             } else {
-                Err(failed())
+                Err(Error::AuthenticationFailed)
             }
         }
-        _ => Err(failed()),
+        _ => Err(Error::AuthenticationFailed),
     }
 }
 
@@ -112,7 +109,7 @@ pub(crate) async fn issue_recovery_codes(
     tx: &AuthTx,
     account: &mut Account,
     authentication: &Authentication,
-) -> AuthResult<RecoveryCodes> {
+) -> Result<RecoveryCodes> {
     let set_id = new_id();
     account.recovery_set = Some(set_id.clone());
     let mut codes = Vec::new();
@@ -135,10 +132,7 @@ pub(crate) async fn issue_recovery_codes(
     })
 }
 
-pub(crate) async fn account_security(
-    tx: &AuthTx,
-    account: &Account,
-) -> AuthResult<AccountSecurity> {
+pub(crate) async fn account_security(tx: &AuthTx, account: &Account) -> Result<AccountSecurity> {
     Ok(AccountSecurity {
         totp_enabled: account.totp_secret.is_some(),
         recovery_codes_remaining: tx.recovery_codes_remaining(account).await?,
@@ -148,9 +142,9 @@ pub(crate) async fn account_security(
 /// Password and factor changes invalidate pending proofs: login challenges and TOTP
 /// enrollments bound to the previous credential generation stop working. Returns whether a
 /// pending TOTP enrollment was cancelled.
-pub(crate) async fn cancel_pending_proofs(tx: &AuthTx, account: &mut Account) -> AuthResult<bool> {
+pub(crate) async fn cancel_pending_proofs(tx: &AuthTx, account: &mut Account) -> Result<bool> {
     account.credential_generation += 1;
-    Ok(tx.cancel_pending_totp_enrollments(&account.user_id).await?)
+    tx.cancel_pending_totp_enrollments(&account.user_id).await
 }
 
 #[cfg(test)]

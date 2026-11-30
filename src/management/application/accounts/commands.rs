@@ -120,7 +120,7 @@ impl Core {
             ));
         }
         tx.delete_account(user_id).await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// An administrator replaces another user's password.
@@ -142,7 +142,7 @@ impl Core {
         let hash = admitted.password_hash.clone().expect("hashed on admission");
         replace_password(tx, &mut account, hash).await?;
         tx.save_account(&account).await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// An administrator removes another user's TOTP and recovery codes.
@@ -161,7 +161,7 @@ impl Core {
         let mut account = other_account(tx, &admitted.actor, user_id).await?;
         remove_second_factor(tx, &mut account).await?;
         tx.save_account(&account).await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// The acting user changes their own password.
@@ -182,7 +182,7 @@ impl Core {
         let hash = admitted.password_hash.clone().expect("hashed on admission");
         replace_password(tx, &mut account, hash).await?;
         tx.save_account(&account).await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// Start TOTP enrollment with 6- or 8-digit codes.
@@ -305,7 +305,7 @@ impl Core {
         }
         tx.set_totp_enrollment_state(enrollment_id, TotpEnrollmentRecord::CANCELLED)
             .await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// The acting user removes their TOTP and recovery codes.
@@ -324,7 +324,7 @@ impl Core {
         require_totp(&account)?;
         remove_second_factor(tx, &mut account).await?;
         tx.save_account(&account).await?;
-        admitted.write.commit().await
+        Ok(admitted.write.commit().await?)
     }
 
     /// The acting user replaces their recovery codes.
@@ -353,7 +353,7 @@ impl Core {
 async fn replace_password(tx: &AuthTx, account: &mut Account, hash: String) -> AuthResult<()> {
     account.password_hash = hash;
     account.revision += 1;
-    cancel_pending_proofs(tx, account).await.map(drop)
+    Ok(cancel_pending_proofs(tx, account).await.map(drop)?)
 }
 
 /// Remove TOTP, recovery codes and pending enrollments. The revision changes only when

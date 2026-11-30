@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark::management::{
-    Core, CoreConfig,
+    Core, CoreConfig, Error, Kind,
     authentication::{AuthResult, AuthenticationPolicy, EncryptionKey, ErrorKind, Proof},
 };
 use zeroize::Zeroizing;
@@ -184,9 +184,8 @@ async fn bootstrap_is_durable_and_never_replaces_an_existing_password() {
             .initialize_authentication(EncryptionKey::new([19; 32]), policy())
             .await
             .err()
-            .unwrap()
-            .kind,
-        ErrorKind::Unavailable
+            .unwrap(),
+        Error::EncryptionFailed
     );
 }
 #[tokio::test]
@@ -200,7 +199,7 @@ async fn passwords_preserve_sessions_and_void_the_old_proof() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "authentication_failed"
     );
     f.s.sign_in("admin", " new exact password ", None)
@@ -211,7 +210,7 @@ async fn passwords_preserve_sessions_and_void_the_old_proof() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "authentication_failed"
     );
     assert_eq!(
@@ -236,7 +235,7 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
             .await
             .err()
             .unwrap();
-    assert_eq!(wrong.code, "challenge_unavailable");
+    assert_eq!(wrong.code(), "challenge_unavailable");
     let replay =
         f.s.complete_login_challenge(
             pending.challenge_id(),
@@ -247,7 +246,7 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
         .await
         .err()
         .unwrap();
-    assert_eq!(replay.code, "authentication_failed");
+    assert_eq!(replay.code(), "authentication_failed");
     let pending2 = f.s.sign_in("admin", &f.password, None).await.unwrap();
     let recovery = codes["codes"][0]["code"].as_str().unwrap();
     let (a, b) = tokio::join!(
@@ -313,13 +312,13 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
     };
     f.execute(set_disabled(true), None).await;
     assert_eq!(
-        f.s.current_user(&user_token).await.unwrap_err().kind,
-        ErrorKind::Unauthenticated
+        f.s.current_user(&user_token).await.unwrap_err().kind(),
+        Kind::Unauthenticated
     );
     f.execute(set_disabled(false), None).await;
     assert_eq!(
-        f.s.current_user(&user_token).await.unwrap_err().kind,
-        ErrorKind::Unauthenticated
+        f.s.current_user(&user_token).await.unwrap_err().kind(),
+        Kind::Unauthenticated
     );
     assert_eq!(
         f.s.complete_login_challenge(
@@ -331,7 +330,7 @@ async fn disablement_revokes_access_and_pending_challenges_without_resurrection(
         .await
         .err()
         .unwrap()
-        .code,
+        .code(),
         "challenge_unavailable"
     );
 }
@@ -374,8 +373,8 @@ async fn challenge_expiry_attempt_limits_and_logout_are_enforced() {
                 .await
                 .err()
                 .unwrap()
-                .kind,
-            ErrorKind::Unauthenticated
+                .kind(),
+            Kind::Unauthenticated
         );
     }
     assert_eq!(
@@ -388,8 +387,8 @@ async fn challenge_expiry_attempt_limits_and_logout_are_enforced() {
         .await
         .err()
         .unwrap()
-        .kind,
-        ErrorKind::RateLimited
+        .kind(),
+        Kind::ResourceExhausted
     );
     tokio::time::pause();
     // SQLite uses a worker thread. Keep the runtime runnable so paused time cannot
@@ -410,14 +409,14 @@ async fn challenge_expiry_attempt_limits_and_logout_are_enforced() {
         .await
         .err()
         .unwrap()
-        .code,
+        .code(),
         "challenge_unavailable"
     );
     f.s.logout(&f.token).await.unwrap();
     f.s.logout(&f.token).await.unwrap();
     assert_eq!(
-        f.s.current_user(&f.token).await.unwrap_err().kind,
-        ErrorKind::Unauthenticated
+        f.s.current_user(&f.token).await.unwrap_err().kind(),
+        Kind::Unauthenticated
     );
     keep_running.abort();
 }
@@ -642,7 +641,7 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "authentication_failed"
     );
 }
@@ -685,7 +684,7 @@ async fn administrator_reset_preserves_mfa_and_sessions_but_invalidates_pending_
         .await
         .err()
         .unwrap()
-        .code,
+        .code(),
         "challenge_unavailable"
     );
     let fresh =
@@ -739,8 +738,8 @@ async fn expired_session_does_not_extend_on_use() {
     );
     tokio::time::advance(Duration::from_secs(2 * 86400)).await;
     assert_eq!(
-        f.s.current_user(&f.token).await.unwrap_err().kind,
-        ErrorKind::Unauthenticated
+        f.s.current_user(&f.token).await.unwrap_err().kind(),
+        Kind::Unauthenticated
     );
     keep_running.abort();
 }
@@ -960,7 +959,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        f.s.current_user(&token).await.unwrap_err().code,
+        f.s.current_user(&token).await.unwrap_err().code(),
         "session_invalid"
     );
     assert!(
@@ -1041,7 +1040,7 @@ async fn administrator_can_delete_their_own_account_when_another_remains() {
     f.execute(AccountCommand::DeleteUser { user_id: own_id }, None)
         .await;
     assert_eq!(
-        f.s.current_user(&f.token).await.unwrap_err().code,
+        f.s.current_user(&f.token).await.unwrap_err().code(),
         "session_invalid"
     );
     let token =

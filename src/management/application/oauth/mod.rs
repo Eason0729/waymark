@@ -262,7 +262,7 @@ impl Core {
             .filter(|a| a.user_id == actor.user_id || actor.admin)
             .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "oauth_approval_unknown"))?;
         write.tx.revoke_oauth_approval(id).await?;
-        write.commit().await
+        Ok(write.commit().await?)
     }
 }
 

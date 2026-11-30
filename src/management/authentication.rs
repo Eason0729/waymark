@@ -107,9 +107,6 @@ impl AuthError {
             details: None,
         }
     }
-    pub(crate) fn unavailable() -> Self {
-        Self::new(ErrorKind::Unavailable, "authentication_unavailable")
-    }
     /// A refused Core operation. Its reason becomes the code only when listed in `reasons`,
     /// fixed identifiers safe to show; any other reason becomes `fallback`.
     pub(crate) fn operation(

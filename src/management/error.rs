@@ -46,6 +46,7 @@ pub enum Error {
     HostnameOutsideZone,
     HostnameUsed,
     AuthenticationPolicyInvalid,
+    AuthenticationAlreadyConfigured,
     AuthenticationRequiresOperatorSetup,
     /// Authentication is not configured yet.
     AuthenticationUnavailable,
@@ -53,8 +54,13 @@ pub enum Error {
     PasswordWorkerFailed,
 
     // Sign-in and sessions.
+    SessionInvalid,
+    SessionUnknown,
+    ChallengeUnavailable,
+    AuthenticationFailed,
     AuthenticationLimit,
     AdministratorRequired,
+    ReturnUrlInvalid,
     TokenInvalid,
 
     // Accounts.
@@ -127,12 +133,18 @@ impl Error {
             Self::HostnameOutsideZone => "hostname_outside_zone",
             Self::HostnameUsed => "hostname_used",
             Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
+            Self::AuthenticationAlreadyConfigured => "authentication_already_configured",
             Self::AuthenticationRequiresOperatorSetup => "authentication_requires_operator_setup",
             Self::AuthenticationUnavailable => "authentication_unavailable",
             Self::EncryptionFailed => "encryption_failed",
             Self::PasswordWorkerFailed => "password_worker_failed",
+            Self::SessionInvalid => "session_invalid",
+            Self::SessionUnknown => "session_unknown",
+            Self::ChallengeUnavailable => "challenge_unavailable",
+            Self::AuthenticationFailed => "authentication_failed",
             Self::AuthenticationLimit => "authentication_limit",
             Self::AdministratorRequired => "administrator_required",
+            Self::ReturnUrlInvalid => "return_url_invalid",
             Self::TokenInvalid => "token_invalid",
             Self::UserUnknown => "user_unknown",
             Self::InstallationUnknown => "installation_unknown",
@@ -184,6 +196,7 @@ impl Error {
             | Self::HostnameInvalid
             | Self::HostnameOutsideZone
             | Self::AuthenticationPolicyInvalid
+            | Self::ReturnUrlInvalid
             | Self::LabelInvalid
             | Self::LabelReserved
             | Self::CloudflareConfigurationInvalid
@@ -195,15 +208,22 @@ impl Error {
             | Self::InvalidScope
             | Self::InvalidTarget
             | Self::UnsupportedResponseType => Kind::InvalidArgument,
-            Self::TokenInvalid
+            Self::SessionInvalid
+            | Self::AuthenticationFailed
+            | Self::TokenInvalid
             | Self::RefreshTokenInvalid
             | Self::AccessTokenInvalid
             | Self::AccessTokenRevoked
             | Self::AccessTokenExpired => Kind::Unauthenticated,
             Self::AdministratorRequired => Kind::PermissionDenied,
-            Self::UserUnknown | Self::InstallationUnknown | Self::RouteUnknown => Kind::NotFound,
+            Self::SessionUnknown
+            | Self::UserUnknown
+            | Self::InstallationUnknown
+            | Self::RouteUnknown => Kind::NotFound,
             Self::StateFilePermissions
+            | Self::AuthenticationAlreadyConfigured
             | Self::AuthenticationRequiresOperatorSetup
+            | Self::ChallengeUnavailable
             | Self::InstallationNotInstalled
             | Self::InstallationUsedByCore
             | Self::InstallationConnected

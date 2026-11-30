@@ -28,8 +28,8 @@ pub(crate) struct Write<'a> {
     pub hub: MutexGuard<'a, InterconnectHub>,
 }
 impl Write<'_> {
-    pub(crate) async fn commit(self) -> AuthResult<()> {
-        Ok(self.tx.commit().await?)
+    pub(crate) async fn commit(self) -> Result<()> {
+        self.tx.commit().await
     }
 }
 
@@ -77,17 +77,17 @@ impl From<&Account> for User {
 }
 
 impl Core {
-    pub(crate) fn authentication(&self) -> AuthResult<&Authentication> {
+    pub(crate) fn authentication(&self) -> Result<&Authentication> {
         self.ensure_running()?;
         self.0
             .authentication
             .get()
-            .ok_or_else(AuthError::unavailable)
+            .ok_or(Error::AuthenticationUnavailable)
     }
 
     /// Begin an authentication write. It holds the hub, so writes are ordered with the
     /// notifications they cause.
-    pub(crate) async fn write_authentication(&self) -> AuthResult<Write<'_>> {
+    pub(crate) async fn write_authentication(&self) -> Result<Write<'_>> {
         self.authentication()?;
         let hub = self.0.hub.lock().await;
         let at = now(self);
@@ -96,7 +96,7 @@ impl Core {
     }
 
     /// Read authentication state in one SQLite snapshot, without the hub.
-    pub(crate) async fn read_authentication(&self) -> AuthResult<(AuthTx, i64)> {
+    pub(crate) async fn read_authentication(&self) -> Result<(AuthTx, i64)> {
         self.authentication()?;
         let tx = self.0.store.read_authentication().await?;
         Ok((tx, now(self)))
@@ -108,7 +108,7 @@ impl Core {
         &self,
         key: EncryptionKey,
         policy: AuthenticationPolicy,
-    ) -> AuthResult<Option<BootstrapAccount>> {
+    ) -> Result<Option<BootstrapAccount>> {
         self.ensure_not_initialized()?;
         policy.validate()?;
         let length = policy.minimum_password_length.max(43);
@@ -138,20 +138,17 @@ impl Core {
         self.0
             .authentication
             .set(authentication)
-            .map_err(|_| AuthError::unavailable())?;
+            .map_err(|_| Error::AuthenticationAlreadyConfigured)?;
         Ok(created.then(|| BootstrapAccount {
             name: "admin".into(),
             password,
         }))
     }
 
-    fn ensure_not_initialized(&self) -> AuthResult<()> {
+    fn ensure_not_initialized(&self) -> Result<()> {
         self.ensure_running()?;
         if self.0.authentication.get().is_some() {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "authentication_already_configured",
-            ));
+            return Err(Error::AuthenticationAlreadyConfigured);
         }
         Ok(())
     }

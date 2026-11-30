@@ -6,6 +6,7 @@ use super::{
     },
     new_id,
 };
+use crate::management::error::{Error, Kind, Result};
 use crate::management::{
     Core,
     authentication::*,
@@ -20,18 +21,15 @@ pub(crate) async fn authenticate_dashboard(
     tx: &AuthTx,
     dashboard_token: &str,
     at: i64,
-) -> AuthResult<Account> {
+) -> Result<Account> {
     tx.dashboard_account(&digest(dashboard_token), at)
         .await?
-        .ok_or_else(|| AuthError::new(ErrorKind::Unauthenticated, "session_invalid"))
+        .ok_or(Error::SessionInvalid)
 }
 
-pub(crate) fn require_administrator(account: &Account) -> AuthResult<()> {
+pub(crate) fn require_administrator(account: &Account) -> Result<()> {
     if !account.admin {
-        return Err(AuthError::new(
-            ErrorKind::Forbidden,
-            "administrator_required",
-        ));
+        return Err(Error::AdministratorRequired);
     }
     Ok(())
 }
@@ -42,7 +40,7 @@ async fn issue_browser_session(
     authentication: &Authentication,
     at: i64,
     return_url: &str,
-) -> AuthResult<BrowserLogin> {
+) -> Result<BrowserLogin> {
     if tx
         .full(
             Table::BrowserSessions,
@@ -50,10 +48,7 @@ async fn issue_browser_session(
         )
         .await?
     {
-        return Err(AuthError::new(
-            ErrorKind::RateLimited,
-            "authentication_limit",
-        ));
+        return Err(Error::AuthenticationLimit);
     }
     let secret = Zeroizing::new(token());
     let dashboard_secret = Zeroizing::new(token());
@@ -86,7 +81,7 @@ async fn issue_login_challenge(
     authentication: &Authentication,
     at: i64,
     return_url: &str,
-) -> AuthResult<BrowserLogin> {
+) -> Result<BrowserLogin> {
     if tx
         .full(
             Table::LoginChallenges,
@@ -94,10 +89,7 @@ async fn issue_login_challenge(
         )
         .await?
     {
-        return Err(AuthError::new(
-            ErrorKind::RateLimited,
-            "authentication_limit",
-        ));
+        return Err(Error::AuthenticationLimit);
     }
     let secret = Zeroizing::new(token());
     let challenge = LoginChallengeRecord {
@@ -132,7 +124,7 @@ impl Core {
         name: &str,
         password: &str,
         previous_challenge: Option<&str>,
-    ) -> AuthResult<BrowserLogin> {
+    ) -> Result<BrowserLogin> {
         self.sign_in_with_return_url(name, password, previous_challenge, None)
             .await
     }
@@ -144,13 +136,10 @@ impl Core {
         password: &str,
         previous_challenge: Option<&str>,
         return_url: Option<&str>,
-    ) -> AuthResult<BrowserLogin> {
+    ) -> Result<BrowserLogin> {
         let authentication = self.authentication()?;
         if name.len() > 200 || password.len() > 4096 {
-            return Err(AuthError::new(
-                ErrorKind::Unauthenticated,
-                "authentication_failed",
-            ));
+            return Err(Error::AuthenticationFailed);
         }
         let verified = self.verify_sign_in_password(name, password).await?;
         let return_url = self.parse_login_return_url(return_url)?;
@@ -165,7 +154,7 @@ impl Core {
                     && account.password_hash == verified.password_hash
                     && account.credential_generation == verified.credential_generation
             })
-            .ok_or_else(|| AuthError::new(ErrorKind::Unauthenticated, "authentication_failed"))?;
+            .ok_or(Error::AuthenticationFailed)?;
         if let Some(previous) = previous_challenge {
             tx.consume_login_challenges(&digest(previous)).await?;
         }
@@ -180,7 +169,7 @@ impl Core {
     }
 
     /// Unknown names verify against a dummy hash so they take as long as wrong passwords.
-    async fn verify_sign_in_password(&self, name: &str, password: &str) -> AuthResult<Account> {
+    async fn verify_sign_in_password(&self, name: &str, password: &str) -> Result<Account> {
         let authentication = self.authentication()?;
         let account = {
             let (tx, _) = self.read_authentication().await?;
@@ -196,7 +185,7 @@ impl Core {
             .await?;
         account
             .filter(|account| valid && account.enabled)
-            .ok_or_else(|| AuthError::new(ErrorKind::Unauthenticated, "authentication_failed"))
+            .ok_or(Error::AuthenticationFailed)
     }
 
     /// Verify the second factor and issue the browser session. A wrong factor commits only the
@@ -207,7 +196,7 @@ impl Core {
         binding: &str,
         totp: Option<&str>,
         recovery_code: Option<&str>,
-    ) -> AuthResult<BrowserLogin> {
+    ) -> Result<BrowserLogin> {
         let authentication = self.authentication()?;
         let write = self.write_authentication().await?;
         let (tx, at) = (&write.tx, write.at);
@@ -216,7 +205,7 @@ impl Core {
         let verified =
             verify_second_factor(tx, &account, authentication, totp, recovery_code, at).await;
         if let Err(error) = verified {
-            if error.kind == ErrorKind::Unauthenticated {
+            if error.kind() == Kind::Unauthenticated {
                 challenge.attempts += 1;
                 tx.save_login_challenge(challenge).await?;
                 write.commit().await?;
@@ -233,26 +222,26 @@ impl Core {
         Ok(login)
     }
 
-    pub async fn current_user(&self, dashboard_token: &str) -> AuthResult<User> {
+    pub async fn current_user(&self, dashboard_token: &str) -> Result<User> {
         let (tx, at) = self.read_authentication().await?;
         Ok(User::from(
             &authenticate_dashboard(&tx, dashboard_token, at).await?,
         ))
     }
 
-    pub async fn account_security(&self, dashboard_token: &str) -> AuthResult<AccountSecurity> {
+    pub async fn account_security(&self, dashboard_token: &str) -> Result<AccountSecurity> {
         let (tx, at) = self.read_authentication().await?;
         let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
         account_security(&tx, &account).await
     }
 
-    pub async fn list_users(&self, dashboard_token: &str) -> AuthResult<Vec<User>> {
+    pub async fn list_users(&self, dashboard_token: &str) -> Result<Vec<User>> {
         let (tx, at) = self.read_authentication().await?;
         require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
         Ok(tx.accounts().await?.iter().map(User::from).collect())
     }
 
-    pub async fn user(&self, dashboard_token: &str, user_id: &str) -> AuthResult<User> {
+    pub async fn user(&self, dashboard_token: &str, user_id: &str) -> Result<User> {
         let (tx, at) = self.read_authentication().await?;
         require_administrator(&authenticate_dashboard(&tx, dashboard_token, at).await?)?;
         Ok(User::from(&tx.existing_account(user_id).await?))
@@ -263,7 +252,7 @@ impl Core {
         &self,
         dashboard_token: &str,
         user_id: Option<&str>,
-    ) -> AuthResult<Vec<Session>> {
+    ) -> Result<Vec<Session>> {
         let (tx, at) = self.read_authentication().await?;
         let account = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let target = user_id.unwrap_or(&account.user_id);
@@ -289,7 +278,7 @@ impl Core {
         &self,
         dashboard_token: &str,
         session_id: &str,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let write = self.write_authentication().await?;
         let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
         write
@@ -297,13 +286,13 @@ impl Core {
             .browser_session(session_id)
             .await?
             .filter(|session| session.user_id == actor.user_id || actor.admin)
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "session_unknown"))?;
+            .ok_or(Error::SessionUnknown)?;
         write.tx.revoke_browser_session(session_id).await?;
         write.commit().await
     }
 
     /// Revoke a browser session or OAuth access token.
-    pub async fn logout(&self, token: &str) -> AuthResult<()> {
+    pub async fn logout(&self, token: &str) -> Result<()> {
         let hash = digest(token);
         let write = self.write_authentication().await?;
         write.tx.revoke_browser_session_by_token(&hash).await?;
@@ -314,10 +303,10 @@ impl Core {
         write.commit().await
     }
 
-    fn parse_login_return_url(&self, return_url: Option<&str>) -> AuthResult<reqwest::Url> {
+    fn parse_login_return_url(&self, return_url: Option<&str>) -> Result<reqwest::Url> {
         let default = format!("https://{}/", self.0.config.hostname);
         let url = reqwest::Url::parse(return_url.unwrap_or(&default))
-            .map_err(|_| return_url_invalid())?;
+            .map_err(|_| Error::ReturnUrlInvalid)?;
         let is_login = url.host_str() == Some(self.0.config.hostname.as_str())
             && crate::protocol::validation::canonical_path(url.path().trim_end_matches('/'))
                 .is_ok_and(|path| path == "/login");
@@ -327,25 +316,21 @@ impl Core {
             || url.port_or_known_default() != Some(443)
             || is_login
         {
-            return Err(return_url_invalid());
+            return Err(Error::ReturnUrlInvalid);
         }
         Ok(url)
     }
 
     /// Check route membership only after the account proves all required credentials.
-    fn check_login_destination(&self, hub: &InterconnectHub, url: &reqwest::Url) -> AuthResult<()> {
+    fn check_login_destination(&self, hub: &InterconnectHub, url: &reqwest::Url) -> Result<()> {
         if url.host_str().is_some_and(|host| {
             host == self.0.config.hostname || hub.route_by_hostname(host).is_some()
         }) {
             Ok(())
         } else {
-            Err(return_url_invalid())
+            Err(Error::ReturnUrlInvalid)
         }
     }
-}
-
-fn return_url_invalid() -> AuthError {
-    AuthError::new(ErrorKind::InvalidRequest, "return_url_invalid")
 }
 
 /// A login challenge that is bound to `binding`, unexpired, unconsumed, and still has attempts,
@@ -356,28 +341,24 @@ async fn open_login_challenge(
     id: &str,
     binding: &str,
     at: i64,
-) -> AuthResult<(LoginChallengeRecord, Account)> {
-    let unavailable = || AuthError::new(ErrorKind::Conflict, "challenge_unavailable");
+) -> Result<(LoginChallengeRecord, Account)> {
     let challenge = tx
         .login_challenge(id)
         .await?
         .filter(|challenge| bool::from(challenge.binding_hash.ct_eq(&digest(binding))))
-        .ok_or_else(unavailable)?;
+        .ok_or(Error::ChallengeUnavailable)?;
     let account = tx
         .account(&challenge.user_id)
         .await?
         .filter(|account| {
             account.enabled && account.credential_generation == challenge.credential_generation
         })
-        .ok_or_else(unavailable)?;
+        .ok_or(Error::ChallengeUnavailable)?;
     if challenge.consumed || challenge.expires_at <= at {
-        return Err(unavailable());
+        return Err(Error::ChallengeUnavailable);
     }
     if challenge.attempts >= i64::from(authentication.policy.challenge_attempts) {
-        return Err(AuthError::new(
-            ErrorKind::RateLimited,
-            "authentication_limit",
-        ));
+        return Err(Error::AuthenticationLimit);
     }
     Ok((challenge, account))
 }

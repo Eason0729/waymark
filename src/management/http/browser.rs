@@ -1,6 +1,6 @@
 //! Central session inventory, revocation and logout adapters.
 use super::{cookie, dashboard_token, set_cookie};
-use crate::management::{Core, authentication::*};
+use crate::management::{Core, Kind, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
     Json,
@@ -88,7 +88,7 @@ pub(super) async fn revoke(
     match result {
         Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
         // An unknown session is already revoked.
-        Err(e) if e.kind == ErrorKind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e),
+        Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => Err(e.into()),
     }
 }

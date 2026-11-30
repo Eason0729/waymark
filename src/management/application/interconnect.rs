@@ -180,9 +180,7 @@ impl Core {
             let hub = self.0.hub.lock().await;
             self.authenticate_installation(&hub, &context).await?;
         }
-        self.logout(&input.token)
-            .await
-            .map_err(|e| OperationError::new(ErrorCode::Unavailable, e.code))
+        self.logout(&input.token).await.map_err(unavailable)
     }
 }
 

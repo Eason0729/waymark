@@ -7,7 +7,7 @@ use super::{
     sign_in::{authenticate_dashboard, require_administrator},
 };
 use crate::management::{
-    Core,
+    Core, Kind,
     authentication::*,
     error::{Error, Result},
     persistence::Account,
@@ -146,10 +146,10 @@ async fn consume_proof_factor(
     )
     .await
     .map_err(|error| {
-        if error.kind == ErrorKind::Unauthenticated {
+        if error.kind() == Kind::Unauthenticated {
             proof_failed()
         } else {
-            error
+            error.into()
         }
     })
 }
