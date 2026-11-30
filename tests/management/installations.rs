@@ -362,6 +362,16 @@ async fn refresh_issues_the_installation_secret_and_each_upgrade_proves_it() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let challenge = core_authentication::challenge();
+    let mut without_subprotocol = upgrade(access_token, Some(&challenge));
+    without_subprotocol
+        .headers_mut()
+        .remove(header::SEC_WEBSOCKET_PROTOCOL);
+    let response = interconnect
+        .clone()
+        .oneshot(without_subprotocol)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let response = interconnect
         .oneshot(upgrade(access_token, Some(&challenge)))
         .await

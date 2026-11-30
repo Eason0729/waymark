@@ -2,29 +2,19 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{Message, client::IntoClientRequest},
+    tungstenite::{Message, protocol::Role},
 };
-use waymark::interconnect::{
-    connect_websocket,
-    websocket::{self, WebSocketIo},
-};
+use waymark::interconnect::{connect_websocket, websocket::WebSocketIo};
 use waymark::protocol::ErrorCode;
 
+/// Both ends of a WebSocket after the handshake; Core's router tests the handshake.
 async fn pair() -> (WebSocketIo<DuplexStream>, WebSocketStream<DuplexStream>) {
     let (server, client) = tokio::io::duplex(1024);
-    let mut request = "ws://localhost/interconnect".into_client_request().unwrap();
-    request.headers_mut().insert(
-        "sec-websocket-protocol",
-        websocket::SUBPROTOCOL.parse().unwrap(),
-    );
-    request
-        .headers_mut()
-        .insert(websocket::VERSION_HEADER, "1".parse().unwrap());
     let (server, client) = tokio::join!(
-        websocket::accept(server),
-        tokio_tungstenite::client_async(request, client)
+        WebSocketStream::from_raw_socket(server, Role::Server, None),
+        WebSocketStream::from_raw_socket(client, Role::Client, None)
     );
-    (server.unwrap(), client.unwrap().0)
+    (WebSocketIo::new(server), client)
 }
 
 #[tokio::test]
@@ -91,19 +81,6 @@ async fn close_frame_ends_the_byte_stream() {
     let (read, close) = tokio::join!(server.read(&mut bytes), client.close(None));
     close.unwrap();
     assert_eq!(read.unwrap(), 0);
-}
-
-#[tokio::test]
-async fn handshake_rejects_wrong_path_or_missing_subprotocol() {
-    for url in ["ws://localhost/other", "ws://localhost/interconnect"] {
-        let (server, client) = tokio::io::duplex(1024);
-        let (server, client) = tokio::join!(
-            websocket::accept(server),
-            tokio_tungstenite::client_async(url, client)
-        );
-        assert!(server.is_err());
-        assert!(client.is_err());
-    }
 }
 
 #[tokio::test]

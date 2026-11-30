@@ -13,11 +13,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     WebSocketStream,
-    tungstenite::{
-        self, Message,
-        handshake::server::{Request, Response},
-        protocol::WebSocketConfig,
-    },
+    tungstenite::{self, Message, protocol::WebSocketConfig},
 };
 
 pub const SUBPROTOCOL: &str = "waymark.interconnect.v1";
@@ -159,49 +155,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WebSocketIo<S> {
             .poll_close(cx)
             .map_err(io_error)
     }
-}
-
-// Tungstenite requires its rejection response by value in this callback.
-#[allow(clippy::result_large_err)]
-pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
-) -> Result<WebSocketIo<S>, tungstenite::Error> {
-    let socket = tokio_tungstenite::accept_hdr_async_with_config(
-        stream,
-        |request: &Request, mut response: Response| {
-            let protocol_matches = request
-                .headers()
-                .get("sec-websocket-protocol")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.split(',').any(|p| p.trim() == SUBPROTOCOL));
-            if request.uri().path() != PATH
-                || request.uri().query().is_some()
-                || !protocol_matches
-                || request
-                    .headers()
-                    .get(VERSION_HEADER)
-                    .and_then(|v| v.to_str().ok())
-                    != Some("1")
-            {
-                let mut denied = http::Response::new(Some(
-                    "Interconnect path or subprotocol mismatch".to_owned(),
-                ));
-                *denied.status_mut() = http::StatusCode::BAD_REQUEST;
-                return Err(denied);
-            }
-            response.headers_mut().insert(
-                "sec-websocket-protocol",
-                http::HeaderValue::from_static(SUBPROTOCOL),
-            );
-            response
-                .headers_mut()
-                .insert(VERSION_HEADER, http::HeaderValue::from_static("1"));
-            Ok(response)
-        },
-        Some(config()),
-    )
-    .await?;
-    Ok(WebSocketIo::new(socket))
 }
 
 /// Why [`dial`] failed.
