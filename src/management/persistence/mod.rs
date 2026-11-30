@@ -53,19 +53,6 @@ fn prepare_private_file(path: &Path) -> Result<()> {
 }
 
 impl Store {
-    /// A transaction that holds SQLite's write lock from its start, so what it reads stays
-    /// current until it commits, also across processes sharing the database.
-    pub(crate) async fn begin_write(&self) -> Result<DatabaseTransaction> {
-        let options = TransactionOptions {
-            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-            ..Default::default()
-        };
-        self.db
-            .begin_with_options(options)
-            .await
-            .map_err(storage_error)
-    }
-
     pub async fn open(path: Option<&Path>) -> Result<Self> {
         if let Some(path) = path {
             prepare_private_file(path)?;

@@ -92,18 +92,19 @@ impl Core {
             policy,
             key,
         };
-        let _hub = self.0.hub.lock().await;
+        let write = self.write().await?;
         self.ensure_not_initialized()?;
         let key_check = authentication
             .key
             .seal(KEY_CHECK_CONTEXT, KEY_CHECK_PLAINTEXT)?;
-        let created = self
-            .0
-            .store
+        let created = write
+            .tx
             .initialize_authentication(&hash, &key_check, |stored| {
                 verify_key_check(&authentication.key, stored)
             })
             .await?;
+        // The hub stays held until `authentication` is set, so concurrent calls see it.
+        write.tx.commit().await?;
         self.0
             .authentication
             .set(authentication)

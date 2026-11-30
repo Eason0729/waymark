@@ -1,20 +1,20 @@
 //! Authentication initialization: the bootstrap administrator and the encryption-key check.
 use super::{
-    Store,
+    Tx,
     entities::{account_authentication, user},
     storage_error,
 };
 use crate::management::error::{Error, Result};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, Set, Statement};
 
-impl Store {
+impl Tx {
     pub(crate) async fn initialize_authentication(
         &self,
         hash: &str,
         check: &[u8],
         verify: impl FnOnce(&[u8]) -> Result<()>,
     ) -> Result<bool> {
-        let tx = self.begin_write().await?;
+        let tx = &self.0;
         let existing = tx
             .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,
@@ -26,11 +26,10 @@ impl Store {
         if let Some(row) = existing {
             let bytes: Vec<u8> = row.try_get("", "sealed_check").map_err(storage_error)?;
             verify(&bytes)?;
-            tx.commit().await.map_err(storage_error)?;
             return Ok(false);
         }
         if !user::Entity::find()
-            .all(&tx)
+            .all(tx)
             .await
             .map_err(storage_error)?
             .is_empty()
@@ -44,7 +43,7 @@ impl Store {
             admin: Set(true),
             enabled: Set(true),
         }
-        .insert(&tx)
+        .insert(tx)
         .await
         .map_err(storage_error)?;
         account_authentication::ActiveModel {
@@ -56,7 +55,7 @@ impl Store {
             totp_digits: Set(6),
             recovery_set: Set(None),
         }
-        .insert(&tx)
+        .insert(tx)
         .await
         .map_err(storage_error)?;
 
@@ -67,7 +66,6 @@ impl Store {
         ))
         .await
         .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)?;
         Ok(true)
     }
 }
