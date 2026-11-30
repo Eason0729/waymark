@@ -9,16 +9,12 @@ use uuid::Uuid;
 impl Core {
     /// Prepare Core's assigned tunnel and reserved management hostname before serving publicly.
     /// Restart reconciles the same assignment and DNS record after an interrupted write.
-    pub async fn management_tunnel(&self) -> Result<AssignedTunnel, OperationError> {
+    pub async fn management_tunnel(&self) -> Result<AssignedTunnel> {
         let access_token = self.bootstrap_local("Core", None).await?;
         let tunnel = self
             .provision_tunnel(CallContext::with_access_token(access_token.access_token))
             .await?;
-        let cloudflare = self
-            .0
-            .cloudflare
-            .get()
-            .ok_or_else(|| error(ErrorCode::Unavailable, "cloudflare_not_started"))?;
+        let cloudflare = self.0.cloudflare.get().ok_or(Error::CloudflareNotStarted)?;
         let publish = async {
             let _execution = cloudflare.operations.lock().await;
             self.ensure_running()?;
@@ -31,17 +27,14 @@ impl Core {
         Ok(tunnel)
     }
 
-    pub(crate) async fn provision_tunnel(
-        &self,
-        context: CallContext,
-    ) -> Result<AssignedTunnel, OperationError> {
+    pub(crate) async fn provision_tunnel(&self, context: CallContext) -> Result<AssignedTunnel> {
         self.assign_tunnel(&context).await
     }
 
     /// Reuse the installation's stored tunnel, or find or create its Cloudflare tunnel and store
     /// it. The installation is authenticated again around each step because the Cloudflare call is
     /// slow.
-    async fn assign_tunnel(&self, context: &CallContext) -> Result<AssignedTunnel, OperationError> {
+    async fn assign_tunnel(&self, context: &CallContext) -> Result<AssignedTunnel> {
         let (installation, stored) = self.stored_tunnel(context).await?;
         if let Some(tunnel) = stored {
             return Ok(tunnel);
@@ -63,12 +56,8 @@ impl Core {
         &self,
         context: &CallContext,
         installation_id: &str,
-    ) -> Result<AssignedTunnel, OperationError> {
-        let cloudflare = self
-            .0
-            .cloudflare
-            .get()
-            .ok_or_else(|| error(ErrorCode::Unavailable, "tunnel_not_provisioned"))?;
+    ) -> Result<AssignedTunnel> {
+        let cloudflare = self.0.cloudflare.get().ok_or(Error::TunnelNotProvisioned)?;
         let _execution = self
             .with_cloudflare_deadline(&context.cancellation, async {
                 Ok(cloudflare.operations.lock().await)
@@ -93,20 +82,20 @@ impl Core {
         context: &CallContext,
         installation_id: &str,
         tunnel: &AssignedTunnel,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let hub = self.0.hub.lock().await;
         if let Err(reason) = self.authenticate_installation(&hub, context).await {
             self.0.store.record_unused_tunnel(tunnel).await?;
             self.0.cloudflare_changed.notify_one();
-            return Err(reason.into());
+            return Err(reason);
         }
-        Ok(self.0.store.assign_tunnel(installation_id, tunnel).await?)
+        self.0.store.assign_tunnel(installation_id, tunnel).await
     }
 
     async fn stored_tunnel(
         &self,
         context: &CallContext,
-    ) -> Result<(Installation, Option<AssignedTunnel>), OperationError> {
+    ) -> Result<(Installation, Option<AssignedTunnel>)> {
         let hub = self.0.hub.lock().await;
         let installation = self.authenticate_installation(&hub, context).await?;
         let tunnel = self.0.store.tunnel(&installation.id).await?;
@@ -118,7 +107,7 @@ impl Core {
     pub(super) async fn delete_unused_tunnels(
         &self,
         retries: &mut BTreeMap<String, retry::Retry>,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let unused = self.0.store.unused_tunnels().await?;
         retries.retain(|id, _| unused.contains(id));
         for id in unused {
@@ -130,15 +119,15 @@ impl Core {
             }
             let outcome = tokio::time::timeout(REQUEST_TIMEOUT, self.delete_unused_tunnel(&id))
                 .await
-                .unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "cloudflare_timeout")));
+                .unwrap_or(Err(Error::CloudflareTimeout));
             match outcome {
                 Ok(()) => {
                     retries.remove(&id);
                     tracing::info!(tunnel_id = id, "Unused tunnel deleted");
                 }
-                Err(e) if e.code == ErrorCode::Internal => return Err(e),
+                Err(e) if e.kind() == Kind::Internal => return Err(e),
                 Err(e) => {
-                    tracing::warn!(tunnel_id = id, reason = %e.reason, "Tunnel deletion will retry");
+                    tracing::warn!(tunnel_id = id, reason = %e, "Tunnel deletion will retry");
                     let retry = retry::Retry::failed(retries.get(&id));
                     retries.insert(id, retry);
                 }
@@ -147,30 +136,29 @@ impl Core {
         Ok(())
     }
 
-    async fn delete_unused_tunnel(&self, id: &str) -> Result<(), OperationError> {
+    async fn delete_unused_tunnel(&self, id: &str) -> Result<()> {
         let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
         let _execution = cloudflare.operations.lock().await;
         if !self.0.store.tunnel_is_unused(id).await? {
             return Ok(());
         }
-        let tunnel_id = Uuid::parse_str(id)
-            .map_err(|_| error(ErrorCode::FailedPrecondition, "tunnel_id_invalid"))?;
+        let tunnel_id = Uuid::parse_str(id).map_err(|_| Error::TunnelIdInvalid)?;
         cloudflare.delete_tunnel(tunnel_id).await?;
-        Ok(self.0.store.forget_tunnel(id).await?)
+        self.0.store.forget_tunnel(id).await
     }
 
     /// Bound Cloudflare I/O by `REQUEST_TIMEOUT`, the call's cancellation and service shutdown.
     async fn with_cloudflare_deadline<T>(
         &self,
         cancellation: &CancellationToken,
-        work: impl Future<Output = Result<T, OperationError>>,
-    ) -> Result<T, OperationError> {
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
         tokio::select! {
             biased;
-            _ = cancellation.cancelled() => Err(error(ErrorCode::Unavailable, "call_cancelled")),
-            _ = self.0.shutdown.cancelled() => Err(error(ErrorCode::Unavailable, "service_stopped")),
+            _ = cancellation.cancelled() => Err(Error::CallCancelled),
+            _ = self.0.shutdown.cancelled() => Err(Error::ServiceStopped),
             result = tokio::time::timeout(REQUEST_TIMEOUT, work) => {
-                result.unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "cloudflare_timeout")))
+                result.unwrap_or(Err(Error::CloudflareTimeout))
             }
         }
     }
@@ -178,7 +166,7 @@ impl Core {
 
 impl CloudflareSync {
     /// Delete the tunnel unless Cloudflare lists it as deleted already.
-    async fn delete_tunnel(&self, id: Uuid) -> Result<(), OperationError> {
+    async fn delete_tunnel(&self, id: Uuid) -> Result<()> {
         if self
             .client
             .tunnel_exists(&self.config.account_id, id)
@@ -196,7 +184,7 @@ impl CloudflareSync {
     async fn find_installation_tunnel(
         &self,
         installation_id: &str,
-    ) -> Result<Option<cloudflare_api::Tunnel>, OperationError> {
+    ) -> Result<Option<cloudflare_api::Tunnel>> {
         let name = format!("waymark-{installation_id}");
         let tunnels = self
             .client
@@ -208,12 +196,12 @@ impl CloudflareSync {
             .filter(|tunnel| tunnel.name.as_deref() == Some(&name));
         let existing = matching.next();
         if matching.next().is_some() {
-            return Err(error(ErrorCode::Unavailable, "cloudflare_tunnel_conflict"));
+            return Err(Error::CloudflareTunnelConflict);
         }
         Ok(existing)
     }
 
-    async fn tunnel(&self, installation_id: &str) -> Result<AssignedTunnel, OperationError> {
+    async fn tunnel(&self, installation_id: &str) -> Result<AssignedTunnel> {
         let tunnel = match self.find_installation_tunnel(installation_id).await? {
             Some(tunnel) => tunnel,
             None => self

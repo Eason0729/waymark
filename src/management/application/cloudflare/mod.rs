@@ -9,13 +9,16 @@ use std::{
     time::Duration,
 };
 
-use crate::protocol::{ErrorCode, OperationError};
 use cloudflare_api::Cloudflare;
 use tokio::sync::{Mutex, Notify};
 use tokio_util::sync::CancellationToken;
 
-use super::{CoreContext, error};
-use crate::management::{CloudflareConfig, Core, persistence::CloudflareWork};
+use super::CoreContext;
+use crate::management::{
+    CloudflareConfig, Core, Kind,
+    error::{Error, Result},
+    persistence::CloudflareWork,
+};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -32,15 +35,12 @@ impl Core {
         &self,
         config: CloudflareConfig,
         client: Cloudflare,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let valid = is_cloudflare_id(&config.account_id)
             && is_cloudflare_id(&config.zone_id)
             && is_proxy_service(&config.proxy_service);
         if !valid {
-            return Err(error(
-                ErrorCode::InvalidArgument,
-                "cloudflare_configuration_invalid",
-            ));
+            return Err(Error::CloudflareConfigurationInvalid);
         }
         self.ensure_running()?;
         self.0
@@ -50,7 +50,7 @@ impl Core {
                 config,
                 operations: Mutex::new(()),
             })
-            .map_err(|_| error(ErrorCode::FailedPrecondition, "cloudflare_already_started"))?;
+            .map_err(|_| Error::CloudflareAlreadyStarted)?;
         self.spawn_task(run_cloudflare(
             Arc::downgrade(&self.0),
             self.0.shutdown.clone(),
@@ -62,10 +62,7 @@ impl Core {
     /// Execute pending Cloudflare work in order. A failed item is retried later with backoff,
     /// and later work for its hostname waits behind it, so it never overtakes it. Work for
     /// other hostnames proceeds.
-    async fn cloudflare_pass(
-        &self,
-        retries: &mut BTreeMap<i64, retry::Retry>,
-    ) -> Result<(), OperationError> {
+    async fn cloudflare_pass(&self, retries: &mut BTreeMap<i64, retry::Retry>) -> Result<()> {
         let mut blocked_hostnames = BTreeSet::new();
         for work in self.0.store.cloudflare_work().await? {
             if blocked_hostnames.contains(&work.hostname) {
@@ -81,14 +78,14 @@ impl Core {
             let outcome =
                 tokio::time::timeout(REQUEST_TIMEOUT, self.execute_cloudflare_work(&work))
                     .await
-                    .unwrap_or_else(|_| Err(error(ErrorCode::Unavailable, "cloudflare_timeout")));
+                    .unwrap_or(Err(Error::CloudflareTimeout));
             match outcome {
                 Ok(()) => {
                     retries.remove(&work.id);
                 }
-                Err(e) if e.code == ErrorCode::Internal => return Err(e),
+                Err(e) if e.kind() == Kind::Internal => return Err(e),
                 Err(e) => {
-                    tracing::warn!(hostname=%work.hostname,reason=%e.reason,"DNS work will retry");
+                    tracing::warn!(hostname=%work.hostname,reason=%e,"DNS work will retry");
                     retries.insert(work.id, retry::Retry::failed(retries.get(&work.id)));
                     blocked_hostnames.insert(work.hostname);
                 }
@@ -100,7 +97,7 @@ impl Core {
     /// Publish or remove the hostname's DNS record if the route still calls for it.
     /// The hub lock covers only that check, so a slow Cloudflare call never delays authentication.
     /// A route change after the check queues later work, which corrects the record.
-    async fn execute_cloudflare_work(&self, work: &CloudflareWork) -> Result<(), OperationError> {
+    async fn execute_cloudflare_work(&self, work: &CloudflareWork) -> Result<()> {
         let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
         let _execution = cloudflare.operations.lock().await;
         let current_tunnel = self
@@ -118,7 +115,7 @@ impl Core {
         if !work.delete && current_tunnel.as_ref() == Some(&work.tunnel_id) {
             cloudflare.publish(&work.hostname, &work.tunnel_id).await?;
         }
-        Ok(self.0.store.finish_cloudflare_work(work.id).await?)
+        self.0.store.finish_cloudflare_work(work.id).await
     }
 }
 
@@ -145,7 +142,7 @@ async fn run_cloudflare(
             result = pass => result,
         };
         if let Err(reason) = outcome {
-            service.fail(reason).await;
+            service.fail(reason.into()).await;
             return;
         }
         // Waiting must not retain the service or its database connection.
@@ -183,7 +180,7 @@ fn is_proxy_service(service: &str) -> bool {
 }
 
 /// Clients see only `cloudflare_unavailable`; the operator log keeps Cloudflare's explanation.
-fn cloudflare_error(cause: cloudflare_api::Error) -> OperationError {
+fn cloudflare_error(cause: cloudflare_api::Error) -> Error {
     tracing::warn!(error = %cause, "Cloudflare API request failed");
-    error(ErrorCode::Unavailable, "cloudflare_unavailable")
+    Error::CloudflareUnavailable
 }

@@ -89,6 +89,17 @@ pub enum Error {
     RouteActive,
     RouteRecentlyOnline,
 
+    // Cloudflare.
+    CloudflareConfigurationInvalid,
+    CloudflareAlreadyStarted,
+    CloudflareNotStarted,
+    CloudflareTimeout,
+    CloudflareUnavailable,
+    CloudflareTunnelConflict,
+    TunnelNotProvisioned,
+    TunnelIdInvalid,
+    DnsRecordConflict,
+
     // OAuth.
     OAuthUrlInvalid,
     OAuthClientInvalid,
@@ -146,6 +157,15 @@ impl Error {
             Self::RouteUnknown => "route_unknown",
             Self::RouteActive => "route_active",
             Self::RouteRecentlyOnline => "route_recently_online",
+            Self::CloudflareConfigurationInvalid => "cloudflare_configuration_invalid",
+            Self::CloudflareAlreadyStarted => "cloudflare_already_started",
+            Self::CloudflareNotStarted => "cloudflare_not_started",
+            Self::CloudflareTimeout => "cloudflare_timeout",
+            Self::CloudflareUnavailable => "cloudflare_unavailable",
+            Self::CloudflareTunnelConflict => "cloudflare_tunnel_conflict",
+            Self::TunnelNotProvisioned => "tunnel_not_provisioned",
+            Self::TunnelIdInvalid => "tunnel_id_invalid",
+            Self::DnsRecordConflict => "dns_record_conflict",
             Self::OAuthUrlInvalid => "oauth_url_invalid",
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
@@ -166,6 +186,7 @@ impl Error {
             | Self::AuthenticationPolicyInvalid
             | Self::LabelInvalid
             | Self::LabelReserved
+            | Self::CloudflareConfigurationInvalid
             | Self::OAuthUrlInvalid
             | Self::OAuthClientInvalid
             | Self::OAuthRedirectInvalid
@@ -190,7 +211,10 @@ impl Error {
             | Self::InstallationRecentlyConnected
             | Self::RequestIdReused
             | Self::RouteActive
-            | Self::RouteRecentlyOnline => Kind::FailedPrecondition,
+            | Self::RouteRecentlyOnline
+            | Self::CloudflareAlreadyStarted
+            | Self::TunnelIdInvalid
+            | Self::DnsRecordConflict => Kind::FailedPrecondition,
             Self::HostnameUsed | Self::LabelUsed | Self::LabelUsedByCore => Kind::AlreadyExists,
             Self::ConnectionReplaced => Kind::Aborted,
             Self::AuthenticationLimit => Kind::ResourceExhausted,
@@ -199,6 +223,11 @@ impl Error {
             | Self::ConnectionExpired
             | Self::ConnectionClosed
             | Self::CallCancelled
+            | Self::CloudflareNotStarted
+            | Self::CloudflareTimeout
+            | Self::CloudflareUnavailable
+            | Self::CloudflareTunnelConflict
+            | Self::TunnelNotProvisioned
             | Self::OAuthMetadataUnavailable => Kind::Unavailable,
             Self::StorageFailure
             | Self::BackgroundTaskFailed

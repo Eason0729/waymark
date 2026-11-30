@@ -15,13 +15,8 @@ fn matches(record: &DnsRecord, hostname: &str, tunnel: &str) -> bool {
 }
 
 impl CloudflareSync {
-    pub(super) async fn publish(
-        &self,
-        hostname: &str,
-        tunnel_id: &str,
-    ) -> Result<(), OperationError> {
-        let tunnel = Uuid::parse_str(tunnel_id)
-            .map_err(|_| error(ErrorCode::FailedPrecondition, "tunnel_id_invalid"))?;
+    pub(super) async fn publish(&self, hostname: &str, tunnel_id: &str) -> Result<()> {
+        let tunnel = Uuid::parse_str(tunnel_id).map_err(|_| Error::TunnelIdInvalid)?;
         // Repeating a configuration write has the same effect as the original write.
         self.client
             .replace_http_service(&self.config.account_id, tunnel, &self.config.proxy_service)
@@ -49,15 +44,11 @@ impl CloudflareSync {
                     .map_err(cloudflare_error)?;
                 Ok(())
             }
-            None => Err(error(ErrorCode::FailedPrecondition, "dns_record_conflict")),
+            None => Err(Error::DnsRecordConflict),
         }
     }
 
-    pub(super) async fn remove(
-        &self,
-        hostname: &str,
-        tunnel_id: &str,
-    ) -> Result<(), OperationError> {
+    pub(super) async fn remove(&self, hostname: &str, tunnel_id: &str) -> Result<()> {
         let records = self
             .client
             .dns_records(&self.config.zone_id, Some(hostname))

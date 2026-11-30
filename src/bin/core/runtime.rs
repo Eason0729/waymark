@@ -205,7 +205,7 @@ where
     };
     core.start_cloudflare(cloudflare_config, cloudflare)
         .await
-        .map_err(|error| io::Error::other(error.reason))?;
+        .map_err(io::Error::other)?;
     let access_token = core
         .bootstrap_local("Core", None)
         .await
@@ -386,17 +386,17 @@ where
             Ok(tunnel) => break tunnel,
             Err(error)
                 if matches!(
-                    error.code,
-                    waymark::protocol::ErrorCode::Unavailable
-                        | waymark::protocol::ErrorCode::ResourceExhausted
+                    error.kind(),
+                    waymark::management::Kind::Unavailable
+                        | waymark::management::Kind::ResourceExhausted
                 ) =>
             {
                 tracing::warn!(
-                    reason = %error.reason,
+                    reason = %error,
                     "Cloudflare provisioning unavailable; retrying"
                 );
             }
-            Err(error) => return Err(io::Error::other(error.reason)),
+            Err(error) => return Err(io::Error::other(error)),
         }
         tokio::select! {
             biased;
