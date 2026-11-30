@@ -8,7 +8,6 @@ use std::{
     io::{self, Write},
     os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
     path::PathBuf,
-    time::Duration,
 };
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
@@ -23,8 +22,6 @@ use waymark::protocol::InstallationAccessToken;
 /// Files in Core's state directory.
 const LOCK: &str = "core.lock";
 const SOCKET: &str = "core.sock";
-/// Delay before restarting a failed tunnel connector.
-const CONNECTOR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 pub(crate) const DATABASE: &str = "core.db";
 pub(crate) const ENCRYPTION_KEY: &str = "encryption.key";
 
@@ -237,7 +234,6 @@ where
             network_core,
             access_token,
             service,
-            CONNECTOR_RETRY,
             network_stop,
             start_connector,
         )
@@ -353,40 +349,21 @@ async fn run_tunnel_connector<F>(
     core: Core,
     local: InstallationAccessToken,
     service: String,
-    retry: Duration,
     stop: CancellationToken,
     start_connector: F,
 ) -> io::Result<()>
 where
     F: FnOnce(ConnectorConfig, CancellationToken) -> BoxFuture<'static, io::Result<()>>,
 {
-    let tunnel = loop {
-        let result = tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Ok(()),
-            result = core.management_tunnel(&local) => result,
-        };
-        match result {
-            Ok(tunnel) => break tunnel,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    waymark::management::Kind::Unavailable
-                        | waymark::management::Kind::ResourceExhausted
-                ) =>
-            {
-                tracing::warn!(
-                    reason = %error,
-                    "Cloudflare provisioning unavailable; retrying"
-                );
-            }
-            Err(error) => return Err(io::Error::other(error)),
-        }
-        tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Ok(()),
-            _ = tokio::time::sleep(retry) => (),
-        }
+    let (core, local) = (&core, &local);
+    let request =
+        waymark::interconnect::retry_transient(&stop, "tunnel request", move || async move {
+            core.management_tunnel(local)
+                .await
+                .map_err(waymark::protocol::OperationError::from)
+        });
+    let Some(tunnel) = request.await.transpose().map_err(io::Error::other)? else {
+        return Ok(());
     };
     start_connector(
         ConnectorConfig {

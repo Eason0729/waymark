@@ -231,7 +231,7 @@ impl ProxyRunner {
                 biased;
                 _ = cancellation.cancelled() => return Ok(()),
                 _ = self.inner.closed.cancelled() => return Ok(()),
-                _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => (),
+                _ = tokio::time::sleep(crate::interconnect::RETRY_DELAY) => (),
             }
         }
     }
