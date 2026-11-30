@@ -5,7 +5,7 @@ use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
     ExprTrait, FromQueryResult, IntoActiveModel, PaginatorTrait, QueryFilter, Set, Statement,
-    sea_query::{Expr, Query},
+    sea_query::Expr,
 };
 use subtle::ConstantTimeEq;
 
@@ -308,23 +308,6 @@ impl Tx {
             .await
             .map_err(failed)?
             > 0)
-    }
-
-    pub(crate) async fn enabled_administrator_count(&self) -> Result<u64> {
-        user::Entity::find()
-            .filter(user::Column::Enabled.eq(true))
-            .filter(user::Column::Admin.eq(true))
-            .filter(
-                user::Column::Id.in_subquery(
-                    Query::select()
-                        .column(account_authentication::Column::UserId)
-                        .from(account_authentication::Entity)
-                        .to_owned(),
-                ),
-            )
-            .count(&self.0)
-            .await
-            .map_err(failed)
     }
 
     pub(crate) async fn insert_account(&self, account: &Account) -> Result<()> {

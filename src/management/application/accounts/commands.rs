@@ -13,7 +13,7 @@ use crate::management::{
         new_id,
     },
     authentication::*,
-    domain::account::Account,
+    domain::account::{Account, check_keeps_an_administrator},
     persistence::{Table, TotpEnrollmentRecord, Tx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -83,10 +83,12 @@ impl Core {
         let mut account = tx.existing_account(user_id).await?;
         let enabled = !disabled.unwrap_or(!account.enabled);
         let admin = admin.unwrap_or(account.admin);
-        let loses_administration = account.enabled && account.admin && (!enabled || !admin);
-        if loses_administration && tx.enabled_administrator_count().await? == 1 {
-            return Err(Error::LastEnabledAdministrator);
-        }
+        let changed = Account {
+            enabled,
+            admin,
+            ..account.clone()
+        };
+        check_keeps_an_administrator(&tx.accounts().await?, user_id, Some(&changed))?;
         if account.enabled != enabled || account.admin != admin {
             account.revision += 1;
         }
@@ -107,12 +109,10 @@ impl Core {
     pub async fn delete_user(&self, dashboard_token: &str, user_id: &str) -> Result<()> {
         let admitted = self.admit(dashboard_token, ADMINISTRATOR).await?;
         let tx = &admitted.write.tx;
-        let Some(account) = tx.account(user_id).await? else {
+        if tx.account(user_id).await?.is_none() {
             return Ok(());
-        };
-        if account.enabled && account.admin && tx.enabled_administrator_count().await? == 1 {
-            return Err(Error::LastEnabledAdministrator);
         }
+        check_keeps_an_administrator(&tx.accounts().await?, user_id, None)?;
         tx.delete_account(user_id).await?;
         admitted.write.commit().await
     }
