@@ -1,12 +1,3 @@
-/// A route: one DNS label under the zone, owned by the installation that added it first.
-#[derive(Clone)]
-pub(crate) struct RouteRecord {
-    pub id: String,
-    /// `{label}.{zone}`, the DNS record Core manages for the route.
-    pub hostname: String,
-    pub installation_id: String,
-    pub tunnel_id: String,
-}
 /// An installation's Cloudflare tunnel and the connector credential returned by `GetTunnel`.
 #[derive(Clone, Debug)]
 pub struct AssignedTunnel {

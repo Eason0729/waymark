@@ -6,7 +6,7 @@ mod mapping;
 mod migrations;
 mod records;
 mod refresh;
-use crate::management::domain::installation::Installation;
+use crate::management::domain::{installation::Installation, route::Route};
 use crate::management::error::{Error, Result};
 use crate::protocol::InstallationAccessToken;
 pub(crate) use authentication::*;
@@ -116,7 +116,7 @@ impl Tx {
         self.0.commit().await.map_err(storage_error)
     }
 
-    pub(crate) async fn routes(&self) -> Result<Vec<RouteRecord>> {
+    pub(crate) async fn routes(&self) -> Result<Vec<Route>> {
         Ok(route::Entity::find()
             .all(&self.0)
             .await
@@ -296,7 +296,7 @@ impl Tx {
     }
 
     /// Save a route and queue its DNS record when it is new or moved to another tunnel.
-    pub(crate) async fn save_route(&self, route: &RouteRecord, tunnel_changed: bool) -> Result<()> {
+    pub(crate) async fn save_route(&self, route: &Route, tunnel_changed: bool) -> Result<()> {
         let model = route::ActiveModel {
             id: Set(route.id.clone()),
             hostname: Set(route.hostname.clone()),
@@ -328,7 +328,7 @@ impl Tx {
     }
 
     /// Delete a route and queue the removal of its DNS record.
-    pub(crate) async fn delete_route(&self, route: &RouteRecord) -> Result<()> {
+    pub(crate) async fn delete_route(&self, route: &Route) -> Result<()> {
         route::Entity::delete_by_id(&route.id)
             .exec(&self.0)
             .await

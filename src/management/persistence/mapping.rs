@@ -4,7 +4,7 @@
 use sea_orm::{DbErr, Set};
 
 use super::entities::*;
-use crate::management::domain::installation::Installation;
+use crate::management::domain::{installation::Installation, route::Route};
 
 fn invalid(field: &str) -> DbErr {
     DbErr::Type(format!("invalid persisted {field}"))
@@ -80,8 +80,8 @@ pub(super) fn tunnel_active(value: &super::AssignedTunnel) -> tunnel::ActiveMode
     }
 }
 
-pub(super) fn route(model: route::Model) -> super::RouteRecord {
-    super::RouteRecord {
+pub(super) fn route(model: route::Model) -> Route {
+    Route {
         id: model.id,
         hostname: model.hostname,
         installation_id: model.installation_id,

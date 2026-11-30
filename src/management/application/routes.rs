@@ -6,17 +6,21 @@ use super::{
 };
 use crate::management::{
     Core, RouteDetails,
+    domain::route::Route,
     error::{Error, Result},
-    persistence::RouteRecord,
 };
-use crate::protocol::{CallContext, Route, validation};
+use crate::protocol::{CallContext, validation};
 use tokio::time::Instant;
 impl Core {
     /// Add a route for the installation's label. Core serializes route writes:
     /// - the same installation adding its label again changes nothing;
     /// - another installation's label stays theirs (`ALREADY_EXISTS`), unless Core claims it;
     /// - Core's own label is kept against every other installation.
-    pub(crate) async fn record_route(&self, context: CallContext, input: Route) -> Result<()> {
+    pub(crate) async fn record_route(
+        &self,
+        context: CallContext,
+        input: crate::protocol::Route,
+    ) -> Result<()> {
         validation::label(&input.label).map_err(|_| Error::LabelInvalid)?;
         let hostname = format!("{}.{}", input.label, self.0.config.zone);
         if hostname == self.0.config.hostname {
@@ -62,13 +66,13 @@ impl Core {
                     previous_owner = existing.installation_id,
                     "Core took over a route"
                 );
-                RouteRecord {
+                Route {
                     installation_id: installation.id,
                     tunnel_id: tunnel.id,
                     ..existing.clone()
                 }
             }
-            None => RouteRecord {
+            None => Route {
                 id: new_id(),
                 hostname,
                 installation_id: installation.id,
@@ -81,7 +85,7 @@ impl Core {
         Ok(())
     }
 
-    async fn save_route(&self, write: Write<'_>, route: RouteRecord) -> Result<()> {
+    async fn save_route(&self, write: Write<'_>, route: Route) -> Result<()> {
         let previous = write.hub.routes.get(&route.id);
         let tunnel_changed = previous.is_some_and(|p| p.tunnel_id != route.tunnel_id);
         write.tx.save_route(&route, tunnel_changed).await?;
@@ -172,11 +176,11 @@ fn can_add_route(
     Err(error)
 }
 
-fn known_route<'a>(hub: &'a InterconnectHub, id: &str) -> Result<&'a RouteRecord> {
+fn known_route<'a>(hub: &'a InterconnectHub, id: &str) -> Result<&'a Route> {
     hub.routes.get(id).ok_or(Error::RouteUnknown)
 }
 
-fn route_details(hub: &InterconnectHub, route: &RouteRecord) -> RouteDetails {
+fn route_details(hub: &InterconnectHub, route: &Route) -> RouteDetails {
     RouteDetails {
         id: route.id.clone(),
         hostname: route.hostname.clone(),

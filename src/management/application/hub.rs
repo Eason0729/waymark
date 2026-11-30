@@ -1,8 +1,7 @@
 //! Interconnect hub: the routes Core serves and each installation's live `Connect` session.
 //! Core holds the hub's mutex to order a route write with the activity it depends on.
-use crate::management::domain::installation::Installation;
+use crate::management::domain::{installation::Installation, route::Route};
 use crate::management::error::Error;
-use crate::management::persistence::RouteRecord;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -36,7 +35,7 @@ pub(crate) struct InterconnectConnection {
 
 pub(crate) struct InterconnectHub {
     /// Routes by route ID, mirrored from persistence.
-    pub routes: BTreeMap<String, RouteRecord>,
+    pub routes: BTreeMap<String, Route>,
     /// The current Interconnect session of each installation, by installation ID.
     pub sessions: BTreeMap<String, InterconnectSession>,
     pub connections: BTreeMap<String, InterconnectConnection>,
@@ -47,7 +46,7 @@ pub(crate) struct InterconnectHub {
     started_at: Instant,
 }
 impl InterconnectHub {
-    pub fn new(routes: BTreeMap<String, RouteRecord>) -> Self {
+    pub fn new(routes: BTreeMap<String, Route>) -> Self {
         // Retained routes get a full offline window after restart.
         let offline_since = routes
             .keys()
@@ -64,14 +63,14 @@ impl InterconnectHub {
     }
 
     /// A route is active when its installation's current session reports its label.
-    pub fn is_active(&self, route: &RouteRecord) -> bool {
+    pub fn is_active(&self, route: &Route) -> bool {
         self.sessions
             .get(&route.installation_id)
             .filter(|session| !session.cancel.is_cancelled())
             .is_some_and(|session| session.active_hostnames.contains(&route.hostname))
     }
 
-    pub fn route_by_hostname(&self, hostname: &str) -> Option<&RouteRecord> {
+    pub fn route_by_hostname(&self, hostname: &str) -> Option<&Route> {
         self.routes
             .values()
             .find(|route| route.hostname == hostname)
