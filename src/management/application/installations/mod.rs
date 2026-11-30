@@ -8,7 +8,7 @@ use super::{
 };
 use crate::management::{
     Core, InstallationAccessToken,
-    domain::installation::Installation,
+    domain::installation::{self, Installation},
     error::{Error, Result},
     persistence::Tx,
 };
@@ -178,12 +178,7 @@ impl Core {
             .installation_by_access_token(&Sha256::digest(secret.as_bytes()))
             .await?
             .ok_or(Error::AccessTokenInvalid)?;
-        if installation.revoked {
-            return Err(Error::AccessTokenRevoked);
-        }
-        if expires_at.is_some_and(|expiry| expiry <= at) {
-            return Err(Error::AccessTokenExpired);
-        }
+        installation::check_access_token(&installation, expires_at, at)?;
         Ok((installation, expires_at))
     }
 }
