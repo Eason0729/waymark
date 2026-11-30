@@ -251,8 +251,9 @@ impl ProxyRunner {
         result
     }
 
-    /// Serve the local proxy through the tunnel assigned by Core.
-    /// Cancellation stops the listener, Interconnect session, and embedded connector together.
+    /// Serve the local proxy through the tunnel assigned by Core, asking for the tunnel again
+    /// while that fails transiently. Cancellation stops the listener, Interconnect session, and
+    /// embedded connector together.
     pub async fn run_with_tunnel(
         self,
         cancellation: CancellationToken,
@@ -287,11 +288,17 @@ impl ProxyRunner {
         let address = listener
             .local_addr()
             .map_err(|_| OperationError::new(ErrorCode::Unavailable, "proxy_listener_failed"))?;
-        let (connection, tunnel) = tokio::select! {
+        let (this, stop_ref) = (&self, &stop);
+        let request = crate::interconnect::retry_transient(&cancellation, "tunnel request", || {
+            this.open_with_tunnel(stop_ref)
+        });
+        let opened = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return Ok(()),
-            _ = self.inner.closed.cancelled() => return Ok(()),
-            result = self.open_with_tunnel(&stop) => result?,
+            _ = self.inner.closed.cancelled() => None,
+            result = request => result.transpose()?,
+        };
+        let Some((connection, tunnel)) = opened else {
+            return Ok(());
         };
         let proxy = Proxy {
             inner: self.inner.clone(),
