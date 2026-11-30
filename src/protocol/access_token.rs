@@ -2,6 +2,7 @@ use std::fmt;
 
 /// Installation ID, opaque Interconnect access token and its expiry.
 /// Debug omits the access token.
+#[derive(Clone)]
 pub struct InstallationAccessToken {
     pub installation_id: String,
     pub access_token: String,

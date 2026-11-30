@@ -2,17 +2,20 @@
 //! A tunnel nothing uses any more, after its installation was deleted, is deleted at Cloudflare.
 use super::*;
 use crate::management::{domain::installation::Installation, persistence::AssignedTunnel};
-use crate::protocol::CallContext;
+use crate::protocol::{CallContext, InstallationAccessToken};
 use std::future::Future;
 use uuid::Uuid;
 
 impl Core {
-    /// Prepare Core's assigned tunnel and reserved management hostname before serving publicly.
-    /// Restart reconciles the same assignment and DNS record after an interrupted write.
-    pub async fn management_tunnel(&self) -> Result<AssignedTunnel> {
-        let access_token = self.bootstrap_local("Core", None).await?;
+    /// Prepare the tunnel of Core's own installation, `local`, and the reserved management
+    /// hostname before serving publicly. Restart reconciles the same assignment and DNS record
+    /// after an interrupted write.
+    pub async fn management_tunnel(
+        &self,
+        local: &InstallationAccessToken,
+    ) -> Result<AssignedTunnel> {
         let tunnel = self
-            .provision_tunnel(CallContext::with_access_token(access_token.access_token))
+            .provision_tunnel(CallContext::with_access_token(local.access_token.as_str()))
             .await?;
         let cloudflare = self.0.cloudflare.get().ok_or(Error::CloudflareNotStarted)?;
         let publish = async {

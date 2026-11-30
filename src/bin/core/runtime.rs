@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use waymark::management::{CloudflareConfig, Core, authentication::EncryptionKey};
 use waymark::program::private_directory;
+use waymark::protocol::InstallationAccessToken;
 
 /// Files in Core's state directory.
 const LOCK: &str = "core.lock";
@@ -209,7 +210,7 @@ where
         .await
         .map_err(io::Error::other)?;
     let (runner, proxy, source) = waymark::proxy::ProxyRunner::new(
-        core.in_process_client(access_token),
+        core.in_process_client(access_token.clone()),
         core.rate_limiter(),
         waymark::proxy::ProxyConfig {
             management_hostname: config.core.hostname.clone(),
@@ -241,6 +242,7 @@ where
     tasks.spawn(async move {
         run_tunnel_connector(
             network_core,
+            access_token,
             service,
             CONNECTOR_RETRY,
             network_stop,
@@ -363,6 +365,7 @@ async fn drain(mut tasks: ComponentTasks) -> io::Result<()> {
 
 async fn run_tunnel_connector<F>(
     core: Core,
+    local: InstallationAccessToken,
     service: String,
     retry: Duration,
     stop: CancellationToken,
@@ -375,7 +378,7 @@ where
         let result = tokio::select! {
             biased;
             _ = stop.cancelled() => return Ok(()),
-            result = core.management_tunnel() => result,
+            result = core.management_tunnel(&local) => result,
         };
         match result {
             Ok(tunnel) => break tunnel,
