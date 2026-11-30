@@ -17,12 +17,6 @@ impl ServiceConfig {
         waymark::protocol::validation::label(&self.label).map_err(io::Error::other)?;
         waymark::protocol::validation::paths(std::slice::from_ref(&self.path))
             .map_err(io::Error::other)?;
-        match &self.authorization {
-            Authorization::NamedUser(name) | Authorization::McpUser(name) if name.is_empty() => {
-                return Err(io::Error::other("authorization user must not be empty"));
-            }
-            _ => (),
-        }
         match &self.backend {
             Backend::Port(0) => Err(io::Error::other("service port must be nonzero")),
             Backend::Socket(path) if !path.is_absolute() => {

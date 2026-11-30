@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 /// A `waymark.auth` value.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Authorization {
     Public,
     User,
@@ -44,6 +45,32 @@ impl std::str::FromStr for Authorization {
         })
     }
 }
+impl std::fmt::Display for Authorization {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Public => f.write_str("public"),
+            Self::User => f.write_str("user"),
+            Self::Admin => f.write_str("admin"),
+            Self::NamedUser(name) => write!(f, "user:{name}"),
+            Self::OptionalUser => f.write_str("optional-user"),
+            Self::Mcp => f.write_str("mcp"),
+            Self::McpAdmin => f.write_str("mcp:admin"),
+            Self::McpUser(name) => write!(f, "mcp:user:{name}"),
+        }
+    }
+}
+impl TryFrom<String> for Authorization {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+impl From<Authorization> for String {
+    fn from(authorization: Authorization) -> Self {
+        authorization.to_string()
+    }
+}
+
 /// Why a request or stream is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthorizationError {
@@ -416,7 +443,36 @@ mod tests {
             assert_eq!(
                 rule.decide(credential, "app"),
                 expected,
-                "{rule:?} {credential:?}"
+                "{rule} {credential:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn text_format_round_trips_and_rejects_empty_names() {
+        for text in [
+            "public",
+            "user",
+            "admin",
+            "user:bob",
+            "optional-user",
+            "mcp",
+            "mcp:admin",
+            "mcp:user:bob",
+        ] {
+            let rule: Authorization = text.parse().unwrap();
+            assert_eq!(rule.to_string(), text);
+            let json = serde_json::to_string(&rule).unwrap();
+            assert_eq!(json, format!("\"{text}\""));
+            assert_eq!(serde_json::from_str::<Authorization>(&json).unwrap(), rule);
+        }
+        for text in ["", "user:", "mcp:user:", "Public", "\"NamedUser\""] {
+            assert!(text.parse::<Authorization>().is_err(), "{text}");
+        }
+        for json in [r#""user:""#, r#"{"NamedUser":""}"#, r#""Public""#] {
+            assert!(
+                serde_json::from_str::<Authorization>(json).is_err(),
+                "{json}"
             );
         }
     }
