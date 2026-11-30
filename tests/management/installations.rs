@@ -353,7 +353,7 @@ async fn refresh_issues_the_installation_secret_and_each_upgrade_proves_it() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(4)).await;
     tokio::time::resume();
-    let interconnect = waymark::interconnect::router(f.core.clone(), f.core.rate_limiter());
+    let interconnect = waymark::management::http::router(f.core.clone());
     let access_token = installations[0].access_token.as_str();
     let response = interconnect
         .clone()
@@ -1024,7 +1024,7 @@ async fn websocket_closes_when_its_access_token_expires_or_is_revoked() {
         let address = listener.local_addr().unwrap();
         let stop = CancellationToken::new();
         let stopped = stop.clone();
-        let router = waymark::interconnect::router(f.core.clone(), f.core.rate_limiter());
+        let router = waymark::management::http::router(f.core.clone());
         let server = tokio::spawn(async move {
             axum::serve(
                 listener,

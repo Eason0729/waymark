@@ -95,8 +95,8 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
     let attempted = Arc::new(tokio::sync::Notify::new());
     let counter = attempts.clone();
     let notification = attempted.clone();
-    let router = waymark::interconnect::router(core.clone(), core.rate_limiter()).layer(
-        middleware::from_fn(move |_: Request, _: Next| {
+    let router = waymark::management::http::router(core.clone()).layer(middleware::from_fn(
+        move |_: Request, _: Next| {
             let counter = counter.clone();
             let notification = notification.clone();
             async move {
@@ -104,8 +104,8 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
                 notification.notify_one();
                 std::future::pending::<axum::response::Response>().await
             }
-        }),
-    );
+        },
+    ));
     let server = tokio::spawn(async move {
         axum::serve(
             listener,

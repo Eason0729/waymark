@@ -66,43 +66,38 @@ struct Requests {
 
 /// Core's HTTP and Interconnect routes as reached through `origin`, counting `requests`.
 fn router(core: &Core, origin: String, requests: Requests) -> axum::Router {
-    waymark::management::http::router(core.clone())
-        .merge(waymark::interconnect::router(
-            core.clone(),
-            core.rate_limiter(),
-        ))
-        .layer(middleware::from_fn(
-            move |mut request: Request, next: Next| {
-                let requests = requests.clone();
-                let origin = origin.clone();
-                async move {
-                    let path = request.uri().path().to_owned();
-                    if path == "/interconnect" {
-                        requests.upgrades.fetch_add(1, Ordering::SeqCst);
-                    }
-                    if path == "/interconnect/refresh" {
-                        requests.refreshes.fetch_add(1, Ordering::SeqCst);
-                    }
-                    request
-                        .headers_mut()
-                        .insert(header::HOST, "login.example.test".parse().unwrap());
-                    let response = next.run(request).await;
-                    if path != "/interconnect/install" {
-                        return response;
-                    }
-                    let (mut parts, body) = response.into_parts();
-                    let mut value: Value =
-                        serde_json::from_slice(&to_bytes(body, 16384).await.unwrap()).unwrap();
-                    value["url"] = value["url"]
-                        .as_str()
-                        .unwrap()
-                        .replace("https://login.example.test", &origin)
-                        .into();
-                    parts.headers.remove(header::CONTENT_LENGTH);
-                    Response::from_parts(parts, Body::from(serde_json::to_vec(&value).unwrap()))
+    waymark::management::http::router(core.clone()).layer(middleware::from_fn(
+        move |mut request: Request, next: Next| {
+            let requests = requests.clone();
+            let origin = origin.clone();
+            async move {
+                let path = request.uri().path().to_owned();
+                if path == "/interconnect" {
+                    requests.upgrades.fetch_add(1, Ordering::SeqCst);
                 }
-            },
-        ))
+                if path == "/interconnect/refresh" {
+                    requests.refreshes.fetch_add(1, Ordering::SeqCst);
+                }
+                request
+                    .headers_mut()
+                    .insert(header::HOST, "login.example.test".parse().unwrap());
+                let response = next.run(request).await;
+                if path != "/interconnect/install" {
+                    return response;
+                }
+                let (mut parts, body) = response.into_parts();
+                let mut value: Value =
+                    serde_json::from_slice(&to_bytes(body, 16384).await.unwrap()).unwrap();
+                value["url"] = value["url"]
+                    .as_str()
+                    .unwrap()
+                    .replace("https://login.example.test", &origin)
+                    .into();
+                parts.headers.remove(header::CONTENT_LENGTH);
+                Response::from_parts(parts, Body::from(serde_json::to_vec(&value).unwrap()))
+            }
+        },
+    ))
 }
 
 /// Install a client at `state_path` through Core's approval flow.

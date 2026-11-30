@@ -186,7 +186,7 @@ async fn websocket_client_preserves_the_interconnect_contract() {
     let address = listener.local_addr().unwrap();
     let stop = CancellationToken::new();
     let stopped = stop.clone();
-    let router = waymark::interconnect::router(f.core.clone(), f.core.rate_limiter());
+    let router = waymark::management::http::router(f.core.clone());
     let task = tokio::spawn(async move {
         axum::serve(
             listener,

@@ -19,10 +19,7 @@ pub(crate) fn router(core: Core) -> Router {
             "embedded dashboard assets are missing; run `just dashboard-build` and rebuild core"
         );
     }
-    let api = waymark::management::http::router(core.clone()).merge(waymark::interconnect::router(
-        core.clone(),
-        core.rate_limiter(),
-    ));
+    let api = waymark::management::http::router(core.clone());
     waymark::management::http::frontend(core, api, |path| {
         Dashboard::get(path).map(|file| Bytes::from_static(file.data()))
     })

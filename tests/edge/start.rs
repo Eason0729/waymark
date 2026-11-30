@@ -53,8 +53,8 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
     let held = Arc::new(tokio::sync::Notify::new());
     let hold_request = hold.clone();
     let waiting = held.clone();
-    let router = waymark::interconnect::router(core.clone(), core.rate_limiter()).layer(
-        middleware::from_fn(move |request: Request, next: Next| {
+    let router = waymark::management::http::router(core.clone()).layer(middleware::from_fn(
+        move |request: Request, next: Next| {
             let hold = hold_request.clone();
             let held = waiting.clone();
             async move {
@@ -64,8 +64,8 @@ async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_terminati
                 }
                 next.run(request).await
             }
-        }),
-    );
+        },
+    ));
     let server = tokio::spawn(async move {
         axum::serve(
             listener,

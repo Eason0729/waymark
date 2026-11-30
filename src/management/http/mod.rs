@@ -203,7 +203,8 @@ pub(super) async fn limited(
         .await;
     result.map(|body| permit.response_body(body))
 }
-/// Dashboard and Interconnect installation HTTP APIs. Configure authentication before serving requests.
+/// Dashboard, installation and Interconnect HTTP APIs. Configure authentication before serving
+/// requests.
 pub fn router(service: Core) -> Router {
     let dashboard = Router::new()
         .route(
@@ -269,6 +270,10 @@ pub fn router(service: Core) -> Router {
         .with_state(service.clone());
     dashboard
         .merge(installations::router(service.clone()))
+        .merge(crate::interconnect::router(
+            service.clone(),
+            service.rate_limiter(),
+        ))
         .merge(oauth::router(service))
 }
 #[derive(serde::Deserialize)]
