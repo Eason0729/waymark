@@ -134,13 +134,14 @@ impl CacheContents {
         if authentication.expires <= Instant::now() {
             return Err(AuthenticationError::Invalid);
         }
+        // A reply that arrived too late may already be revoked.
+        if authentication.reusable_until <= Instant::now() {
+            return Err(AuthenticationError::Unavailable);
+        }
         self.remember(key, &authentication);
         Ok(Some(authentication))
     }
     fn remember(&mut self, key: [u8; 32], authentication: &CachedAuthentication) {
-        if authentication.reusable_until <= Instant::now() {
-            return;
-        }
         if self.entries.len() >= CACHE_CAPACITY {
             self.entries
                 .retain(|_, v| v.reusable_until > Instant::now());

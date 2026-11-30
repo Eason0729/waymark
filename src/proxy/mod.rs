@@ -354,14 +354,6 @@ impl Proxy {
             .map_err(|e| Box::new(e.response()))?;
         let user = match route.rule().decide(credential, &route.label) {
             Decision::Anonymous => None,
-            Decision::Allow { .. } if matches!(&result, Some(Ok(a)) if a.reusable_until <= tokio::time::Instant::now()) =>
-            {
-                return Err(Box::new(self.denied(
-                    route,
-                    request_uri,
-                    AuthorizationError::Unavailable,
-                )));
-            }
             Decision::Allow { user } => user.cloned(),
             Decision::Deny(error) => return Err(Box::new(self.denied(route, request_uri, error))),
         };

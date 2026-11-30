@@ -284,9 +284,6 @@ impl StreamGate {
             // The next connection authenticates the stream again.
             return ControlFlow::Continue(());
         }
-        if matches!(&result, Ok(a) if a.reusable_until <= Instant::now()) {
-            return ControlFlow::Break(AuthorizationError::Unavailable);
-        }
         let decision = reauthentication
             .rule
             .decide(Credential::from(&result), &reauthentication.label);
