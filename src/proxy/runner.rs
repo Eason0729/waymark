@@ -106,7 +106,7 @@ impl ProxyRunner {
         }
         let request = call_context(cancel.clone()).request(Route {
             label: label.to_owned(),
-        })?;
+        });
         rpc.add_route(request).await.map_err(OperationError::from)?;
         self.accepted.insert(label.to_owned());
         Ok(())
@@ -157,7 +157,7 @@ impl ProxyRunner {
         let closed = connection.closed.cancelled_owned();
         tokio::pin!(closed);
         let mut service = connection.client;
-        let request = call_context(cancel.clone()).request(ReceiverStream::new(receiver))?;
+        let request = call_context(cancel.clone()).request(ReceiverStream::new(receiver));
         let mut rpc = service.clone();
         let connect = async move { rpc.connect(request).await };
         tokio::pin!(connect);
@@ -375,7 +375,7 @@ impl ProxyRunner {
         stop: &CancellationToken,
     ) -> Result<(crate::interconnect::Connection, Tunnel), OperationError> {
         let mut connection = self.connector.open().await?;
-        let request = call_context(stop.child_token()).request(())?;
+        let request = call_context(stop.child_token()).request(());
         let tunnel = connection.client.get_tunnel(request).await?.into_inner();
         Ok((connection, tunnel))
     }

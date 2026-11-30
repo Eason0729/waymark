@@ -29,7 +29,7 @@ impl Interconnect for Api {
         &self,
         request: tonic::Request<Token>,
     ) -> Result<tonic::Response<Authentication>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         Ok(tonic::Response::new(Authentication {
             identity: Some(authentication::Identity::User(User {
                 name: context.access_token.unwrap_or_default(),

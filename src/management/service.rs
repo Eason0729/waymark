@@ -35,7 +35,7 @@ impl Interconnect for Core {
         &self,
         request: tonic::Request<()>,
     ) -> Result<tonic::Response<Tunnel>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         let tunnel = self.provision_tunnel(context).await?;
         Ok(tonic::Response::new(Tunnel {
             token: tunnel.token,
@@ -45,7 +45,7 @@ impl Interconnect for Core {
         &self,
         request: tonic::Request<Route>,
     ) -> Result<tonic::Response<()>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         self.record_route(context, request.into_inner()).await?;
         Ok(tonic::Response::new(()))
     }
@@ -53,7 +53,7 @@ impl Interconnect for Core {
         &self,
         request: tonic::Request<tonic::Streaming<Labels>>,
     ) -> Result<tonic::Response<()>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         let input = request
             .into_inner()
             .map(|value| value.map_err(OperationError::from));
@@ -64,7 +64,7 @@ impl Interconnect for Core {
         &self,
         request: tonic::Request<Token>,
     ) -> Result<tonic::Response<Authentication>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         let output = self
             .authenticate_token(context, request.into_inner())
             .await?;
@@ -74,7 +74,7 @@ impl Interconnect for Core {
         &self,
         request: tonic::Request<Token>,
     ) -> Result<tonic::Response<()>, tonic::Status> {
-        let context = CallContext::from_request(&request)?;
+        let context = CallContext::from_request(&request);
         self.logout_token(context, request.into_inner()).await?;
         Ok(tonic::Response::new(()))
     }

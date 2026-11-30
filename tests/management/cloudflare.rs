@@ -61,13 +61,11 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
     let request = Route {
         label: "app".into(),
     };
-    core.add_route(context.request(request.clone()).unwrap())
+    core.add_route(context.request(request.clone()))
         .await
         .unwrap();
     wait(&remote, true).await;
-    core.add_route(context.request(request).unwrap())
-        .await
-        .unwrap();
+    core.add_route(context.request(request)).await.unwrap();
     let id = core.routes(&session).await.unwrap()[0].id.clone();
     // The durable delete waits behind the uncertain Cloudflare reply and then cleans DNS.
     core.delete_route(&session, &id, false).await.unwrap();
@@ -103,13 +101,9 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
     core.start_cloudflare(config(), remote.client.clone())
         .await
         .unwrap();
-    core.add_route(
-        context
-            .request(Route {
-                label: "app".into(),
-            })
-            .unwrap(),
-    )
+    core.add_route(context.request(Route {
+        label: "app".into(),
+    }))
     .await
     .unwrap();
     // The record exists once Cloudflare received the create, whose reply is held.
@@ -138,13 +132,9 @@ async fn a_failing_hostname_does_not_hold_back_other_dns_work() {
         .await
         .unwrap();
     for label in ["app", "other"] {
-        core.add_route(
-            context
-                .request(Route {
-                    label: label.into(),
-                })
-                .unwrap(),
-        )
+        core.add_route(context.request(Route {
+            label: label.into(),
+        }))
         .await
         .unwrap();
     }
@@ -170,13 +160,9 @@ async fn publishing_keeps_a_record_that_is_not_a_cname() {
         .await
         .unwrap();
     for label in ["app", "other"] {
-        core.add_route(
-            context
-                .request(Route {
-                    label: label.into(),
-                })
-                .unwrap(),
-        )
+        core.add_route(context.request(Route {
+            label: label.into(),
+        }))
         .await
         .unwrap();
     }
@@ -205,15 +191,15 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
         .await
         .unwrap();
     assert_eq!(
-        core.get_tunnel(context.request(()).unwrap())
+        core.get_tunnel(context.request(()))
             .await
             .unwrap_err()
             .code(),
         tonic::Code::Unavailable
     );
     let (a, b) = tokio::join!(
-        core.get_tunnel(context.request(()).unwrap()),
-        core.get_tunnel(context.request(()).unwrap())
+        core.get_tunnel(context.request(())),
+        core.get_tunnel(context.request(()))
     );
     let tunnel = a.unwrap().into_inner();
     assert_eq!(tunnel, b.unwrap().into_inner());
@@ -223,7 +209,7 @@ async fn tunnel_creation_recovers_a_lost_reply_and_survives_restart() {
     let restarted = management(Some(&path)).await;
     assert_eq!(
         restarted
-            .get_tunnel(context.request(()).unwrap())
+            .get_tunnel(context.request(()))
             .await
             .unwrap()
             .into_inner(),
@@ -283,7 +269,7 @@ async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() 
         .unwrap();
     let provision = tokio::spawn({
         let core = core.clone();
-        async move { core.get_tunnel(context.request(()).unwrap()).await }
+        async move { core.get_tunnel(context.request(())).await }
     });
     wait_remote(&remote, |state| state.tunnel_creates == 1).await;
     core.revoke_installation(&session, id).await.unwrap();
@@ -335,9 +321,7 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     let route = Route {
         label: "app".into(),
     };
-    core.add_route(context.request(route).unwrap())
-        .await
-        .unwrap();
+    core.add_route(context.request(route)).await.unwrap();
     let route_id = core.routes(&session).await.unwrap()[0].id.clone();
     core.delete_route(&session, &route_id, false).await.unwrap();
     remote.state.lock().await.connector_attached = true;

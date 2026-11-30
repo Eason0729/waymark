@@ -66,7 +66,7 @@ pub(crate) async fn run() -> Result<(), super::Error> {
     for label in ["grafana", "jellyfin", "wiki"] {
         core.add_route(context.request(Route {
             label: label.into(),
-        })?)
+        }))
         .await?;
     }
     // An open activity stream keeps these labels active until shutdown.
@@ -77,7 +77,7 @@ pub(crate) async fn run() -> Result<(), super::Error> {
         })
         .await?;
     let mut interconnect = waymark::interconnect::in_process(core.clone());
-    let request = context.request(tokio_stream::wrappers::ReceiverStream::new(input))?;
+    let request = context.request(tokio_stream::wrappers::ReceiverStream::new(input));
     let interconnect_task = tokio::spawn(async move { interconnect.connect(request).await });
 
     let router = waymark::management::http::router(core.clone());

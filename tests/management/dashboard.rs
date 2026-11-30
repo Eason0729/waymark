@@ -137,13 +137,9 @@ async fn serve_dashboard() {
         .unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
     for label in ["retained", "running", "remove"] {
-        core.add_route(
-            context
-                .request(Route {
-                    label: label.into(),
-                })
-                .unwrap(),
-        )
+        core.add_route(context.request(Route {
+            label: label.into(),
+        }))
         .await
         .unwrap();
     }
@@ -155,9 +151,7 @@ async fn serve_dashboard() {
         .await
         .unwrap();
     let mut interconnect = waymark::interconnect::in_process(core.clone());
-    let request = context
-        .request(tokio_stream::wrappers::ReceiverStream::new(input))
-        .unwrap();
+    let request = context.request(tokio_stream::wrappers::ReceiverStream::new(input));
     let connection = tokio::spawn(async move { interconnect.connect(request).await });
     while !core
         .routes(&session)
@@ -192,13 +186,9 @@ async fn serve_dashboard() {
         .await
         .unwrap();
     let edge_context = CallContext::with_access_token(refreshed.access_token.as_str());
-    core.add_route(
-        edge_context
-            .request(Route {
-                label: "edge".into(),
-            })
-            .unwrap(),
-    )
+    core.add_route(edge_context.request(Route {
+        label: "edge".into(),
+    }))
     .await
     .unwrap();
     let mut oauth = serde_json::Map::new();
@@ -242,9 +232,7 @@ async fn serve_dashboard() {
         move || async move {
             let mut api = waymark::interconnect::in_process(core);
             let input = tokio_stream::iter([Labels::default()]);
-            api.connect(edge_context.request(input).unwrap())
-                .await
-                .unwrap();
+            api.connect(edge_context.request(input)).await.unwrap();
         }
     };
     let api = waymark::management::http::router(core.clone())

@@ -63,13 +63,9 @@ impl Fixture {
             .unwrap();
         let context = CallContext::with_access_token(access.access_token);
         for label in ["app", "second"] {
-            core.add_route(
-                context
-                    .request(Route {
-                        label: label.into(),
-                    })
-                    .unwrap(),
-            )
+            core.add_route(context.request(Route {
+                label: label.into(),
+            }))
             .await
             .unwrap();
         }
@@ -549,13 +545,10 @@ async fn token_endpoint_redeems_a_code_without_fetching_the_client_document() {
     let local = f.core.bootstrap_local("Core", None).await.unwrap();
     let installation = CallContext::with_access_token(local.access_token);
     let auth = || {
-        f.core.authenticate(
-            installation
-                .request(waymark::protocol::Token {
-                    token: token.into(),
-                })
-                .unwrap(),
-        )
+        f.core
+            .authenticate(installation.request(waymark::protocol::Token {
+                token: token.into(),
+            }))
     };
     assert!(auth().await.is_ok());
     assert_eq!(

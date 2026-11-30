@@ -19,7 +19,7 @@ struct Session {
 impl Session {
     fn open(mut api: waymark::interconnect::RpcClient, context: &CallContext) -> Self {
         let (sender, receiver) = mpsc::channel(8);
-        let request = context.request(ReceiverStream::new(receiver)).unwrap();
+        let request = context.request(ReceiverStream::new(receiver));
         let call = tokio::spawn(async move { api.connect(request).await });
         Self { sender, call }
     }
@@ -127,7 +127,7 @@ impl Fixture {
     }
     async fn add(&self, context: &CallContext, label: &str) -> Result<(), tonic::Status> {
         self.core
-            .add_route(context.request(route(label)).unwrap())
+            .add_route(context.request(route(label)))
             .await
             .map(|_| ())
     }
@@ -251,14 +251,14 @@ async fn generated_client_calls_core_without_a_socket() {
 
 async fn assert_contract(f: &Fixture, mut api: waymark::interconnect::RpcClient) {
     let tunnel = api
-        .get_tunnel(f.context.request(()).unwrap())
+        .get_tunnel(f.context.request(()))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(tunnel.token, "connector-only");
     // Adding the same label again changes nothing.
     for _ in 0..2 {
-        api.add_route(f.context.request(route("app")).unwrap())
+        api.add_route(f.context.request(route("app")))
             .await
             .unwrap();
     }
@@ -267,13 +267,9 @@ async fn assert_contract(f: &Fixture, mut api: waymark::interconnect::RpcClient)
     session.report(&["app"]).await;
     f.wait_active("app.example.test", true).await;
     let user = api
-        .authenticate(
-            f.context
-                .request(Token {
-                    token: f.token.clone(),
-                })
-                .unwrap(),
-        )
+        .authenticate(f.context.request(Token {
+            token: f.token.clone(),
+        }))
         .await
         .unwrap()
         .into_inner();
@@ -287,35 +283,23 @@ async fn assert_contract(f: &Fixture, mut api: waymark::interconnect::RpcClient)
     assert!(user.expires_at.is_some());
     // The dashboard cookie never leaves the management hostname, so proxies never present it.
     assert_eq!(
-        api.authenticate(
-            f.context
-                .request(Token {
-                    token: f.dashboard.clone()
-                })
-                .unwrap()
-        )
+        api.authenticate(f.context.request(Token {
+            token: f.dashboard.clone()
+        }))
         .await
         .unwrap_err()
         .code(),
         tonic::Code::Unauthenticated
     );
-    api.logout(
-        f.context
-            .request(Token {
-                token: f.token.clone(),
-            })
-            .unwrap(),
-    )
+    api.logout(f.context.request(Token {
+        token: f.token.clone(),
+    }))
     .await
     .unwrap();
     assert_eq!(
-        api.authenticate(
-            f.context
-                .request(Token {
-                    token: f.token.clone()
-                })
-                .unwrap()
-        )
+        api.authenticate(f.context.request(Token {
+            token: f.token.clone()
+        }))
         .await
         .unwrap_err()
         .code(),
@@ -336,7 +320,7 @@ async fn direct_calls_require_client_credentials() {
     ] {
         assert_eq!(
             f.core
-                .get_tunnel(context.request(()).unwrap())
+                .get_tunnel(context.request(()))
                 .await
                 .unwrap_err()
                 .code(),

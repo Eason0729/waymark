@@ -33,11 +33,9 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
         .await
         .unwrap();
     core.add_route(
-        CallContext::with_access_token(access_token.access_token)
-            .request(Route {
-                label: "app".into(),
-            })
-            .unwrap(),
+        CallContext::with_access_token(access_token.access_token).request(Route {
+            label: "app".into(),
+        }),
     )
     .await
     .unwrap();
@@ -85,7 +83,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     let input = Route {
         label: "app".into(),
     };
-    core.add_route(context.request(input.clone()).unwrap())
+    core.add_route(context.request(input.clone()))
         .await
         .unwrap();
     let route = core.routes(&session).await.unwrap().remove(0);
@@ -103,7 +101,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
             .is_none()
     );
     restarted
-        .add_route(context.request(input.clone()).unwrap())
+        .add_route(context.request(input.clone()))
         .await
         .unwrap();
     assert_eq!(
@@ -132,10 +130,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
         .await
         .unwrap();
     assert!(restarted.routes(&session).await.unwrap().is_empty());
-    restarted
-        .add_route(context.request(input).unwrap())
-        .await
-        .unwrap();
+    restarted.add_route(context.request(input)).await.unwrap();
     let next = restarted.routes(&session).await.unwrap().remove(0);
     assert_ne!(next.id, route.id);
     restarted.shutdown().await.unwrap();

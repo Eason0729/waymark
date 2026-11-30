@@ -936,12 +936,9 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
     // The expired connection cannot authenticate another RPC.
     let mut api = waymark::interconnect::in_process(f.core.clone());
     let refusal = api
-        .authenticate(
-            old.request(waymark::protocol::Token {
-                token: "unknown".into(),
-            })
-            .unwrap(),
-        )
+        .authenticate(old.request(waymark::protocol::Token {
+            token: "unknown".into(),
+        }))
         .await
         .unwrap_err();
     assert_eq!(refusal.code(), tonic::Code::Unavailable);

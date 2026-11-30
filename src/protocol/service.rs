@@ -19,18 +19,19 @@ pub struct CallContext {
 }
 
 impl CallContext {
-    pub fn from_request<T>(request: &tonic::Request<T>) -> Result<CallContext, tonic::Status> {
-        if let Some(context) = request.extensions().get::<CallContext>() {
-            return Ok(context.clone());
-        }
-        Ok(CallContext::anonymous())
+    pub fn from_request<T>(request: &tonic::Request<T>) -> CallContext {
+        request
+            .extensions()
+            .get::<CallContext>()
+            .cloned()
+            .unwrap_or_else(CallContext::anonymous)
     }
 
     /// Local call metadata. The network server supplies its own context after upgrading.
-    pub fn request<T>(&self, input: T) -> Result<tonic::Request<T>, OperationError> {
+    pub fn request<T>(&self, input: T) -> tonic::Request<T> {
         let mut request = tonic::Request::new(input);
         request.extensions_mut().insert(self.clone());
-        Ok(request)
+        request
     }
 
     /// Attach a presented RPC access token. The service authenticates it when handling the call.

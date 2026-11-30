@@ -259,9 +259,7 @@ async fn request_authentication(
 ) -> AuthenticationResult {
     let context = CallContext::anonymous();
     let _cancel = context.cancellation.clone().drop_guard();
-    let request = context
-        .request(Token { token })
-        .map_err(|_| AuthenticationError::Unavailable)?;
+    let request = context.request(Token { token });
     let sent = Instant::now();
     let authentication =
         tokio::time::timeout_at(sent + CACHE_LIFETIME, client.authenticate(request))
