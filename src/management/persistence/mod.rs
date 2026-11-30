@@ -389,7 +389,7 @@ impl Store {
         if installation.revoked {
             return Err(OperationError::new(
                 ErrorCode::Unauthenticated,
-                "installation_revoked",
+                "access_token_revoked",
             ));
         }
         let mut installation = installation.into_active_model();
