@@ -52,7 +52,6 @@ export function message(error: unknown): string {
 		oauth_approval_unknown: 'This approval no longer exists.',
 		authentication_failed: 'The account name, password, or verification code is incorrect.',
 		challenge_unavailable: 'This sign-in attempt has expired. Sign in again.',
-		factor_invalid: 'The verification code is incorrect or has already been used.',
 		return_url_invalid: 'This return address is not allowed. Open Waymark directly to sign in.',
 		administrator_required: 'An administrator account is required.',
 		installation_unknown: 'This installation request has expired or is unavailable.',
