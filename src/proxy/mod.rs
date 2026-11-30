@@ -9,6 +9,7 @@ mod response_headers;
 mod runner;
 mod streaming;
 pub use authorization::Authorization;
+use authorization::AuthorizationError;
 use axum::body::Body;
 pub use backend::{BackendConnector, BackendIo, BackendRef};
 use forwarding::Forwarding;
@@ -20,7 +21,7 @@ use std::{
     sync::{Arc, RwLock},
     task::Poll,
 };
-use streaming::{AuthorizationError, Reauthentication, StreamAuthorization};
+use streaming::{Reauthentication, StreamAuthorization};
 use tokio::sync::watch;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 /// Management hostname for browser login and MCP authorization-server discovery.

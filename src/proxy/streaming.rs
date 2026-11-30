@@ -4,6 +4,7 @@ use crate::proxy::{
     authentication::{
         AuthenticationCache, AuthenticationError, CachedAuthentication, Connection, GRACE,
     },
+    authorization::AuthorizationError,
 };
 use futures_util::future::BoxFuture;
 use std::{
@@ -19,23 +20,6 @@ use tokio::{
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AuthorizationError {
-    Invalid,
-    Denied,
-    Unavailable,
-}
-impl std::fmt::Display for AuthorizationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Invalid => "Authentication expired or revoked",
-            Self::Denied => "Access denied",
-            Self::Unavailable => "Authentication unavailable",
-        })
-    }
-}
-impl std::error::Error for AuthorizationError {}
 
 /// Authentication the stream is currently authorized under.
 /// The stream is open while the cache connection still has this version.

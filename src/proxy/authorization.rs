@@ -5,7 +5,6 @@ use crate::proxy::{
     authentication::Identity,
     cookies::{cookie_pairs, split_cookie},
     forwarding::response,
-    streaming::AuthorizationError,
 };
 use http::{HeaderMap, StatusCode, header};
 use std::sync::Arc;
@@ -44,6 +43,24 @@ impl std::str::FromStr for Authorization {
         })
     }
 }
+/// Why a request or stream is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AuthorizationError {
+    Invalid,
+    Denied,
+    Unavailable,
+}
+impl std::fmt::Display for AuthorizationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "Authentication expired or revoked",
+            Self::Denied => "Access denied",
+            Self::Unavailable => "Authentication unavailable",
+        })
+    }
+}
+impl std::error::Error for AuthorizationError {}
+
 impl Authorization {
     /// Whether the identity may use a route of `label`.
     pub(crate) fn allows(&self, identity: Option<&Identity>, label: &str) -> bool {

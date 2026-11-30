@@ -23,9 +23,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::proxy::{
     Authorization, BackendRef,
+    authorization::AuthorizationError,
     backend::HttpConnector,
     cookies::{cookie_pairs, is_waymark_cookie, split_cookie},
-    streaming::{AuthorizationError, AuthorizedIo, StreamAuthorization, StreamGate},
+    streaming::{AuthorizedIo, StreamAuthorization, StreamGate},
 };
 
 /// Local HTTP clients and cancellation shared by one route path of a label.
