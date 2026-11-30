@@ -129,37 +129,36 @@ impl ApplicationSource {
             ));
         }
         let (next, refused) = collect_backends(instances);
-        let mut routing = self.0.routing.write().expect("routing");
-        if routing.stopped {
-            return Err(crate::proxy::proxy_stopped());
-        }
-        // Removed executions stop immediately. A label whose routes changed keeps no backends
-        // until the client rebuilds its forwarding; otherwise a backend would be reachable by
-        // the previous authorization, or through a shorter path of the previous routes.
-        for ((label, path), forwarding) in &routing.forwarding {
-            let backends = next
-                .get(label)
-                .filter(|routes| routes_unchanged(&routing.forwarding, label, routes))
-                .and_then(|rs| rs.iter().find(|r| r.route.path == *path))
-                .map(|r| r.backends.clone())
-                .unwrap_or_default();
-            forwarding.update_backends(backends);
-        }
-        super::runner::log_refused_routes(&routing.local_refusals, &refused);
-        routing.services = Some(next);
-        routing.local_refusals = refused;
-        routing.refused_routes.clear();
-        self.0.instances_changed.send_modify(|v| *v += 1);
-        self.0.routing_changed.send_modify(|v| *v += 1);
-        Ok(())
+        self.0.update_instances(|routing| {
+            if routing.stopped {
+                return Err(crate::proxy::proxy_stopped());
+            }
+            // Removed executions stop immediately. A label whose routes changed keeps no backends
+            // until the client rebuilds its forwarding; otherwise a backend would be reachable by
+            // the previous authorization, or through a shorter path of the previous routes.
+            for ((label, path), forwarding) in &routing.forwarding {
+                let backends = next
+                    .get(label)
+                    .filter(|routes| routes_unchanged(&routing.forwarding, label, routes))
+                    .and_then(|rs| rs.iter().find(|r| r.route.path == *path))
+                    .map(|r| r.backends.clone())
+                    .unwrap_or_default();
+                forwarding.update_backends(backends);
+            }
+            super::runner::log_refused_routes(&routing.local_refusals, &refused);
+            routing.services = Some(next);
+            routing.local_refusals = refused;
+            routing.refused_routes.clear();
+            Ok(())
+        })
     }
     pub fn invalidate(&mut self) {
-        let mut routing = self.0.routing.write().expect("routing");
-        routing.services = None;
-        routing.local_refusals.clear();
-        routing.refused_routes.clear();
-        routing.cancel_session_and_forwarding();
-        self.0.instances_changed.send_modify(|v| *v += 1);
+        self.0.update_instances(|routing| {
+            routing.services = None;
+            routing.local_refusals.clear();
+            routing.refused_routes.clear();
+            routing.cancel_session_and_forwarding();
+        });
     }
 }
 impl Drop for ApplicationSource {

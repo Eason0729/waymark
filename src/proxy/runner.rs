@@ -101,15 +101,14 @@ impl ProxyRunner {
                 result => result?,
             }
         }
-        {
-            let mut routing = self.inner.routing.write().expect("routing");
+        self.inner.update_routing(|routing| {
             // An RPC response for an older inventory must not reject a newly attached command.
             if *self.inner.instances_changed.borrow() == instances_version {
                 log_refused_routes(&routing.refused_routes, &refused_routes);
                 routing.refused_routes = refused_routes;
             }
-        }
-        rebuild_forwarding(&self.inner, &self.accepted);
+            rebuild_forwarding(&self.inner.config, routing, &self.accepted);
+        });
         self.report_labels(sender, &services).await
     }
 
@@ -159,7 +158,8 @@ impl ProxyRunner {
         let mut changed = self.inner.instances_changed.subscribe();
         self.accepted.clear();
         let (sender, receiver) = mpsc::channel(64);
-        self.inner.routing.write().expect("routing").session_cancel = Some(cancel.clone());
+        self.inner
+            .update_routing(|routing| routing.session_cancel = Some(cancel.clone()));
         let connection = match initial {
             Some(connection) => connection,
             None => tokio::select! {

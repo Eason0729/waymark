@@ -94,10 +94,13 @@ struct RoutingTable {
     stopped: bool,
 }
 struct Inner {
+    /// Changed through [`Inner::update_routing`] and [`Inner::update_instances`].
     routing: RwLock<RoutingTable>,
     tasks: TaskTracker,
-    /// Bumped when the local application instances change.
+    /// Bumped when the local application instances change; the Interconnect client then
+    /// reconciles them. Kept apart from `routing_changed`, which the reconciliation bumps.
     instances_changed: watch::Sender<u64>,
+    /// Bumped on every routing change; services wait on it.
     routing_changed: watch::Sender<u64>,
     closed: CancellationToken,
     limiter: RateLimiter,
@@ -105,14 +108,28 @@ struct Inner {
     authentication: Arc<authentication::AuthenticationCache>,
 }
 impl Inner {
-    fn stop(&self) {
+    /// Changes the routing table and, while still holding it, wakes the tasks waiting on it.
+    fn update_routing<R>(&self, update: impl FnOnce(&mut RoutingTable) -> R) -> R {
         let mut routing = self.routing.write().expect("routing");
-        routing.stopped = true;
-        routing.cancel_session_and_forwarding();
-        self.authentication.disconnected();
-        self.closed.cancel();
-        self.instances_changed.send_modify(|v| *v += 1);
+        let result = update(&mut routing);
         self.routing_changed.send_modify(|v| *v += 1);
+        result
+    }
+    /// [`Inner::update_routing`] for a change of the local application instances.
+    fn update_instances<R>(&self, update: impl FnOnce(&mut RoutingTable) -> R) -> R {
+        self.update_routing(|routing| {
+            let result = update(routing);
+            self.instances_changed.send_modify(|v| *v += 1);
+            result
+        })
+    }
+    fn stop(&self) {
+        self.update_instances(|routing| {
+            routing.stopped = true;
+            routing.cancel_session_and_forwarding();
+            self.authentication.disconnected();
+            self.closed.cancel();
+        });
     }
 }
 impl Drop for Inner {
@@ -453,8 +470,11 @@ fn proxy_stopped() -> OperationError {
 
 /// Rebuild forwarding from the labels Core accepted and the local backends.
 /// Unchanged forwarding keeps its exchanges; replaced or removed forwarding is cancelled.
-fn rebuild_forwarding(inner: &Inner, accepted: &std::collections::BTreeSet<String>) {
-    let mut routing = inner.routing.write().expect("routing");
+fn rebuild_forwarding(
+    config: &ProxyConfig,
+    routing: &mut RoutingTable,
+    accepted: &std::collections::BTreeSet<String>,
+) {
     let mut next = BTreeMap::new();
     for label in accepted {
         let Some(local) = routing
@@ -464,7 +484,7 @@ fn rebuild_forwarding(inner: &Inner, accepted: &std::collections::BTreeSet<Strin
         else {
             continue;
         };
-        let hostname = inner.config.hostname(label);
+        let hostname = config.hostname(label);
         for backends in local {
             let key = (label.clone(), backends.route.path.clone());
             let forwarding = reuse_or_create_forwarding(
@@ -482,7 +502,6 @@ fn rebuild_forwarding(inner: &Inner, accepted: &std::collections::BTreeSet<Strin
         }
     }
     routing.forwarding = next;
-    inner.routing_changed.send_modify(|v| *v += 1);
 }
 
 /// Keep forwarding whose authorization is unchanged; otherwise replace it.
