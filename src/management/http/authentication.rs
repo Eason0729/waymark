@@ -30,7 +30,7 @@ const LOGIN_CHALLENGE_PATH: &str = "/web/session";
 /// A completed login sets the session cookie and clears the challenge cookie; a pending login
 /// (202) sets only the challenge cookie.
 fn login_response(core: &Core, login: BrowserLogin) -> Response {
-    let policy = &core.authentication().expect("configured").policy;
+    let policy = &core.0.authentication.policy;
     match login {
         BrowserLogin::Session {
             info,

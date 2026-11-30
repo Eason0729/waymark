@@ -292,7 +292,7 @@ async fn a_client_dials_only_a_core_that_proves_its_installation_secret() {
         .unwrap();
     });
     let client_id = install(&core, &session, &origin, &state_path).await;
-    let secret = core.installation_secret(&client_id).unwrap();
+    let secret = core.installation_secret(&client_id);
     assert_eq!(read_state(&state_path)["installation_secret"], secret);
     let sso = || {
         tonic::Request::new(waymark::protocol::Token {

@@ -58,7 +58,7 @@ impl Core {
         dashboard_token: &str,
         installation_id: &str,
     ) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
         let installation = write
@@ -88,7 +88,7 @@ impl Core {
         installation_id: &str,
         force: bool,
     ) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let (tx, at, hub) = (&write.tx, write.at, &write.hub);
         authorize(tx, dashboard_token, at, Role::Administrator).await?;
@@ -158,11 +158,11 @@ impl Core {
     }
 
     /// The secret Core proves it holds to the installation on each connection.
-    pub fn installation_secret(&self, installation_id: &str) -> Result<String> {
-        Ok(self
-            .authentication()?
+    pub fn installation_secret(&self, installation_id: &str) -> String {
+        self.0
+            .authentication
             .key
-            .installation_secret(installation_id))
+            .installation_secret(installation_id)
     }
 
     /// A call on a connection is checked against the hub; otherwise `tx` reads the presented

@@ -141,8 +141,6 @@ impl Core {
         self.authenticate_installation(&hub, &tx, &context)
             .await
             .map_err(unavailable)?;
-        self.authentication()
-            .map_err(|_| unavailable(Error::AuthenticationUnavailable))?;
         let credentials = tx
             .service_credentials(digest(&input.token))
             .await

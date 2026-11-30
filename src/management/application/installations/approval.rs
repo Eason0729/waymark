@@ -135,7 +135,7 @@ impl Core {
         approve: bool,
         name: Option<&str>,
     ) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let name = installation::decision_name(approve, name)?;
         let write = self.write().await?;
         authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
@@ -214,7 +214,7 @@ impl Core {
         &self,
         dashboard_token: &str,
     ) -> Result<Vec<InstallationDetails>> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (requests, installations, core) = {
             let (tx, at) = self.read().await?;
             authorize(&tx, dashboard_token, at, Role::Administrator).await?;
@@ -249,7 +249,7 @@ impl Core {
         dashboard_token: &str,
         installation_id: &str,
     ) -> Result<InstallationDetails> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (request, installation, core) = {
             let (tx, at) = self.read().await?;
             authorize(&tx, dashboard_token, at, Role::Administrator).await?;

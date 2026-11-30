@@ -30,7 +30,7 @@ impl Core {
     ) -> Result<OAuthConsentRequest> {
         metadata.validate(&request)?;
         let label = request.validate(&self.0.config.zone)?;
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let hostname = format!("{label}.{}", self.0.config.zone);
         let (tx, at) = (&write.tx, write.at);
@@ -84,7 +84,7 @@ impl Core {
         binding: &str,
         id: &str,
     ) -> Result<OAuthConsentDetails> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         let actor = authorize(&tx, dashboard_token, at, Role::User).await?;
         let consent = known_consent(&tx, &actor.user_id, binding, id, at).await?;
@@ -117,7 +117,7 @@ impl Core {
         id: &str,
         approve: bool,
     ) -> Result<OAuthDecision> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let (tx, at) = (&write.tx, write.at);
         let actor = authorize(tx, dashboard_token, at, Role::User).await?;
@@ -224,7 +224,7 @@ impl Core {
     }
 
     pub async fn oauth_approvals(&self, dashboard_token: &str) -> Result<Vec<OAuthApproval>> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         let actor = authorize(&tx, dashboard_token, at, Role::User).await?;
         let mut approvals = Vec::new();
@@ -249,7 +249,7 @@ impl Core {
     }
 
     pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let actor = authorize(&write.tx, dashboard_token, write.at, Role::User).await?;
         write

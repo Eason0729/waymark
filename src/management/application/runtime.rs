@@ -1,5 +1,9 @@
 //! Process lifetime, initialization and supervised application tasks.
-use super::{InterconnectHub, authentication::now, cloudflare::CloudflareSync};
+use super::{
+    InterconnectHub,
+    authentication::{Authentication, now},
+    cloudflare::CloudflareSync,
+};
 use crate::management::{
     Core, CoreConfig, CoreOptions,
     authentication::BootstrapAccount,
@@ -8,7 +12,7 @@ use crate::management::{
 };
 use crate::protocol::validation;
 use futures_util::FutureExt;
-use std::{path::Path, sync::Arc, time::SystemTime};
+use std::{sync::Arc, time::SystemTime};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -17,15 +21,15 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 pub(crate) struct CoreContext {
     pub config: CoreConfig,
     pub limiter: crate::rate_limit::RateLimiter,
-    pub authentication: std::sync::OnceLock<super::authentication::Authentication>,
+    pub authentication: Authentication,
     pub store: Store,
     /// Also orders every write with the notifications it causes; see `Core::write`.
     pub hub: Mutex<InterconnectHub>,
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
     pub failure: std::sync::Mutex<Option<Error>>,
-    clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
-    pub cloudflare: std::sync::OnceLock<super::cloudflare::CloudflareSync>,
+    clock: Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    pub cloudflare: Option<CloudflareSync>,
     pub cloudflare_changed: Arc<tokio::sync::Notify>,
 }
 
@@ -71,13 +75,6 @@ impl Core {
         Ok(Write { tx, at, hub })
     }
 
-    /// Supply a clock before sharing the Core handle. Integration tests use this to advance time.
-    #[doc(hidden)]
-    pub fn with_clock(mut self, clock: impl Fn() -> SystemTime + Send + Sync + 'static) -> Self {
-        Arc::get_mut(&mut self.0).expect("unshared Core").clock = Box::new(clock);
-        self
-    }
-
     pub(super) fn ensure_running(&self) -> Result<()> {
         if self.0.shutdown.is_cancelled() {
             Err(Error::ServiceStopped)
@@ -117,78 +114,33 @@ impl Core {
             cloudflare,
             clock,
         } = options;
+        check_hostnames(&config)?;
         let cloudflare = cloudflare.map(CloudflareSync::new).transpose()?;
+        let authentication = Authentication::new(key, policy).await?;
         let store = Store::open(database.as_deref()).await?;
-        let core = Self::initialize(config, store, limiter)
-            .await?
-            .with_clock(move || clock());
-        let account = core.initialize_authentication(key, policy).await?;
-        if let Some(cloudflare) = cloudflare {
-            core.start_cloudflare(cloudflare)?;
-        }
-        Ok((core, account))
-    }
-
-    pub async fn open(config: CoreConfig, path: impl AsRef<Path>) -> Result<Self> {
-        Self::initialize(
-            config,
-            Store::open(Some(path.as_ref())).await?,
-            crate::rate_limit::RateLimiter::default(),
-        )
-        .await
-    }
-
-    pub async fn in_memory(config: CoreConfig) -> Result<Self> {
-        Self::initialize(
-            config,
-            Store::open(None).await?,
-            crate::rate_limit::RateLimiter::default(),
-        )
-        .await
-    }
-
-    pub async fn open_with_limiter(
-        config: CoreConfig,
-        path: impl AsRef<Path>,
-        limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self> {
-        Self::initialize(config, Store::open(Some(path.as_ref())).await?, limiter).await
-    }
-    pub async fn in_memory_with_limiter(
-        config: CoreConfig,
-        limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self> {
-        Self::initialize(config, Store::open(None).await?, limiter).await
-    }
-    async fn initialize(
-        config: CoreConfig,
-        store: Store,
-        limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self> {
-        validation::hostname(&config.zone)
-            .and(validation::hostname(&config.hostname))
-            .map_err(|_| Error::HostnameInvalid)?;
-        validation::management_hostname(&config.hostname, &config.zone)
-            .map_err(|_| Error::HostnameOutsideZone)?;
         let routes = store.read().await?.routes().await?;
         if routes.iter().any(|route| route.hostname == config.hostname) {
             return Err(Error::HostnameUsed);
         }
         let hub = InterconnectHub::new(routes.into_iter().map(|route| route.id).collect());
-        let service = Self(Arc::new(CoreContext {
+        let core = Self(Arc::new(CoreContext {
             config,
             limiter,
-            authentication: std::sync::OnceLock::new(),
+            authentication,
             store,
             hub: Mutex::new(hub),
             tasks: TaskTracker::new(),
             shutdown: CancellationToken::new(),
             failure: std::sync::Mutex::new(None),
-            clock: Box::new(SystemTime::now),
-            cloudflare: std::sync::OnceLock::new(),
+            clock,
+            cloudflare,
             cloudflare_changed: Arc::new(tokio::sync::Notify::new()),
         }));
-        Ok(service)
+        let account = core.initialize_authentication().await?;
+        if core.0.cloudflare.is_some() {
+            core.start_cloudflare();
+        }
+        Ok((core, account))
     }
 
     pub(crate) async fn fail(&self, reason: Error) {
@@ -220,4 +172,12 @@ impl Core {
         self.0.shutdown.cancel();
         self.wait_stopped().await
     }
+}
+
+fn check_hostnames(config: &CoreConfig) -> Result<()> {
+    validation::hostname(&config.zone)
+        .and(validation::hostname(&config.hostname))
+        .map_err(|_| Error::HostnameInvalid)?;
+    validation::management_hostname(&config.hostname, &config.zone)
+        .map_err(|_| Error::HostnameOutsideZone)
 }

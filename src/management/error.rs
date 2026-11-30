@@ -51,10 +51,7 @@ pub enum Error {
     HostnameOutsideZone,
     HostnameUsed,
     AuthenticationPolicyInvalid,
-    AuthenticationAlreadyConfigured,
     AuthenticationRequiresOperatorSetup,
-    /// Authentication is not configured yet.
-    AuthenticationUnavailable,
     EncryptionFailed,
     PasswordWorkerFailed,
 
@@ -121,11 +118,10 @@ pub enum Error {
 
     // Cloudflare.
     CloudflareConfigurationInvalid,
-    CloudflareAlreadyStarted,
-    CloudflareNotStarted,
     CloudflareTimeout,
     CloudflareUnavailable,
     CloudflareTunnelConflict,
+    /// The installation has no tunnel and Core runs without Cloudflare.
     TunnelNotProvisioned,
     TunnelIdInvalid,
     DnsRecordConflict,
@@ -171,9 +167,7 @@ impl Error {
             Self::HostnameOutsideZone => "hostname_outside_zone",
             Self::HostnameUsed => "hostname_used",
             Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
-            Self::AuthenticationAlreadyConfigured => "authentication_already_configured",
             Self::AuthenticationRequiresOperatorSetup => "authentication_requires_operator_setup",
-            Self::AuthenticationUnavailable => "authentication_unavailable",
             Self::EncryptionFailed => "encryption_failed",
             Self::PasswordWorkerFailed => "password_worker_failed",
             Self::SessionInvalid => "session_invalid",
@@ -225,8 +219,6 @@ impl Error {
             Self::RouteActive => "route_active",
             Self::RouteRecentlyOnline => "route_recently_online",
             Self::CloudflareConfigurationInvalid => "cloudflare_configuration_invalid",
-            Self::CloudflareAlreadyStarted => "cloudflare_already_started",
-            Self::CloudflareNotStarted => "cloudflare_not_started",
             Self::CloudflareTimeout => "cloudflare_timeout",
             Self::CloudflareUnavailable => "cloudflare_unavailable",
             Self::CloudflareTunnelConflict => "cloudflare_tunnel_conflict",
@@ -306,7 +298,6 @@ impl Error {
             | Self::OAuthConsentUnknown
             | Self::OAuthApprovalUnknown => Kind::NotFound,
             Self::StateFilePermissions
-            | Self::AuthenticationAlreadyConfigured
             | Self::AuthenticationRequiresOperatorSetup
             | Self::ChallengeUnavailable
             | Self::NameUnavailable
@@ -323,7 +314,6 @@ impl Error {
             | Self::RequestIdReused
             | Self::RouteActive
             | Self::RouteRecentlyOnline
-            | Self::CloudflareAlreadyStarted
             | Self::TunnelIdInvalid
             | Self::DnsRecordConflict
             | Self::OAuthConsentDecided
@@ -335,10 +325,8 @@ impl Error {
                 Kind::ResourceExhausted
             }
             Self::ServiceStopped
-            | Self::AuthenticationUnavailable
             | Self::ConnectionClosed
             | Self::CallCancelled
-            | Self::CloudflareNotStarted
             | Self::CloudflareTimeout
             | Self::CloudflareUnavailable
             | Self::CloudflareTunnelConflict

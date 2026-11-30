@@ -17,7 +17,11 @@ impl Core {
         let tunnel = self
             .provision_tunnel(CallContext::with_access_token(local.access_token.as_str()))
             .await?;
-        let cloudflare = self.0.cloudflare.get().ok_or(Error::CloudflareNotStarted)?;
+        let cloudflare = self
+            .0
+            .cloudflare
+            .as_ref()
+            .ok_or(Error::TunnelNotProvisioned)?;
         let publish = async {
             let _execution = cloudflare.operations.lock().await;
             self.ensure_running()?;
@@ -60,7 +64,11 @@ impl Core {
         context: &CallContext,
         installation_id: &str,
     ) -> Result<AssignedTunnel> {
-        let cloudflare = self.0.cloudflare.get().ok_or(Error::TunnelNotProvisioned)?;
+        let cloudflare = self
+            .0
+            .cloudflare
+            .as_ref()
+            .ok_or(Error::TunnelNotProvisioned)?;
         let _execution = self
             .with_cloudflare_deadline(&context.cancellation, async {
                 Ok(cloudflare.operations.lock().await)
@@ -124,6 +132,7 @@ impl Core {
     /// Cloudflare refuses while a connector is still attached, is retried later with backoff.
     pub(super) async fn delete_unused_tunnels(
         &self,
+        cloudflare: &CloudflareSync,
         retries: &mut BTreeMap<String, retry::Retry>,
     ) -> Result<()> {
         let unused = self.read().await?.0.unused_tunnels().await?;
@@ -135,9 +144,10 @@ impl Core {
             {
                 continue;
             }
-            let outcome = tokio::time::timeout(REQUEST_TIMEOUT, self.delete_unused_tunnel(&id))
-                .await
-                .unwrap_or(Err(Error::CloudflareTimeout));
+            let outcome =
+                tokio::time::timeout(REQUEST_TIMEOUT, self.delete_unused_tunnel(cloudflare, &id))
+                    .await
+                    .unwrap_or(Err(Error::CloudflareTimeout));
             match outcome {
                 Ok(()) => {
                     retries.remove(&id);
@@ -154,8 +164,7 @@ impl Core {
         Ok(())
     }
 
-    async fn delete_unused_tunnel(&self, id: &str) -> Result<()> {
-        let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
+    async fn delete_unused_tunnel(&self, cloudflare: &CloudflareSync, id: &str) -> Result<()> {
         let _execution = cloudflare.operations.lock().await;
         let unused = self.read().await?.0.tunnel_is_unused(id).await?;
         if !unused {

@@ -205,7 +205,7 @@ impl Core {
     }
 
     pub async fn current_user(&self, dashboard_token: &str) -> Result<User> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         Ok(User::from(
             &authorize(&tx, dashboard_token, at, Role::User).await?,
@@ -213,21 +213,21 @@ impl Core {
     }
 
     pub async fn account_security(&self, dashboard_token: &str) -> Result<AccountSecurity> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         let account = authorize(&tx, dashboard_token, at, Role::User).await?;
         account_security(&tx, &account).await
     }
 
     pub async fn list_users(&self, dashboard_token: &str) -> Result<Vec<User>> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         Ok(tx.accounts().await?.iter().map(User::from).collect())
     }
 
     pub async fn user(&self, dashboard_token: &str, user_id: &str) -> Result<User> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         Ok(User::from(&tx.existing_account(user_id).await?))
@@ -239,7 +239,7 @@ impl Core {
         dashboard_token: &str,
         user_id: Option<&str>,
     ) -> Result<Vec<Session>> {
-        self.authentication()?;
+        self.ensure_running()?;
         let (tx, at) = self.read().await?;
         let account = authorize(&tx, dashboard_token, at, Role::User).await?;
         let target = user_id.unwrap_or(&account.user_id);
@@ -267,7 +267,7 @@ impl Core {
         dashboard_token: &str,
         session_id: &str,
     ) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let actor = authorize(&write.tx, dashboard_token, write.at, Role::User).await?;
         let visible = write
@@ -284,7 +284,7 @@ impl Core {
 
     /// Revoke a browser session or OAuth access token.
     pub async fn logout(&self, token: &str) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let hash = digest(token);
         let write = self.write().await?;
         write.tx.revoke_browser_session_by_token(&hash).await?;

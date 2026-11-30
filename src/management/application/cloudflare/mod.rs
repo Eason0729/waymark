@@ -48,25 +48,23 @@ impl CloudflareSync {
 }
 
 impl Core {
-    /// Start the supervised Cloudflare runner after opening management state.
-    pub(super) fn start_cloudflare(&self, cloudflare: CloudflareSync) -> Result<()> {
-        self.ensure_running()?;
-        self.0
-            .cloudflare
-            .set(cloudflare)
-            .map_err(|_| Error::CloudflareAlreadyStarted)?;
+    /// Start the supervised Cloudflare runner.
+    pub(super) fn start_cloudflare(&self) {
         self.spawn_task(run_cloudflare(
             Arc::downgrade(&self.0),
             self.0.shutdown.clone(),
             self.0.cloudflare_changed.clone(),
         ));
-        Ok(())
     }
 
     /// Execute pending Cloudflare work in order. A failed item is retried later with backoff,
     /// and later work for its hostname waits behind it, so it never overtakes it. Work for
     /// other hostnames proceeds.
-    async fn cloudflare_pass(&self, retries: &mut BTreeMap<i64, retry::Retry>) -> Result<()> {
+    async fn cloudflare_pass(
+        &self,
+        cloudflare: &CloudflareSync,
+        retries: &mut BTreeMap<i64, retry::Retry>,
+    ) -> Result<()> {
         let mut blocked_hostnames = BTreeSet::new();
         let pending = self.read().await?.0.cloudflare_work().await?;
         for work in pending {
@@ -80,10 +78,12 @@ impl Core {
                 blocked_hostnames.insert(work.hostname);
                 continue;
             }
-            let outcome =
-                tokio::time::timeout(REQUEST_TIMEOUT, self.execute_cloudflare_work(&work))
-                    .await
-                    .unwrap_or(Err(Error::CloudflareTimeout));
+            let outcome = tokio::time::timeout(
+                REQUEST_TIMEOUT,
+                self.execute_cloudflare_work(cloudflare, &work),
+            )
+            .await
+            .unwrap_or(Err(Error::CloudflareTimeout));
             match outcome {
                 Ok(()) => {
                     retries.remove(&work.id);
@@ -101,8 +101,11 @@ impl Core {
 
     /// Publish or remove the hostname's DNS record if the route still calls for it.
     /// A route change after the check queues later work, which corrects the record.
-    async fn execute_cloudflare_work(&self, work: &CloudflareWork) -> Result<()> {
-        let cloudflare = self.0.cloudflare.get().expect("cloudflare started");
+    async fn execute_cloudflare_work(
+        &self,
+        cloudflare: &CloudflareSync,
+        work: &CloudflareWork,
+    ) -> Result<()> {
         let _execution = cloudflare.operations.lock().await;
         let current_tunnel = self
             .read()
@@ -136,9 +139,14 @@ async fn run_cloudflare(
             return;
         };
         let service = Core(context);
+        let Some(cloudflare) = &service.0.cloudflare else {
+            return;
+        };
         let pass = async {
-            service.cloudflare_pass(&mut retries).await?;
-            service.delete_unused_tunnels(&mut tunnel_retries).await
+            service.cloudflare_pass(cloudflare, &mut retries).await?;
+            service
+                .delete_unused_tunnels(cloudflare, &mut tunnel_retries)
+                .await
         };
         let outcome = tokio::select! {
             biased;

@@ -19,11 +19,21 @@ use zeroize::Zeroizing;
 const KEY_CHECK_CONTEXT: &str = "authentication-key";
 const KEY_CHECK_PLAINTEXT: &[u8] = b"Waymark authentication";
 
-/// Configured once by `initialize_authentication`.
 pub(crate) struct Authentication {
     pub policy: AuthenticationPolicy,
     pub key: EncryptionKey,
     pub passwords: Passwords,
+}
+
+impl Authentication {
+    pub(crate) async fn new(key: EncryptionKey, policy: AuthenticationPolicy) -> Result<Self> {
+        policy.validate()?;
+        Ok(Self {
+            passwords: Passwords::new(policy.password_workers).await?,
+            policy,
+            key,
+        })
+    }
 }
 
 pub(crate) fn now(service: &Core) -> i64 {
@@ -63,37 +73,24 @@ impl From<&Account> for User {
 }
 
 impl Core {
+    /// Authentication, while Core runs.
     pub(crate) fn authentication(&self) -> Result<&Authentication> {
         self.ensure_running()?;
-        self.0
-            .authentication
-            .get()
-            .ok_or(Error::AuthenticationUnavailable)
+        Ok(&self.0.authentication)
     }
 
-    /// Configure authentication and initialize a new database once. Core prints a returned password
-    /// in startup output. Existing accounts never receive a replacement password on startup.
-    pub async fn initialize_authentication(
-        &self,
-        key: EncryptionKey,
-        policy: AuthenticationPolicy,
-    ) -> Result<Option<BootstrapAccount>> {
-        self.ensure_not_initialized()?;
-        policy.validate()?;
-        let length = policy.minimum_password_length.max(43);
+    /// Initialize a new database once with an administrator, whose password is returned, or
+    /// check that an existing one was initialized with the same encryption key.
+    pub(super) async fn initialize_authentication(&self) -> Result<Option<BootstrapAccount>> {
+        let authentication = &self.0.authentication;
+        let length = authentication.policy.minimum_password_length.max(43);
         let mut password = Zeroizing::new(String::with_capacity(length + 43));
         while password.len() < length {
             password.push_str(&Zeroizing::new(token()));
         }
         password.truncate(length);
         let hash = passwords::hash_on_worker(password.clone(), None).await?;
-        let authentication = Authentication {
-            passwords: Passwords::new(policy.password_workers).await?,
-            policy,
-            key,
-        };
         let write = self.write().await?;
-        self.ensure_not_initialized()?;
         let key_check = authentication
             .key
             .seal(KEY_CHECK_CONTEXT, KEY_CHECK_PLAINTEXT)?;
@@ -103,24 +100,11 @@ impl Core {
                 verify_key_check(&authentication.key, stored)
             })
             .await?;
-        // The hub stays held until `authentication` is set, so concurrent calls see it.
-        write.tx.commit().await?;
-        self.0
-            .authentication
-            .set(authentication)
-            .map_err(|_| Error::AuthenticationAlreadyConfigured)?;
+        write.commit().await?;
         Ok(created.then(|| BootstrapAccount {
             name: "admin".into(),
             password,
         }))
-    }
-
-    fn ensure_not_initialized(&self) -> Result<()> {
-        self.ensure_running()?;
-        if self.0.authentication.get().is_some() {
-            return Err(Error::AuthenticationAlreadyConfigured);
-        }
-        Ok(())
     }
 }
 

@@ -74,15 +74,10 @@ async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Bod
             return e.response();
         }
     };
-    let secret = match core.installation_secret(&connection.installation_id) {
-        Ok(secret) => secret,
-        Err(error) => {
-            tracing::error!(reason = %error, "Core cannot answer the Core challenge");
-            core.end_connection(&connection).await;
-            return rejected(authentication_failure_status(error));
-        }
-    };
-    let proof = core_authentication::proof(&secret, &challenge);
+    let proof = core_authentication::proof(
+        &core.installation_secret(&connection.installation_id),
+        &challenge,
+    );
     response.headers_mut().insert(
         core_authentication::PROOF_HEADER,
         http::HeaderValue::from_str(&proof).expect("Base64URL header value"),

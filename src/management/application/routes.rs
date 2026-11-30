@@ -83,7 +83,7 @@ impl Core {
     }
 
     pub async fn routes(&self, dashboard_token: &str) -> Result<Vec<RouteDetails>> {
-        self.authentication()?;
+        self.ensure_running()?;
         let hub = self.0.hub.lock().await;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
@@ -96,7 +96,7 @@ impl Core {
     }
 
     pub async fn route(&self, dashboard_token: &str, id: &str) -> Result<RouteDetails> {
-        self.authentication()?;
+        self.ensure_running()?;
         let hub = self.0.hub.lock().await;
         let (tx, at) = self.read().await?;
         authorize(&tx, dashboard_token, at, Role::Administrator).await?;
@@ -107,7 +107,7 @@ impl Core {
     /// Delete an offline route, requiring confirmation for recent activity. An unknown route is
     /// already deleted.
     pub async fn delete_route(&self, dashboard_token: &str, id: &str, force: bool) -> Result<()> {
-        self.authentication()?;
+        self.ensure_running()?;
         let write = self.write().await?;
         let (tx, hub) = (&write.tx, &write.hub);
         authorize(tx, dashboard_token, write.at, Role::Administrator).await?;

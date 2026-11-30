@@ -110,7 +110,7 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
         .unwrap();
     });
     let state = directory.path().join("devkit.json");
-    let value = json!({"core":origin,"pending":null,"client_id":access_token.installation_id,"refresh_token":"unused","request_id":null,"installation_secret":core.installation_secret(&access_token.installation_id).unwrap(),"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
+    let value = json!({"core":origin,"pending":null,"client_id":access_token.installation_id,"refresh_token":"unused","request_id":null,"installation_secret":core.installation_secret(&access_token.installation_id),"access":{"access_token":access_token.access_token,"expires_at":(OffsetDateTime::now_utc()+time::Duration::days(1)).format(&Rfc3339).unwrap()}});
     std::fs::write(&state, serde_json::to_vec(&value).unwrap()).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o600)).unwrap();
 

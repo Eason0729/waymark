@@ -195,7 +195,7 @@ async fn websocket_client_preserves_the_interconnect_contract() {
         waymark::interconnect::connect_websocket(
             format!("ws://{address}/interconnect"),
             f.context.access_token.clone().unwrap(),
-            f.core.installation_secret(&f.client_id).unwrap(),
+            f.core.installation_secret(&f.client_id),
         )
     };
     let remote = dial().await.unwrap();
