@@ -1,6 +1,10 @@
 //! Process lifetime, initialization and supervised application tasks.
 use super::{InterconnectHub, error};
-use crate::management::{Core, CoreConfig, persistence::Store};
+use crate::management::{
+    Core, CoreConfig,
+    error::{Error, Result},
+    persistence::Store,
+};
 use crate::protocol::{ErrorCode, OperationError, validation};
 use futures_util::FutureExt;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
@@ -44,9 +48,9 @@ impl Core {
         self
     }
 
-    pub(super) fn ensure_running(&self) -> Result<(), OperationError> {
+    pub(super) fn ensure_running(&self) -> Result<()> {
         if self.0.shutdown.is_cancelled() {
-            Err(error(ErrorCode::Unavailable, "service_stopped"))
+            Err(Error::ServiceStopped)
         } else {
             Ok(())
         }
@@ -72,7 +76,7 @@ impl Core {
         });
     }
 
-    pub async fn open(config: CoreConfig, path: impl AsRef<Path>) -> Result<Self, OperationError> {
+    pub async fn open(config: CoreConfig, path: impl AsRef<Path>) -> Result<Self> {
         Self::initialize(
             config,
             Store::open(Some(path.as_ref())).await?,
@@ -81,7 +85,7 @@ impl Core {
         .await
     }
 
-    pub async fn in_memory(config: CoreConfig) -> Result<Self, OperationError> {
+    pub async fn in_memory(config: CoreConfig) -> Result<Self> {
         Self::initialize(
             config,
             Store::open(None).await?,
@@ -94,21 +98,25 @@ impl Core {
         config: CoreConfig,
         path: impl AsRef<Path>,
         limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self, OperationError> {
+    ) -> Result<Self> {
         Self::initialize(config, Store::open(Some(path.as_ref())).await?, limiter).await
     }
     pub async fn in_memory_with_limiter(
         config: CoreConfig,
         limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self, OperationError> {
+    ) -> Result<Self> {
         Self::initialize(config, Store::open(None).await?, limiter).await
     }
     async fn initialize(
         config: CoreConfig,
         store: Store,
         limiter: crate::rate_limit::RateLimiter,
-    ) -> Result<Self, OperationError> {
-        validation::management_hostname(&config.hostname, &config.zone)?;
+    ) -> Result<Self> {
+        validation::hostname(&config.zone)
+            .and(validation::hostname(&config.hostname))
+            .map_err(|_| Error::HostnameInvalid)?;
+        validation::management_hostname(&config.hostname, &config.zone)
+            .map_err(|_| Error::HostnameOutsideZone)?;
         let persisted = store.load_startup_records().await?;
         let routes: BTreeMap<_, _> = persisted
             .routes
@@ -119,7 +127,7 @@ impl Core {
             .values()
             .any(|route| route.hostname == config.hostname)
         {
-            return Err(error(ErrorCode::AlreadyExists, "hostname_used"));
+            return Err(Error::HostnameUsed);
         }
         let hub = InterconnectHub::new(routes);
         let service = Self(Arc::new(CoreContext {

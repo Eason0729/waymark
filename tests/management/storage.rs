@@ -49,8 +49,8 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
         .await
         .err()
         .expect("hostname already registered");
-    assert_eq!(error.code, waymark::protocol::ErrorCode::AlreadyExists);
-    assert_eq!(error.reason, "hostname_used");
+    assert_eq!(error.kind(), waymark::management::Kind::AlreadyExists);
+    assert_eq!(error.code(), "hostname_used");
 }
 #[tokio::test]
 async fn registration_survives_restart_and_deletion_allows_a_new_registration() {

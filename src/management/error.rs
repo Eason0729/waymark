@@ -38,8 +38,13 @@ pub enum Error {
     InvalidRequest,
 
     // Lifecycle and configuration.
+    ServiceStopped,
     StorageFailure,
+    BackgroundTaskFailed,
     StateFilePermissions,
+    HostnameInvalid,
+    HostnameOutsideZone,
+    HostnameUsed,
     AuthenticationPolicyInvalid,
     AuthenticationRequiresOperatorSetup,
     EncryptionFailed,
@@ -58,6 +63,7 @@ pub enum Error {
 
     // Interconnect.
     AccessTokenRevoked,
+    ConnectionReplaced,
 
     // OAuth.
     OAuthUrlInvalid,
@@ -78,8 +84,13 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::ServiceStopped => "service_stopped",
             Self::StorageFailure => "storage_failure",
+            Self::BackgroundTaskFailed => "background_task_failed",
             Self::StateFilePermissions => "state_file_permissions",
+            Self::HostnameInvalid => "hostname_invalid",
+            Self::HostnameOutsideZone => "hostname_outside_zone",
+            Self::HostnameUsed => "hostname_used",
             Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
             Self::AuthenticationRequiresOperatorSetup => "authentication_requires_operator_setup",
             Self::EncryptionFailed => "encryption_failed",
@@ -90,6 +101,7 @@ impl Error {
             Self::RefreshTokenInvalid => "refresh_token_invalid",
             Self::RequestIdReused => "request_id_reused",
             Self::AccessTokenRevoked => "access_token_revoked",
+            Self::ConnectionReplaced => "connection_replaced",
             Self::OAuthUrlInvalid => "oauth_url_invalid",
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
@@ -105,6 +117,8 @@ impl Error {
     pub fn kind(&self) -> Kind {
         match self {
             Self::InvalidRequest
+            | Self::HostnameInvalid
+            | Self::HostnameOutsideZone
             | Self::AuthenticationPolicyInvalid
             | Self::OAuthUrlInvalid
             | Self::OAuthClientInvalid
@@ -121,11 +135,14 @@ impl Error {
             Self::StateFilePermissions
             | Self::AuthenticationRequiresOperatorSetup
             | Self::RequestIdReused => Kind::FailedPrecondition,
+            Self::HostnameUsed => Kind::AlreadyExists,
+            Self::ConnectionReplaced => Kind::Aborted,
             Self::AuthenticationLimit => Kind::ResourceExhausted,
-            Self::OAuthMetadataUnavailable => Kind::Unavailable,
-            Self::StorageFailure | Self::EncryptionFailed | Self::PasswordWorkerFailed => {
-                Kind::Internal
-            }
+            Self::ServiceStopped | Self::OAuthMetadataUnavailable => Kind::Unavailable,
+            Self::StorageFailure
+            | Self::BackgroundTaskFailed
+            | Self::EncryptionFailed
+            | Self::PasswordWorkerFailed => Kind::Internal,
         }
     }
 }

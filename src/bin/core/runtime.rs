@@ -161,7 +161,7 @@ where
         waymark::rate_limit::RateLimiter::new(Default::default()),
     )
     .await
-    .map_err(|error| io::Error::other(error.reason))?;
+    .map_err(io::Error::other)?;
     let result = run_components(
         &config,
         &core,
