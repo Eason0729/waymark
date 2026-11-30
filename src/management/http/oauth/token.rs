@@ -90,7 +90,7 @@ async fn exchange_request(
     if headers.contains_key(header::AUTHORIZATION) {
         return Err(AuthError::new(ErrorKind::Unauthenticated, "invalid_client"));
     }
-    core.exchange_oauth_code(&request).await
+    Ok(core.exchange_oauth_code(&request).await?)
 }
 async fn register(input: Result<Json<OAuthClientRegistration>, JsonRejection>) -> Response {
     let Ok(Json(registration)) = input else {

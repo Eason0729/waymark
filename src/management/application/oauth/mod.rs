@@ -6,10 +6,11 @@ use super::{
     new_id,
     sign_in::authenticate_dashboard,
 };
+use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
-    authentication::{AuthError, AuthResult, ErrorKind, User},
+    authentication::User,
     oauth::*,
     persistence::{self, AuthTx, Table},
 };
@@ -26,13 +27,13 @@ impl Core {
         &self,
         request: OAuthAuthorizationRequest,
         metadata: OAuthClientMetadata,
-    ) -> AuthResult<OAuthConsentRequest> {
+    ) -> Result<OAuthConsentRequest> {
         metadata.validate(&request)?;
         let label = request.validate(&self.0.config.zone)?;
         let write = self.write_authentication().await?;
         let hostname = format!("{label}.{}", self.0.config.zone);
         if write.hub.route_by_hostname(&hostname).is_none() {
-            return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_target"));
+            return Err(Error::InvalidTarget);
         }
         let (tx, at) = (&write.tx, write.at);
         let binding_token = Zeroizing::new(token());
@@ -44,10 +45,7 @@ impl Core {
             )
             .await?
         {
-            return Err(AuthError::new(
-                ErrorKind::RateLimited,
-                "authentication_limit",
-            ));
+            return Err(Error::AuthenticationLimit);
         }
         tx.insert_oauth_consent(persistence::OAuthConsent {
             id: id.clone(),
@@ -84,14 +82,14 @@ impl Core {
         dashboard_token: &str,
         binding: &str,
         id: &str,
-    ) -> AuthResult<OAuthConsentDetails> {
+    ) -> Result<OAuthConsentDetails> {
         let (tx, at) = self.read_authentication().await?;
         let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let consent = known_consent(&tx, &actor.user_id, binding, id, at).await?;
         let redirect_url = if consent.response.is_some() {
             match self.replay_oauth_decision(&tx, &consent, at).await {
                 Ok(decision) => Some(decision.redirect_url),
-                Err(error) if error.code == "oauth_consent_unavailable" => None,
+                Err(Error::OAuthConsentUnavailable) => None,
                 Err(error) => return Err(error),
             }
         } else {
@@ -116,13 +114,13 @@ impl Core {
         binding: &str,
         id: &str,
         approve: bool,
-    ) -> AuthResult<OAuthDecision> {
+    ) -> Result<OAuthDecision> {
         let write = self.write_authentication().await?;
         let (tx, at) = (&write.tx, write.at);
         let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
         let mut consent = known_consent(tx, &actor.user_id, binding, id, at).await?;
         if consent.approved.is_some_and(|previous| previous != approve) {
-            return Err(AuthError::new(ErrorKind::Conflict, "oauth_consent_decided"));
+            return Err(Error::OAuthConsentDecided);
         }
         if consent.approved.is_some() {
             return self.replay_oauth_decision(tx, &consent, at).await;
@@ -167,13 +165,10 @@ impl Core {
         consent: &mut persistence::OAuthConsent,
         user_id: &str,
         at: i64,
-    ) -> AuthResult<Zeroizing<String>> {
+    ) -> Result<Zeroizing<String>> {
         let maximum = self.authentication()?.policy.maximum_records;
         if tx.full(Table::OAuthAuthorizationCodes, maximum).await? {
-            return Err(AuthError::new(
-                ErrorKind::RateLimited,
-                "authentication_limit",
-            ));
+            return Err(Error::AuthenticationLimit);
         }
         let approval_id = approval(tx, consent, user_id, at, maximum).await?;
         let code = Zeroizing::new(token());
@@ -197,7 +192,7 @@ impl Core {
         tx: &AuthTx,
         consent: &persistence::OAuthConsent,
         at: i64,
-    ) -> AuthResult<OAuthDecision> {
+    ) -> Result<OAuthDecision> {
         if consent.approved == Some(true) {
             let approval = match &consent.approval_id {
                 Some(id) => tx.oauth_approval(id).await?,
@@ -211,24 +206,21 @@ impl Core {
             };
             let valid_code = code.is_some_and(|code| !code.consumed && code.expires_at > at);
             if !valid_approval || !valid_code {
-                return Err(AuthError::new(
-                    ErrorKind::Conflict,
-                    "oauth_consent_unavailable",
-                ));
+                return Err(Error::OAuthConsentUnavailable);
             }
         }
         let sealed = consent
             .response
             .as_deref()
-            .ok_or_else(|| AuthError::new(ErrorKind::Conflict, "oauth_consent_unavailable"))?;
+            .ok_or(Error::OAuthConsentUnavailable)?;
         let bytes = self
             .authentication()?
             .key
             .unseal(&format!("oauth-consent:{}", consent.id), sealed)?;
-        serde_json::from_slice(&bytes).map_err(|cause| storage_error(cause).into())
+        serde_json::from_slice(&bytes).map_err(storage_error)
     }
 
-    pub async fn oauth_approvals(&self, dashboard_token: &str) -> AuthResult<Vec<OAuthApproval>> {
+    pub async fn oauth_approvals(&self, dashboard_token: &str) -> Result<Vec<OAuthApproval>> {
         let (tx, at) = self.read_authentication().await?;
         let actor = authenticate_dashboard(&tx, dashboard_token, at).await?;
         let mut approvals = Vec::new();
@@ -252,7 +244,7 @@ impl Core {
         Ok(approvals)
     }
 
-    pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> AuthResult<()> {
+    pub async fn revoke_oauth_approval(&self, dashboard_token: &str, id: &str) -> Result<()> {
         let write = self.write_authentication().await?;
         let actor = authenticate_dashboard(&write.tx, dashboard_token, write.at).await?;
         write
@@ -260,9 +252,9 @@ impl Core {
             .oauth_approval(id)
             .await?
             .filter(|a| a.user_id == actor.user_id || actor.admin)
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "oauth_approval_unknown"))?;
+            .ok_or(Error::OAuthApprovalUnknown)?;
         write.tx.revoke_oauth_approval(id).await?;
-        Ok(write.commit().await?)
+        write.commit().await
     }
 }
 
@@ -272,24 +264,21 @@ async fn known_consent(
     binding: &str,
     id: &str,
     at: i64,
-) -> AuthResult<persistence::OAuthConsent> {
+) -> Result<persistence::OAuthConsent> {
     let consent = tx
         .oauth_consent(id)
         .await?
         .filter(|c| c.expires_at > at)
-        .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "oauth_consent_unknown"))?;
+        .ok_or(Error::OAuthConsentUnknown)?;
     if !bool::from(consent.binding_hash.ct_eq(&digest(binding))) {
-        return Err(AuthError::new(ErrorKind::NotFound, "oauth_consent_unknown"));
+        return Err(Error::OAuthConsentUnknown);
     }
     if consent
         .user_id
         .as_deref()
         .is_some_and(|owner| owner != user_id)
     {
-        return Err(AuthError::new(
-            ErrorKind::Forbidden,
-            "oauth_consent_user_mismatch",
-        ));
+        return Err(Error::OAuthConsentUserMismatch);
     }
     Ok(consent)
 }
@@ -302,7 +291,7 @@ async fn approval(
     user_id: &str,
     at: i64,
     maximum: usize,
-) -> AuthResult<String> {
+) -> Result<String> {
     let existing = tx
         .active_oauth_approval(&consent.client_id, user_id, &consent.label)
         .await?;
@@ -313,10 +302,7 @@ async fn approval(
         tx.revoke_oauth_approval(&existing.id).await?;
     }
     if tx.full(Table::OAuthApprovals, maximum).await? {
-        return Err(AuthError::new(
-            ErrorKind::RateLimited,
-            "authentication_limit",
-        ));
+        return Err(Error::AuthenticationLimit);
     }
     let id = new_id();
     tx.insert_oauth_approval(persistence::OAuthApproval {

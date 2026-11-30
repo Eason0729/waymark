@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use waymark::management::AssignedTunnel;
 use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey, ErrorKind, Proof},
+    Core, CoreConfig, Kind,
+    authentication::{AuthenticationPolicy, EncryptionKey, Proof},
     oauth::*,
 };
 use waymark::protocol::{CallContext, Interconnect, Route};
@@ -137,8 +137,8 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::NotFound
+            .kind(),
+        Kind::NotFound
     );
     assert_eq!(
         f.core
@@ -146,8 +146,8 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     f.core
         .oauth_consent(&f.admin, &consent.binding_token, &consent.id)
@@ -169,8 +169,8 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::Forbidden
+            .kind(),
+        Kind::PermissionDenied
     );
     assert_eq!(
         query(&first.redirect_url, "state"),
@@ -195,8 +195,8 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::Conflict
+            .kind(),
+        Kind::FailedPrecondition
     );
     let approvals = f.core.oauth_approvals(&f.admin).await.unwrap();
     assert_eq!(approvals.len(), 1);
@@ -207,8 +207,8 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::NotFound
+            .kind(),
+        Kind::NotFound
     );
     f.core
         .revoke_oauth_approval(&f.admin, &approvals[0].id)
@@ -224,7 +224,7 @@ async fn consent_binding_decision_retry_and_revocation() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "oauth_consent_unavailable"
     );
     let next = f.consent().await;
@@ -288,7 +288,7 @@ async fn concurrent_consent_reuses_only_exact_approval_and_denial_creates_none()
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "invalid_target"
     );
 }
@@ -327,8 +327,8 @@ async fn disabling_or_deleting_user_invalidates_approval_and_codes() {
             .await
             .err()
             .unwrap()
-            .kind,
-        ErrorKind::NotFound
+            .kind(),
+        Kind::NotFound
     );
     let c = f.consent().await;
     f.core
@@ -600,7 +600,7 @@ async fn code_and_pending_consent_expire_independently() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "oauth_consent_unavailable"
     );
     assert!(
@@ -616,7 +616,7 @@ async fn code_and_pending_consent_expire_independently() {
             .await
             .err()
             .unwrap()
-            .code,
+            .code(),
         "oauth_consent_unknown"
     );
     assert_eq!(f.core.oauth_approvals(&f.admin).await.unwrap().len(), 1);

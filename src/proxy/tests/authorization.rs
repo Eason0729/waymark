@@ -1554,9 +1554,8 @@ async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
         core.exchange_oauth_code(&exchange(&code, &"b".repeat(43)))
             .await
             .err()
-            .unwrap()
-            .code,
-        "invalid_grant"
+            .unwrap(),
+        crate::management::Error::InvalidGrant
     );
     let token = core
         .exchange_oauth_code(&exchange(&code, &verifier))

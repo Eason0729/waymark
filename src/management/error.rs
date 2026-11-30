@@ -133,11 +133,19 @@ pub enum Error {
     OAuthClientInvalid,
     OAuthRedirectInvalid,
     OAuthMetadataUnavailable,
+    OAuthConsentUnknown,
+    OAuthConsentDecided,
+    OAuthConsentUnavailable,
+    OAuthConsentUserMismatch,
+    OAuthApprovalUnknown,
     InvalidClientMetadata,
     InvalidRedirectUri,
+    InvalidGrant,
     InvalidScope,
     InvalidTarget,
+    UnsupportedGrantType,
     UnsupportedResponseType,
+    TemporarilyUnavailable,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -223,11 +231,19 @@ impl Error {
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
             Self::OAuthMetadataUnavailable => "oauth_metadata_unavailable",
+            Self::OAuthConsentUnknown => "oauth_consent_unknown",
+            Self::OAuthConsentDecided => "oauth_consent_decided",
+            Self::OAuthConsentUnavailable => "oauth_consent_unavailable",
+            Self::OAuthConsentUserMismatch => "oauth_consent_user_mismatch",
+            Self::OAuthApprovalUnknown => "oauth_approval_unknown",
             Self::InvalidClientMetadata => "invalid_client_metadata",
             Self::InvalidRedirectUri => "invalid_redirect_uri",
+            Self::InvalidGrant => "invalid_grant",
             Self::InvalidScope => "invalid_scope",
             Self::InvalidTarget => "invalid_target",
+            Self::UnsupportedGrantType => "unsupported_grant_type",
             Self::UnsupportedResponseType => "unsupported_response_type",
+            Self::TemporarilyUnavailable => "temporarily_unavailable",
         }
     }
 
@@ -253,8 +269,10 @@ impl Error {
             | Self::OAuthRedirectInvalid
             | Self::InvalidClientMetadata
             | Self::InvalidRedirectUri
+            | Self::InvalidGrant
             | Self::InvalidScope
             | Self::InvalidTarget
+            | Self::UnsupportedGrantType
             | Self::UnsupportedResponseType => Kind::InvalidArgument,
             Self::SessionInvalid
             | Self::AuthenticationFailed
@@ -264,14 +282,17 @@ impl Error {
             | Self::AccessTokenInvalid
             | Self::AccessTokenRevoked
             | Self::AccessTokenExpired => Kind::Unauthenticated,
-            Self::AdministratorRequired | Self::InstallationRevoked | Self::InstallationDenied => {
-                Kind::PermissionDenied
-            }
+            Self::AdministratorRequired
+            | Self::InstallationRevoked
+            | Self::InstallationDenied
+            | Self::OAuthConsentUserMismatch => Kind::PermissionDenied,
             Self::SessionUnknown
             | Self::UserUnknown
             | Self::EnrollmentUnknown
             | Self::InstallationUnknown
-            | Self::RouteUnknown => Kind::NotFound,
+            | Self::RouteUnknown
+            | Self::OAuthConsentUnknown
+            | Self::OAuthApprovalUnknown => Kind::NotFound,
             Self::StateFilePermissions
             | Self::AuthenticationAlreadyConfigured
             | Self::AuthenticationRequiresOperatorSetup
@@ -292,11 +313,15 @@ impl Error {
             | Self::RouteRecentlyOnline
             | Self::CloudflareAlreadyStarted
             | Self::TunnelIdInvalid
-            | Self::DnsRecordConflict => Kind::FailedPrecondition,
+            | Self::DnsRecordConflict
+            | Self::OAuthConsentDecided
+            | Self::OAuthConsentUnavailable => Kind::FailedPrecondition,
             Self::HostnameUsed | Self::LabelUsed | Self::LabelUsedByCore => Kind::AlreadyExists,
             Self::ConnectionReplaced => Kind::Aborted,
             Self::InstallationUnavailable => Kind::Gone,
-            Self::AuthenticationLimit | Self::InstallationLimit => Kind::ResourceExhausted,
+            Self::AuthenticationLimit | Self::InstallationLimit | Self::TemporarilyUnavailable => {
+                Kind::ResourceExhausted
+            }
             Self::ServiceStopped
             | Self::AuthenticationUnavailable
             | Self::ConnectionExpired

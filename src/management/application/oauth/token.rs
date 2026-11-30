@@ -1,8 +1,8 @@
 //! Authorization-code exchange and opaque access tokens, committed with approval/account checks.
 use super::super::authentication::{digest, token};
+use crate::management::error::{Error, Result};
 use crate::management::{
-    Core,
-    authentication::{AuthError, AuthResult, ErrorKind},
+    Core, Kind,
     oauth::{OAuthTokenRequest, OAuthTokenResponse, label},
     persistence::{self, AuthTx, Table},
 };
@@ -15,20 +15,17 @@ impl Core {
     pub async fn exchange_oauth_code(
         &self,
         request: &OAuthTokenRequest,
-    ) -> AuthResult<OAuthTokenResponse> {
+    ) -> Result<OAuthTokenResponse> {
         let policy = &self.authentication()?.policy;
         if request.grant_type != "authorization_code" {
-            return Err(AuthError::new(
-                ErrorKind::InvalidRequest,
-                "unsupported_grant_type",
-            ));
+            return Err(Error::UnsupportedGrantType);
         }
         let write = self.write_authentication().await?;
         let result = redeem(&write.tx, request, &self.0.config.zone, write.at, policy).await;
         // OAuth errors still commit replay revocation; an unavailable store commits nothing.
         if result
             .as_ref()
-            .is_err_and(|error| error.kind == ErrorKind::Unavailable)
+            .is_err_and(|error| matches!(error.kind(), Kind::Unavailable | Kind::Internal))
         {
             return result;
         }
@@ -43,30 +40,29 @@ async fn redeem(
     zone: &str,
     at: i64,
     policy: &crate::management::authentication::AuthenticationPolicy,
-) -> AuthResult<OAuthTokenResponse> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "invalid_grant");
+) -> Result<OAuthTokenResponse> {
     let code_id = data_encoding::HEXLOWER.encode(&digest(&request.code));
     let code = tx
         .oauth_authorization_code(&code_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or(Error::InvalidGrant)?;
     if code.consumed {
         tx.revoke_oauth_access_tokens_of_code(&code_id).await?;
-        return Err(invalid());
+        return Err(Error::InvalidGrant);
     }
     let resource = label(&request.resource, zone)?;
     let approval = tx
         .oauth_approval(&code.approval_id)
         .await?
-        .ok_or_else(invalid)?;
+        .ok_or(Error::InvalidGrant)?;
     if approval.client_id != request.client_id
         || approval.label != resource
         || code.redirect_uri != request.redirect_uri
     {
-        return Err(invalid());
+        return Err(Error::InvalidGrant);
     }
     if request.code_verifier.is_empty() {
-        return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+        return Err(Error::InvalidRequest);
     }
     let enabled = tx
         .account(&approval.user_id)
@@ -78,16 +74,13 @@ async fn redeem(
         || !enabled
         || !valid_pkce(&request.code_verifier, &code.code_challenge)
     {
-        return Err(invalid());
+        return Err(Error::InvalidGrant);
     }
     if tx
         .full(Table::OAuthAccessTokens, policy.maximum_records)
         .await?
     {
-        return Err(AuthError::new(
-            ErrorKind::RateLimited,
-            "temporarily_unavailable",
-        ));
+        return Err(Error::TemporarilyUnavailable);
     }
     let expires_at = approval
         .expires_at

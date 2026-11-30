@@ -5,7 +5,7 @@ pub(super) use token::router;
 use super::{body, cookie, dashboard_token, set_cookie};
 use crate::management::application::CONSENT_SECONDS;
 use crate::management::{
-    Core,
+    Core, Kind,
     authentication::{AuthError, AuthResult, ErrorKind},
     oauth::*,
 };
@@ -59,14 +59,18 @@ pub(super) async fn authorize(
             );
             Ok(response)
         }
+        // Rate limits and service failures reach the callback as `temporarily_unavailable`.
         Err(error)
             if matches!(
-                error.kind,
-                ErrorKind::InvalidRequest | ErrorKind::RateLimited | ErrorKind::Unavailable
+                error.kind(),
+                Kind::InvalidArgument
+                    | Kind::ResourceExhausted
+                    | Kind::Unavailable
+                    | Kind::Internal
             ) =>
         {
-            let code = if error.kind == ErrorKind::InvalidRequest {
-                error.code
+            let code = if error.kind() == Kind::InvalidArgument {
+                error.code()
             } else {
                 "temporarily_unavailable"
             };
@@ -77,7 +81,7 @@ pub(super) async fn authorize(
                 .append_pair("iss", &format!("https://{}", core.0.config.hostname));
             Ok(Redirect::to(redirect.as_str()).into_response())
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
 }
 fn cookie_name(id: &str) -> String {
