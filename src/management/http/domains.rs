@@ -1,7 +1,7 @@
 //! Dashboard access to routes; activity and deletion remain Core operations.
 use super::{DeleteQuery, dashboard_token};
 use crate::management::{
-    Core, Error, Kind, RouteDetails,
+    Core, Kind, RouteDetails,
     authentication::{AuthError, AuthResult, ErrorKind},
 };
 use axum::{
@@ -10,16 +10,6 @@ use axum::{
 };
 use http::{HeaderMap, StatusCode};
 
-fn error(error: Error) -> AuthError {
-    let reasons = [
-        "route_unknown",
-        "route_active",
-        "route_recently_online",
-        "administrator_required",
-    ];
-    AuthError::operation(error.into(), &reasons, "registration_unavailable")
-}
-
 #[utoipa::path(get, path = "/web/domains", operation_id = "list_registrations",
     responses((status = 200, body = Vec<RouteDetails>), (status = "default", body = super::ErrorResponse)))]
 pub(super) async fn list(
@@ -27,7 +17,7 @@ pub(super) async fn list(
     headers: HeaderMap,
 ) -> AuthResult<Json<Vec<RouteDetails>>> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
-    Ok(Json(core.routes(&user.id).await.map_err(error)?))
+    Ok(Json(core.routes(&user.id).await?))
 }
 
 #[utoipa::path(get, path = "/web/domains/{id}", operation_id = "get_registration", params(("id" = String, Path)),
@@ -38,7 +28,7 @@ pub(super) async fn detail(
     headers: HeaderMap,
 ) -> AuthResult<Json<RouteDetails>> {
     let user = core.current_user(&dashboard_token(&headers)?).await?;
-    Ok(Json(core.route(&user.id, &id).await.map_err(error)?))
+    Ok(Json(core.route(&user.id, &id).await?))
 }
 
 #[utoipa::path(delete, path = "/web/domains/{id}", operation_id = "delete_registration", params(("id" = String, Path), ("force" = Option<bool>, Query), ("X-Waymark-CSRF" = String, Header)),
@@ -55,6 +45,6 @@ pub(super) async fn delete(
     match core.delete_route(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(reason) => Err(error(reason)),
+        Err(error) => Err(error.into()),
     }
 }

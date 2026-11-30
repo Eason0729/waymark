@@ -164,22 +164,10 @@ pub(super) async fn delete(
     let user = core.current_user(&dashboard_token(&headers)?).await?;
     let Query(query) =
         query.map_err(|_| AuthError::new(ErrorKind::InvalidRequest, "invalid_query"))?;
-    let reasons = [
-        "installation_not_installed",
-        "installation_used_by_core",
-        "installation_connected",
-        "installation_recently_connected",
-        "installation_has_routes",
-        "administrator_required",
-    ];
     match core.delete_installation(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(error) => Err(AuthError::operation(
-            error.into(),
-            &reasons,
-            "installation_unavailable",
-        )),
+        Err(error) => Err(error.into()),
     }
 }
 
