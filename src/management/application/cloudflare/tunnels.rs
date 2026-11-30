@@ -98,7 +98,7 @@ impl Core {
         if let Err(reason) = self.authenticate_installation(&hub, context).await {
             self.0.store.record_unused_tunnel(tunnel).await?;
             self.0.cloudflare_changed.notify_one();
-            return Err(reason);
+            return Err(reason.into());
         }
         Ok(self.0.store.assign_tunnel(installation_id, tunnel).await?)
     }

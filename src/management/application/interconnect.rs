@@ -138,7 +138,7 @@ impl Core {
         let hub = self.0.hub.lock().await;
         self.authenticate_installation(&hub, &context)
             .await
-            .map_err(|reason| OperationError::new(ErrorCode::Unavailable, reason.reason))?;
+            .map_err(unavailable)?;
         self.authentication()
             .map_err(|_| error(ErrorCode::Unavailable, "authentication_unavailable"))?;
         let authentication = self

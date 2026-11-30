@@ -149,12 +149,12 @@ impl Fixture {
         .unwrap();
     }
     /// Why Core refuses to delete the installation.
-    async fn deletion_refusal(&self, client_id: &str) -> String {
+    async fn deletion_refusal(&self, client_id: &str) -> &'static str {
         self.core
             .delete_installation(&self.admin, client_id, false)
             .await
             .unwrap_err()
-            .reason
+            .code()
     }
     async fn wait_active(&self, hostname: &str, active: bool) {
         tokio::time::timeout(Duration::from_secs(1), async {
@@ -617,8 +617,8 @@ async fn installation_deletion_needs_its_routes_deleted_and_removes_its_tunnel()
     );
     let missing = f.core.delete_installation(&f.admin, "missing", false).await;
     assert_eq!(
-        missing.unwrap_err().code,
-        waymark::protocol::ErrorCode::NotFound
+        missing.unwrap_err(),
+        waymark::management::Error::InstallationUnknown
     );
     assert_eq!(
         f.deletion_refusal(&edge.client_id).await,

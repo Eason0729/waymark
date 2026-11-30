@@ -1,10 +1,13 @@
 //! Installation initialization, access token checks and revocation use cases.
 mod approval;
 mod refresh;
-use super::{error, new_id};
-use crate::management::Core;
-use crate::management::{InstallationAccessToken, persistence::Installation};
-use crate::protocol::{AuthenticatedConnection, CallContext, ErrorCode, OperationError};
+use super::new_id;
+use crate::management::{
+    Core, InstallationAccessToken,
+    error::{Error, Result},
+    persistence::Installation,
+};
+use crate::protocol::{AuthenticatedConnection, CallContext, OperationError};
 use sha2::{Digest, Sha256};
 
 impl Core {
@@ -14,7 +17,7 @@ impl Core {
         &self,
         name: &str,
         tunnel: Option<crate::management::AssignedTunnel>,
-    ) -> Result<InstallationAccessToken, OperationError> {
+    ) -> Result<InstallationAccessToken> {
         let _hub = self.0.hub.lock().await;
         self.ensure_running()?;
         if let Some(access_token) = self.0.store.local_access_token().await? {
@@ -48,7 +51,7 @@ impl Core {
         &self,
         acting_user_id: &str,
         installation_id: &str,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
         let installation = self
@@ -56,14 +59,14 @@ impl Core {
             .store
             .installation(installation_id)
             .await?
-            .ok_or_else(|| error(ErrorCode::NotFound, "installation_unknown"))?;
+            .ok_or(Error::InstallationUnknown)?;
         if installation.revoked {
             return Ok(());
         }
         self.0.store.revoke_installation(installation_id).await?;
         tracing::info!(installation_id, "Installation revoked");
         if let Some(session) = hub.sessions.get(installation_id) {
-            session.stop(error(ErrorCode::Unauthenticated, "access_token_revoked"));
+            session.stop(Error::AccessTokenRevoked.into());
         }
         hub.close_connections(installation_id);
         Ok(())
@@ -75,7 +78,7 @@ impl Core {
         acting_user_id: &str,
         installation_id: &str,
         force: bool,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let mut hub = self.0.hub.lock().await;
         self.require_admin(acting_user_id).await?;
         if self.0.store.installation(installation_id).await?.is_none() {
@@ -87,31 +90,31 @@ impl Core {
                     .has_installation_request(installation_id, at)
                     .await?
                 {
-                    error(ErrorCode::FailedPrecondition, "installation_not_installed")
+                    Error::InstallationNotInstalled
                 } else {
-                    error(ErrorCode::NotFound, "installation_unknown")
+                    Error::InstallationUnknown
                 },
             );
         }
         let core_installation = self.0.store.local_access_token().await?;
         let refusal =
             if core_installation.is_some_and(|core| core.installation_id == installation_id) {
-                Some("installation_used_by_core")
+                Some(Error::InstallationUsedByCore)
             } else if hub.is_connected(installation_id) {
-                Some("installation_connected")
+                Some(Error::InstallationConnected)
             } else if hub
                 .routes
                 .values()
                 .any(|r| r.installation_id == installation_id)
             {
-                Some("installation_has_routes")
+                Some(Error::InstallationHasRoutes)
             } else if !force && hub.recently_connected(installation_id) {
-                Some("installation_recently_connected")
+                Some(Error::InstallationRecentlyConnected)
             } else {
                 None
             };
-        if let Some(reason) = refusal {
-            return Err(error(ErrorCode::FailedPrecondition, reason));
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
         self.0.store.delete_installation(installation_id).await?;
         hub.disconnected_since.remove(installation_id);
@@ -126,22 +129,22 @@ impl Core {
         &self,
         hub: &super::InterconnectHub,
         context: &CallContext,
-    ) -> Result<Installation, OperationError> {
+    ) -> Result<Installation> {
         if context.cancellation.is_cancelled() || self.0.shutdown.is_cancelled() {
-            return Err(error(ErrorCode::Unavailable, "call_cancelled"));
+            return Err(Error::CallCancelled);
         }
         if let Some(installation_id) = &context.connection_installation_id {
             let connection = hub
                 .connections
                 .get(installation_id)
                 .filter(|c| c.cancel == context.cancellation)
-                .ok_or_else(|| error(ErrorCode::Unavailable, "connection_closed"))?;
+                .ok_or(Error::ConnectionClosed)?;
             if connection
                 .expires_at
                 .is_some_and(|at| at <= super::authentication::now(self))
             {
                 connection.cancel.cancel();
-                return Err(error(ErrorCode::Unavailable, "connection_expired"));
+                return Err(Error::ConnectionExpired);
             }
             return Ok(connection.installation.clone());
         }
@@ -153,27 +156,27 @@ impl Core {
     async fn authenticate_presented_access_token(
         &self,
         context: &CallContext,
-    ) -> Result<(Installation, Option<i64>), OperationError> {
+    ) -> Result<(Installation, Option<i64>)> {
         if context.cancellation.is_cancelled() || self.0.shutdown.is_cancelled() {
-            return Err(error(ErrorCode::Unavailable, "call_cancelled"));
+            return Err(Error::CallCancelled);
         }
         let secret = context
             .access_token
             .as_ref()
             .filter(|v| !v.is_empty())
-            .ok_or_else(|| error(ErrorCode::Unauthenticated, "access_token_invalid"))?;
+            .ok_or(Error::AccessTokenInvalid)?;
         let at = super::authentication::now(self);
         let (installation, expires_at) = self
             .0
             .store
             .installation_by_access_token(&Sha256::digest(secret.as_bytes()))
             .await?
-            .ok_or_else(|| error(ErrorCode::Unauthenticated, "access_token_invalid"))?;
+            .ok_or(Error::AccessTokenInvalid)?;
         if installation.revoked {
-            return Err(error(ErrorCode::Unauthenticated, "access_token_revoked"));
+            return Err(Error::AccessTokenRevoked);
         }
         if expires_at.is_some_and(|expiry| expiry <= at) {
-            return Err(error(ErrorCode::Unauthenticated, "access_token_expired"));
+            return Err(Error::AccessTokenExpired);
         }
         Ok((installation, expires_at))
     }
@@ -227,7 +230,7 @@ impl crate::protocol::CoreAuthentication for Core {
     fn installation_secret(&self, installation_id: &str) -> Result<String, OperationError> {
         let authentication = self
             .authentication()
-            .map_err(|_| error(ErrorCode::Unavailable, "authentication_unavailable"))?;
+            .map_err(|_| Error::AuthenticationUnavailable)?;
         Ok(authentication.key.installation_secret(installation_id))
     }
 }

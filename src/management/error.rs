@@ -47,23 +47,47 @@ pub enum Error {
     HostnameUsed,
     AuthenticationPolicyInvalid,
     AuthenticationRequiresOperatorSetup,
+    /// Authentication is not configured yet.
+    AuthenticationUnavailable,
     EncryptionFailed,
     PasswordWorkerFailed,
 
     // Sign-in and sessions.
     AuthenticationLimit,
+    AdministratorRequired,
     TokenInvalid,
 
     // Accounts.
     UserUnknown,
 
     // Installations.
+    InstallationUnknown,
+    InstallationNotInstalled,
+    InstallationUsedByCore,
+    InstallationConnected,
+    InstallationHasRoutes,
+    InstallationRecentlyConnected,
     RefreshTokenInvalid,
     RequestIdReused,
 
     // Interconnect.
+    AccessTokenInvalid,
     AccessTokenRevoked,
+    AccessTokenExpired,
+    /// The access token of an open connection expired; the installation reconnects.
+    ConnectionExpired,
+    ConnectionClosed,
     ConnectionReplaced,
+    CallCancelled,
+
+    // Routes.
+    LabelInvalid,
+    LabelReserved,
+    LabelUsed,
+    LabelUsedByCore,
+    RouteUnknown,
+    RouteActive,
+    RouteRecentlyOnline,
 
     // OAuth.
     OAuthUrlInvalid,
@@ -93,15 +117,35 @@ impl Error {
             Self::HostnameUsed => "hostname_used",
             Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
             Self::AuthenticationRequiresOperatorSetup => "authentication_requires_operator_setup",
+            Self::AuthenticationUnavailable => "authentication_unavailable",
             Self::EncryptionFailed => "encryption_failed",
             Self::PasswordWorkerFailed => "password_worker_failed",
             Self::AuthenticationLimit => "authentication_limit",
+            Self::AdministratorRequired => "administrator_required",
             Self::TokenInvalid => "token_invalid",
             Self::UserUnknown => "user_unknown",
+            Self::InstallationUnknown => "installation_unknown",
+            Self::InstallationNotInstalled => "installation_not_installed",
+            Self::InstallationUsedByCore => "installation_used_by_core",
+            Self::InstallationConnected => "installation_connected",
+            Self::InstallationHasRoutes => "installation_has_routes",
+            Self::InstallationRecentlyConnected => "installation_recently_connected",
             Self::RefreshTokenInvalid => "refresh_token_invalid",
             Self::RequestIdReused => "request_id_reused",
+            Self::AccessTokenInvalid => "access_token_invalid",
             Self::AccessTokenRevoked => "access_token_revoked",
+            Self::AccessTokenExpired => "access_token_expired",
+            Self::ConnectionExpired => "connection_expired",
+            Self::ConnectionClosed => "connection_closed",
             Self::ConnectionReplaced => "connection_replaced",
+            Self::CallCancelled => "call_cancelled",
+            Self::LabelInvalid => "label_invalid",
+            Self::LabelReserved => "label_reserved",
+            Self::LabelUsed => "label_used",
+            Self::LabelUsedByCore => "label_used_by_core",
+            Self::RouteUnknown => "route_unknown",
+            Self::RouteActive => "route_active",
+            Self::RouteRecentlyOnline => "route_recently_online",
             Self::OAuthUrlInvalid => "oauth_url_invalid",
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
@@ -120,6 +164,8 @@ impl Error {
             | Self::HostnameInvalid
             | Self::HostnameOutsideZone
             | Self::AuthenticationPolicyInvalid
+            | Self::LabelInvalid
+            | Self::LabelReserved
             | Self::OAuthUrlInvalid
             | Self::OAuthClientInvalid
             | Self::OAuthRedirectInvalid
@@ -128,17 +174,32 @@ impl Error {
             | Self::InvalidScope
             | Self::InvalidTarget
             | Self::UnsupportedResponseType => Kind::InvalidArgument,
-            Self::TokenInvalid | Self::RefreshTokenInvalid | Self::AccessTokenRevoked => {
-                Kind::Unauthenticated
-            }
-            Self::UserUnknown => Kind::NotFound,
+            Self::TokenInvalid
+            | Self::RefreshTokenInvalid
+            | Self::AccessTokenInvalid
+            | Self::AccessTokenRevoked
+            | Self::AccessTokenExpired => Kind::Unauthenticated,
+            Self::AdministratorRequired => Kind::PermissionDenied,
+            Self::UserUnknown | Self::InstallationUnknown | Self::RouteUnknown => Kind::NotFound,
             Self::StateFilePermissions
             | Self::AuthenticationRequiresOperatorSetup
-            | Self::RequestIdReused => Kind::FailedPrecondition,
-            Self::HostnameUsed => Kind::AlreadyExists,
+            | Self::InstallationNotInstalled
+            | Self::InstallationUsedByCore
+            | Self::InstallationConnected
+            | Self::InstallationHasRoutes
+            | Self::InstallationRecentlyConnected
+            | Self::RequestIdReused
+            | Self::RouteActive
+            | Self::RouteRecentlyOnline => Kind::FailedPrecondition,
+            Self::HostnameUsed | Self::LabelUsed | Self::LabelUsedByCore => Kind::AlreadyExists,
             Self::ConnectionReplaced => Kind::Aborted,
             Self::AuthenticationLimit => Kind::ResourceExhausted,
-            Self::ServiceStopped | Self::OAuthMetadataUnavailable => Kind::Unavailable,
+            Self::ServiceStopped
+            | Self::AuthenticationUnavailable
+            | Self::ConnectionExpired
+            | Self::ConnectionClosed
+            | Self::CallCancelled
+            | Self::OAuthMetadataUnavailable => Kind::Unavailable,
             Self::StorageFailure
             | Self::BackgroundTaskFailed
             | Self::EncryptionFailed

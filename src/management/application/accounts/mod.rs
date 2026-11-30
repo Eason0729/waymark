@@ -4,11 +4,14 @@ mod commands;
 
 use super::{
     authentication::{Authentication, Write, verify_second_factor},
-    error,
     sign_in::{authenticate_dashboard, require_administrator},
 };
-use crate::management::{Core, authentication::*, persistence::Account};
-use crate::protocol::{ErrorCode, OperationError};
+use crate::management::{
+    Core,
+    authentication::*,
+    error::{Error, Result},
+    persistence::Account,
+};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -68,14 +71,14 @@ impl Core {
         })
     }
 
-    pub(crate) async fn require_admin(&self, user_id: &str) -> Result<(), OperationError> {
+    pub(crate) async fn require_admin(&self, user_id: &str) -> Result<()> {
         if self.0.shutdown.is_cancelled() {
-            return Err(error(ErrorCode::Unavailable, "service_stopped"));
+            return Err(Error::ServiceStopped);
         }
         if self.0.store.is_administrator(user_id).await? {
             Ok(())
         } else {
-            Err(error(ErrorCode::PermissionDenied, "administrator_required"))
+            Err(Error::AdministratorRequired)
         }
     }
 }

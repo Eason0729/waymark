@@ -1,9 +1,8 @@
 use super::{DeleteQuery, body, dashboard_token, limited, valid_host};
 use crate::management::{
-    Core,
+    Core, Kind,
     authentication::{AuthError, AuthResult, ErrorKind, InstallationDetails, RefreshResponse},
 };
-use crate::protocol::ErrorCode;
 use axum::{
     Json, Router,
     body::Bytes,
@@ -175,9 +174,9 @@ pub(super) async fn delete(
     ];
     match core.delete_installation(&user.id, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(error) if error.code == ErrorCode::NotFound => Ok(StatusCode::NO_CONTENT),
+        Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(AuthError::operation(
-            error,
+            error.into(),
             &reasons,
             "installation_unavailable",
         )),

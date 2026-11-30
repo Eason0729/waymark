@@ -209,7 +209,7 @@ where
     let access_token = core
         .bootstrap_local("Core", None)
         .await
-        .map_err(|error| io::Error::other(error.reason))?;
+        .map_err(io::Error::other)?;
     let (runner, proxy, source) = waymark::proxy::ProxyRunner::new(
         waymark::interconnect::in_process_core(core.clone(), access_token),
         core.rate_limiter(),

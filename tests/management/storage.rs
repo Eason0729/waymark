@@ -188,7 +188,7 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
             .delete_installation(&admin, id, false)
             .await
             .unwrap_err()
-            .reason,
+            .code(),
         "installation_recently_connected"
     );
     tokio::time::advance(Duration::from_secs(3)).await;

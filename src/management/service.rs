@@ -23,6 +23,12 @@ impl From<Error> for OperationError {
     }
 }
 
+impl From<Error> for tonic::Status {
+    fn from(error: Error) -> Self {
+        OperationError::from(error).into()
+    }
+}
+
 #[tonic::async_trait]
 impl Interconnect for Core {
     async fn get_tunnel(
