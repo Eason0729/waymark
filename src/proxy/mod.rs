@@ -9,7 +9,7 @@ mod response_headers;
 mod runner;
 mod streaming;
 pub use authorization::Authorization;
-use authorization::AuthorizationError;
+use authorization::{AuthorizationError, Credential, Decision};
 use axum::body::Body;
 pub use backend::{BackendConnector, BackendIo, BackendRef};
 use forwarding::Forwarding;
@@ -180,15 +180,6 @@ impl MatchedRoute {
     }
 }
 
-/// Outcome of authenticating a request credential before the route's rule is applied.
-enum RequestAuthentication {
-    Anonymous,
-    Authenticated {
-        token: Arc<str>,
-        authentication: Box<authentication::CachedAuthentication>,
-    },
-    Failed(AuthorizationError),
-}
 /// A request the route's rule admits.
 struct Authorized {
     permit: crate::rate_limit::RequestPermit,
@@ -197,8 +188,6 @@ struct Authorized {
     /// Signed-in user forwarded to the application.
     user: Option<crate::protocol::User>,
 }
-/// The request carries an ambiguous or malformed credential.
-struct MalformedCredential;
 
 #[derive(Clone)]
 pub struct Proxy {
@@ -329,8 +318,9 @@ impl Proxy {
             .expect("fixed response")
     }
 
-    /// Apply the route's rule, count the request against the matching rate limit, and start
-    /// stream authorization for an authenticated private exchange.
+    /// Authenticate the request credential, count the request against the matching rate
+    /// limit, apply the route's rule, and start stream authorization for an authenticated
+    /// exchange.
     async fn authorize(
         &self,
         headers: &http::HeaderMap,
@@ -338,110 +328,63 @@ impl Proxy {
         route: &MatchedRoute,
         permit: crate::rate_limit::UnclassifiedPermit,
     ) -> Result<Authorized, Box<Response<Body>>> {
-        let Ok(outcome) = self.authenticate_request(headers, route.rule()).await else {
-            let response =
-                forwarding::response(StatusCode::BAD_REQUEST, "Ambiguous or malformed credential");
-            return Err(Box::new(respond_unauthenticated(permit, response)));
+        let token = route.rule().credential(headers);
+        let result = match &token {
+            Ok(Some(token)) => Some(
+                self.inner
+                    .authentication
+                    .authenticate(token, &self.inner.closed)
+                    .await,
+            ),
+            _ => None,
         };
-        let authenticated = matches!(outcome, RequestAuthentication::Authenticated { .. });
+        let credential = match (&token, &result) {
+            (Err(()), _) => Credential::Malformed,
+            (Ok(None), None)
+                if *route.rule() != Authorization::OptionalUser
+                    && !self.inner.authentication.connection().connected =>
+            {
+                Credential::Unavailable
+            }
+            (_, None) => Credential::Absent,
+            (_, Some(result)) => Credential::from(result),
+        };
         let permit = permit
-            .classify(authenticated)
+            .classify(matches!(credential, Credential::Authenticated(_)))
             .map_err(|e| Box::new(e.response()))?;
-        let (token, authentication) = match outcome {
-            RequestAuthentication::Anonymous => {
-                return Ok(Authorized {
-                    permit,
-                    stream: None,
-                    user: None,
-                });
+        let user = match route.rule().decide(credential, &route.label) {
+            Decision::Anonymous => None,
+            Decision::Allow { .. } if matches!(&result, Some(Ok(a)) if a.reusable_until <= tokio::time::Instant::now()) =>
+            {
+                return Err(Box::new(self.denied(
+                    route,
+                    request_uri,
+                    AuthorizationError::Unavailable,
+                )));
             }
-            RequestAuthentication::Failed(error) => {
-                return Err(Box::new(self.denied(route, request_uri, error)));
-            }
-            RequestAuthentication::Authenticated {
-                token,
-                authentication,
-            } => (token, authentication),
+            Decision::Allow { user } => user.cloned(),
+            Decision::Deny(error) => return Err(Box::new(self.denied(route, request_uri, error))),
         };
-        if !route
-            .rule()
-            .allows(Some(&authentication.identity), &route.label)
-        {
-            return Err(Box::new(self.denied(
-                route,
-                request_uri,
-                AuthorizationError::Denied,
-            )));
-        }
-        if authentication.reusable_until <= tokio::time::Instant::now() {
-            return Err(Box::new(self.denied(
-                route,
-                request_uri,
-                AuthorizationError::Unavailable,
-            )));
-        }
-        let user = route
-            .rule()
-            .forwarded_user(&authentication.identity)
-            .cloned();
-        let reauthentication = Reauthentication {
-            rule: route.rule().clone(),
-            label: route.label.clone(),
-            token,
+        // An admitted, authenticated request stays authorized only while its token does.
+        let stream = match (token, result) {
+            (Ok(Some(token)), Some(Ok(authentication))) => {
+                let reauthentication = Reauthentication {
+                    rule: route.rule().clone(),
+                    label: route.label.clone(),
+                    token,
+                };
+                Some(StreamAuthorization::start(
+                    &self.inner,
+                    reauthentication,
+                    authentication,
+                ))
+            }
+            _ => None,
         };
         Ok(Authorized {
             permit,
-            stream: Some(StreamAuthorization::start(
-                &self.inner,
-                reauthentication,
-                *authentication,
-            )),
+            stream,
             user,
-        })
-    }
-
-    /// Authenticate the request credential through the Interconnect session.
-    async fn authenticate_request(
-        &self,
-        headers: &http::HeaderMap,
-        rule: &Authorization,
-    ) -> Result<RequestAuthentication, MalformedCredential> {
-        use authentication::AuthenticationError;
-        if *rule == Authorization::Public {
-            return Ok(RequestAuthentication::Anonymous);
-        }
-        let token = match authorization::token(headers, rule.uses_bearer()) {
-            Err(()) => return Err(MalformedCredential),
-            Ok(None) if *rule == Authorization::OptionalUser => {
-                return Ok(RequestAuthentication::Anonymous);
-            }
-            _ if !self.inner.authentication.connection().connected => {
-                return Ok(RequestAuthentication::Failed(
-                    AuthorizationError::Unavailable,
-                ));
-            }
-            Ok(None) => return Ok(RequestAuthentication::Failed(AuthorizationError::Invalid)),
-            Ok(Some(token)) => token,
-        };
-        let result = self
-            .inner
-            .authentication
-            .authenticate(&token, &self.inner.closed)
-            .await;
-        Ok(match result {
-            Ok(authentication) => RequestAuthentication::Authenticated {
-                token,
-                authentication: Box::new(authentication),
-            },
-            Err(AuthenticationError::Invalid) if *rule == Authorization::OptionalUser => {
-                RequestAuthentication::Anonymous
-            }
-            Err(AuthenticationError::Invalid) => {
-                RequestAuthentication::Failed(AuthorizationError::Invalid)
-            }
-            Err(AuthenticationError::Unavailable) => {
-                RequestAuthentication::Failed(AuthorizationError::Unavailable)
-            }
         })
     }
 

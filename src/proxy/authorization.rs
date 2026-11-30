@@ -2,13 +2,14 @@
 use crate::protocol::User;
 use crate::protocol::cookies::SESSION_COOKIE;
 use crate::proxy::{
-    authentication::Identity,
+    authentication::{AuthenticationError, CachedAuthentication, Identity},
     cookies::{cookie_pairs, split_cookie},
     forwarding::response,
 };
 use http::{HeaderMap, StatusCode, header};
 use std::sync::Arc;
 
+/// A `waymark.auth` value.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Authorization {
     Public,
@@ -46,6 +47,9 @@ impl std::str::FromStr for Authorization {
 /// Why a request or stream is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AuthorizationError {
+    /// An ambiguous or malformed credential.
+    Malformed,
+    /// A missing, expired or revoked credential.
     Invalid,
     Denied,
     Unavailable,
@@ -53,6 +57,7 @@ pub(crate) enum AuthorizationError {
 impl std::fmt::Display for AuthorizationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::Malformed => "Ambiguous or malformed credential",
             Self::Invalid => "Authentication expired or revoked",
             Self::Denied => "Access denied",
             Self::Unavailable => "Authentication unavailable",
@@ -60,6 +65,37 @@ impl std::fmt::Display for AuthorizationError {
     }
 }
 impl std::error::Error for AuthorizationError {}
+
+/// The credential a request presents, after authentication.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Credential<'a> {
+    Absent,
+    Malformed,
+    Invalid,
+    Unavailable,
+    Authenticated(&'a Identity),
+}
+impl<'a> From<&'a Result<CachedAuthentication, AuthenticationError>> for Credential<'a> {
+    fn from(result: &'a Result<CachedAuthentication, AuthenticationError>) -> Self {
+        match result {
+            Ok(authentication) => Self::Authenticated(&authentication.identity),
+            Err(AuthenticationError::Invalid) => Self::Invalid,
+            Err(AuthenticationError::Unavailable) => Self::Unavailable,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Decision<'a> {
+    /// Forward without an identity.
+    Anonymous,
+    /// Forward under the authenticated identity; `user` is the signed-in user the
+    /// application receives.
+    Allow {
+        user: Option<&'a User>,
+    },
+    Deny(AuthorizationError),
+}
 
 impl Authorization {
     /// Whether the identity may use a route of `label`.
@@ -85,14 +121,44 @@ impl Authorization {
         }
     }
 
-    /// The signed-in user a cookie rule forwards to the application; MCP rules forward none.
-    pub(crate) fn forwarded_user<'a>(&self, identity: &'a Identity) -> Option<&'a User> {
-        if self.uses_bearer() || *self == Self::Public {
-            return None;
-        }
-        match identity {
-            Identity::User(u) => Some(u),
+    /// Applies the rule to a credential presented for a route of `label`.
+    pub(crate) fn decide<'a>(&self, credential: Credential<'a>, label: &str) -> Decision<'a> {
+        let identity = match credential {
+            _ if *self == Self::Public => return Decision::Anonymous,
+            Credential::Malformed => return Decision::Deny(AuthorizationError::Malformed),
+            Credential::Unavailable => return Decision::Deny(AuthorizationError::Unavailable),
+            Credential::Absent | Credential::Invalid if *self == Self::OptionalUser => {
+                return Decision::Anonymous;
+            }
+            Credential::Absent | Credential::Invalid => {
+                return Decision::Deny(AuthorizationError::Invalid);
+            }
+            Credential::Authenticated(identity) => identity,
+        };
+        let user = match identity {
+            Identity::User(user) => Some(user),
+            Identity::Mcp { .. } => None,
+        };
+        // An MCP token covers only the labels it was approved for.
+        let mcp = match identity {
+            Identity::Mcp { labels, user } if labels.iter().any(|l| l == label) => {
+                Some(user.as_ref())
+            }
             _ => None,
+        };
+        let allowed = match self {
+            Self::Public | Self::OptionalUser => true,
+            Self::User => user.is_some(),
+            Self::Admin => user.is_some_and(|u| u.admin),
+            Self::NamedUser(n) => user.is_some_and(|u| u.name == *n),
+            Self::Mcp => mcp.is_some(),
+            Self::McpAdmin => mcp.flatten().is_some_and(|u| u.admin),
+            Self::McpUser(n) => mcp.flatten().is_some_and(|u| u.name == *n),
+        };
+        if allowed {
+            Decision::Allow { user }
+        } else {
+            Decision::Deny(AuthorizationError::Denied)
         }
     }
 
@@ -100,19 +166,19 @@ impl Authorization {
         matches!(self, Self::Mcp | Self::McpAdmin | Self::McpUser(_))
     }
 
+    /// Reads the bearer token for MCP rules, nothing for public routes, otherwise the SSO
+    /// session cookie. `Err` marks an ambiguous or malformed credential.
+    pub(crate) fn credential(&self, headers: &HeaderMap) -> Result<Option<Arc<str>>, ()> {
+        match self {
+            Self::Public => Ok(None),
+            _ if self.uses_bearer() => bearer_token(headers),
+            _ => session_cookie_token(headers),
+        }
+    }
+
     /// The public path prefix when none is configured: MCP services commonly serve on `/mcp`.
     pub fn default_path(&self) -> &'static str {
         if self.uses_bearer() { "/mcp" } else { "/" }
-    }
-}
-
-/// Reads the bearer token for MCP rules, otherwise the SSO session cookie.
-/// `Err` marks an ambiguous or malformed credential.
-pub(crate) fn token(headers: &HeaderMap, bearer: bool) -> Result<Option<Arc<str>>, ()> {
-    if bearer {
-        bearer_token(headers)
-    } else {
-        session_cookie_token(headers)
     }
 }
 
@@ -172,6 +238,9 @@ pub(crate) fn denied(
     error: AuthorizationError,
 ) -> http::Response<axum::body::Body> {
     let mut response = match error {
+        AuthorizationError::Malformed => {
+            response(StatusCode::BAD_REQUEST, "Ambiguous or malformed credential")
+        }
         AuthorizationError::Unavailable => response(
             StatusCode::SERVICE_UNAVAILABLE,
             "Authentication unavailable",
@@ -180,10 +249,12 @@ pub(crate) fn denied(
         AuthorizationError::Invalid if rule.uses_bearer() => bearer_challenge(hostname, path),
         AuthorizationError::Invalid => login_redirect(management_hostname, hostname, request_uri),
     };
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        http::HeaderValue::from_static("no-store"),
-    );
+    if error != AuthorizationError::Malformed {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            http::HeaderValue::from_static("no-store"),
+        );
+    }
     response
 }
 
