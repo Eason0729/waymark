@@ -4,18 +4,17 @@ use super::super::{
     new_id,
     sign_in::{authenticate_dashboard, require_administrator},
 };
+use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
-    authentication::{
-        AuthError, AuthResult, ConfirmResponse, ErrorKind, InstallResponse, InstallationDetails,
-    },
+    authentication::{ConfirmResponse, InstallResponse, InstallationDetails},
     persistence::{Account, AuthTx, InstallationRequest, Table},
 };
 use std::collections::{HashMap, HashSet};
 use zeroize::Zeroizing;
 
-async fn administrator(tx: &AuthTx, dashboard_token: &str, at: i64) -> AuthResult<Account> {
+async fn administrator(tx: &AuthTx, dashboard_token: &str, at: i64) -> Result<Account> {
     let actor = authenticate_dashboard(tx, dashboard_token, at).await?;
     require_administrator(&actor)?;
     Ok(actor)
@@ -77,17 +76,18 @@ fn installation_details(
     }
 }
 
-fn installation_name(approve: bool, name: Option<&str>) -> AuthResult<Option<String>> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "installation_name_invalid");
+fn installation_name(approve: bool, name: Option<&str>) -> Result<Option<String>> {
     match (approve, name.map(str::trim)) {
         (true, Some(name)) => {
             let valid = !name.is_empty()
                 && name.chars().count() <= 200
                 && !name.chars().any(char::is_control);
-            valid.then(|| Some(name.to_owned())).ok_or_else(invalid)
+            valid
+                .then(|| Some(name.to_owned()))
+                .ok_or(Error::InstallationNameInvalid)
         }
         (false, None) => Ok(None),
-        _ => Err(invalid()),
+        _ => Err(Error::InstallationNameInvalid),
     }
 }
 
@@ -96,7 +96,7 @@ fn confirmation_context(installation_id: &str) -> String {
 }
 
 impl Core {
-    async fn installation_activity(&self) -> AuthResult<Activity> {
+    async fn installation_activity(&self) -> Result<Activity> {
         let connected = {
             let hub = self.0.hub.lock().await;
             hub.sessions
@@ -114,7 +114,7 @@ impl Core {
     }
 
     /// Start an installation: return its installation token and approval URL.
-    pub async fn install(&self) -> AuthResult<InstallResponse> {
+    pub async fn install(&self) -> Result<InstallResponse> {
         let policy = &self.authentication()?.policy;
         let write = self.write_authentication().await?;
         let at = write.at;
@@ -123,7 +123,7 @@ impl Core {
             .full(Table::InstallationRequests, policy.maximum_records)
             .await?
         {
-            return Err(AuthError::new(ErrorKind::RateLimited, "installation_limit"));
+            return Err(Error::InstallationLimit);
         }
         let secret = Zeroizing::new(token());
         let request = InstallationRequest {
@@ -159,7 +159,7 @@ impl Core {
         installation_id: &str,
         approve: bool,
         name: Option<&str>,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         self.authentication()?;
         let name = installation_name(approve, name)?;
         let write = self.write_authentication().await?;
@@ -168,12 +168,12 @@ impl Core {
             .tx
             .installation_request(installation_id)
             .await?
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "installation_unknown"))?;
+            .ok_or(Error::InstallationUnknown)?;
         if request
             .approved
             .is_some_and(|previous| previous != approve || request.name != name)
         {
-            return Err(AuthError::new(ErrorKind::Conflict, "installation_decided"));
+            return Err(Error::InstallationDecided);
         }
         if request.approved.is_none() {
             request.approved = Some(approve);
@@ -190,24 +190,24 @@ impl Core {
     pub async fn confirm_installation(
         &self,
         installation_token: &str,
-    ) -> AuthResult<Option<ConfirmResponse>> {
+    ) -> Result<Option<ConfirmResponse>> {
         let authentication = self.authentication()?;
         let write = self.write_authentication().await?;
         let tx = &write.tx;
         let request = tx
             .installation_request_by_token(&digest(installation_token))
             .await?
-            .ok_or_else(|| AuthError::new(ErrorKind::Gone, "installation_unavailable"))?;
+            .ok_or(Error::InstallationUnavailable)?;
         let installation = tx.installation(&request.id).await?;
         if installation
             .as_ref()
             .is_some_and(|installation| installation.revoked)
         {
-            return Err(AuthError::new(ErrorKind::Forbidden, "installation_revoked"));
+            return Err(Error::InstallationRevoked);
         }
         match request.approved {
             None => return Ok(None),
-            Some(false) => return Err(AuthError::new(ErrorKind::Forbidden, "installation_denied")),
+            Some(false) => return Err(Error::InstallationDenied),
             Some(true) => (),
         }
         if let Some(sealed) = &request.confirmation {
@@ -216,10 +216,12 @@ impl Core {
                 .unseal(&confirmation_context(&request.id), sealed)?;
             return serde_json::from_slice(&bytes)
                 .map(Some)
-                .map_err(|cause| storage_error(cause).into());
+                .map_err(storage_error);
         }
         if installation.is_some() {
-            return Err(storage_error("installation exists without its confirmation").into());
+            return Err(storage_error(
+                "installation exists without its confirmation",
+            ));
         }
         // Issue the installation ID and first refresh token, sealed for retries.
         let refresh = Zeroizing::new(token());
@@ -241,7 +243,7 @@ impl Core {
     pub async fn list_installations(
         &self,
         dashboard_token: &str,
-    ) -> AuthResult<Vec<InstallationDetails>> {
+    ) -> Result<Vec<InstallationDetails>> {
         let (requests, installations) = {
             let (tx, at) = self.read_authentication().await?;
             administrator(&tx, dashboard_token, at).await?;
@@ -269,7 +271,7 @@ impl Core {
         &self,
         dashboard_token: &str,
         installation_id: &str,
-    ) -> AuthResult<InstallationDetails> {
+    ) -> Result<InstallationDetails> {
         let (request, installation) = {
             let (tx, at) = self.read_authentication().await?;
             administrator(&tx, dashboard_token, at).await?;
@@ -284,7 +286,7 @@ impl Core {
                 Ok(details(&request, installation.as_ref(), &activity))
             }
             (None, Some(installation)) => Ok(installation_details(&installation, &activity)),
-            (None, None) => Err(AuthError::new(ErrorKind::NotFound, "installation_unknown")),
+            (None, None) => Err(Error::InstallationUnknown),
         }
     }
 }

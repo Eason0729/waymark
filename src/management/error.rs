@@ -82,13 +82,20 @@ pub enum Error {
     TotpNotEnabled,
 
     // Installations.
+    InstallationLimit,
+    InstallationNameInvalid,
     InstallationUnknown,
+    InstallationDecided,
+    InstallationUnavailable,
+    InstallationRevoked,
+    InstallationDenied,
     InstallationNotInstalled,
     InstallationUsedByCore,
     InstallationConnected,
     InstallationHasRoutes,
     InstallationRecentlyConnected,
     RefreshTokenInvalid,
+    RequestIdInvalid,
     RequestIdReused,
 
     // Interconnect.
@@ -174,13 +181,20 @@ impl Error {
             Self::TotpDigitsInvalid => "totp_digits_invalid",
             Self::TotpAlreadyEnabled => "totp_already_enabled",
             Self::TotpNotEnabled => "totp_not_enabled",
+            Self::InstallationLimit => "installation_limit",
+            Self::InstallationNameInvalid => "installation_name_invalid",
             Self::InstallationUnknown => "installation_unknown",
+            Self::InstallationDecided => "installation_decided",
+            Self::InstallationUnavailable => "installation_unavailable",
+            Self::InstallationRevoked => "installation_revoked",
+            Self::InstallationDenied => "installation_denied",
             Self::InstallationNotInstalled => "installation_not_installed",
             Self::InstallationUsedByCore => "installation_used_by_core",
             Self::InstallationConnected => "installation_connected",
             Self::InstallationHasRoutes => "installation_has_routes",
             Self::InstallationRecentlyConnected => "installation_recently_connected",
             Self::RefreshTokenInvalid => "refresh_token_invalid",
+            Self::RequestIdInvalid => "request_id_invalid",
             Self::RequestIdReused => "request_id_reused",
             Self::AccessTokenInvalid => "access_token_invalid",
             Self::AccessTokenRevoked => "access_token_revoked",
@@ -229,6 +243,8 @@ impl Error {
             | Self::PasswordPolicy { .. }
             | Self::ProofRequired
             | Self::TotpDigitsInvalid
+            | Self::InstallationNameInvalid
+            | Self::RequestIdInvalid
             | Self::LabelInvalid
             | Self::LabelReserved
             | Self::CloudflareConfigurationInvalid
@@ -248,7 +264,9 @@ impl Error {
             | Self::AccessTokenInvalid
             | Self::AccessTokenRevoked
             | Self::AccessTokenExpired => Kind::Unauthenticated,
-            Self::AdministratorRequired => Kind::PermissionDenied,
+            Self::AdministratorRequired | Self::InstallationRevoked | Self::InstallationDenied => {
+                Kind::PermissionDenied
+            }
             Self::SessionUnknown
             | Self::UserUnknown
             | Self::EnrollmentUnknown
@@ -263,6 +281,7 @@ impl Error {
             | Self::EnrollmentUnavailable
             | Self::TotpAlreadyEnabled
             | Self::TotpNotEnabled
+            | Self::InstallationDecided
             | Self::InstallationNotInstalled
             | Self::InstallationUsedByCore
             | Self::InstallationConnected
@@ -276,7 +295,8 @@ impl Error {
             | Self::DnsRecordConflict => Kind::FailedPrecondition,
             Self::HostnameUsed | Self::LabelUsed | Self::LabelUsedByCore => Kind::AlreadyExists,
             Self::ConnectionReplaced => Kind::Aborted,
-            Self::AuthenticationLimit => Kind::ResourceExhausted,
+            Self::InstallationUnavailable => Kind::Gone,
+            Self::AuthenticationLimit | Self::InstallationLimit => Kind::ResourceExhausted,
             Self::ServiceStopped
             | Self::AuthenticationUnavailable
             | Self::ConnectionExpired

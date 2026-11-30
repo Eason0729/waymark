@@ -1,9 +1,9 @@
 use super::super::authentication::{digest, now, timestamp, token};
-use crate::management::error::Result;
+use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
-    authentication::{AuthError, AuthResult, EncryptionKey, ErrorKind, RefreshResponse},
+    authentication::{EncryptionKey, RefreshResponse},
     persistence::RefreshRotation,
 };
 use zeroize::Zeroizing;
@@ -18,12 +18,9 @@ struct Rotation {
 
 const ACCESS_TOKEN_LIFETIME_SECONDS: i64 = 7 * 86400;
 
-fn validate_request_id(request_id: &str) -> AuthResult<()> {
+fn validate_request_id(request_id: &str) -> Result<()> {
     if request_id.is_empty() || request_id.len() > 200 {
-        return Err(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "request_id_invalid",
-        ));
+        return Err(Error::RequestIdInvalid);
     }
     Ok(())
 }
@@ -39,14 +36,11 @@ impl Core {
         &self,
         refresh_token: &str,
         request_id: &str,
-    ) -> AuthResult<RefreshResponse> {
+    ) -> Result<RefreshResponse> {
         let authentication = self.authentication()?;
         validate_request_id(request_id)?;
         if refresh_token.is_empty() {
-            return Err(AuthError::new(
-                ErrorKind::Unauthenticated,
-                "refresh_token_invalid",
-            ));
+            return Err(Error::RefreshTokenInvalid);
         }
         let _hub = self.0.hub.lock().await;
         self.ensure_running()?;

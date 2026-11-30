@@ -567,7 +567,10 @@ async fn installation_deletion_requires_three_seconds_disconnected() {
         .await
         .unwrap();
     let unknown = f.core.installation(&f.dashboard, &edge.client_id).await;
-    assert_eq!(unknown.err().expect("deleted").code, "installation_unknown");
+    assert_eq!(
+        unknown.err().expect("deleted").code(),
+        "installation_unknown"
+    );
     f.core.shutdown().await.unwrap();
     running.abort();
 }
@@ -643,7 +646,7 @@ async fn installation_deletion_needs_its_routes_deleted_and_removes_its_tunnel()
         .core
         .refresh_installation(&edge.refresh_token, "after-deletion")
         .await;
-    assert_eq!(refresh.unwrap_err().code, "refresh_token_invalid");
+    assert_eq!(refresh.unwrap_err().code(), "refresh_token_invalid");
     // The label is free for another client.
     let next = f.edge("next").await;
     f.add(&next, "app").await.unwrap();

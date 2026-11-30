@@ -12,8 +12,8 @@ use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark::interconnect::core_authentication;
 use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey, ErrorKind},
+    Core, CoreConfig, Error, Kind,
+    authentication::{AuthenticationPolicy, EncryptionKey},
 };
 use waymark::protocol::InstallationAuthentication;
 
@@ -723,16 +723,16 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
             .refresh_installation(initial, "other")
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     assert_eq!(
         f.core
             .refresh_installation(first["refresh_token"].as_str().unwrap(), "first")
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Conflict
+            .kind(),
+        Kind::FailedPrecondition
     );
     let old = f
         .core
@@ -752,8 +752,8 @@ async fn refresh_deduplicates_only_the_latest_rotation_and_keeps_older_access_to
             .refresh_installation(initial, "first")
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     assert_eq!(
         to_json(
@@ -836,11 +836,11 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
     );
     let (second, request) = match (a, b) {
         (Ok(value), Err(error)) => {
-            assert_eq!(error.kind, ErrorKind::Unauthenticated);
+            assert_eq!(error.kind(), Kind::Unauthenticated);
             (value, "a")
         }
         (Err(error), Ok(value)) => {
-            assert_eq!(error.kind, ErrorKind::Unauthenticated);
+            assert_eq!(error.kind(), Kind::Unauthenticated);
             (value, "b")
         }
         _ => panic!("one rotation must succeed"),
@@ -853,9 +853,8 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
         f.core
             .refresh_installation(second.refresh_token.as_str(), "failed")
             .await
-            .unwrap_err()
-            .kind,
-        ErrorKind::Unavailable
+            .unwrap_err(),
+        Error::StorageFailure
     );
     assert_eq!(
         to_json(f.core.refresh_installation(token, request).await.unwrap()),
@@ -894,8 +893,8 @@ async fn refresh_is_atomic_across_instances_and_recovers_after_restart() {
             .refresh_installation(token, request)
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     restarted.shutdown().await.unwrap();
 }
@@ -979,16 +978,16 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
             .refresh_installation(first.refresh_token.as_str(), "second")
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     assert_eq!(
         f.core
             .refresh_installation(second.refresh_token.as_str(), "third")
             .await
             .unwrap_err()
-            .kind,
-        ErrorKind::Unauthenticated
+            .kind(),
+        Kind::Unauthenticated
     );
     f.core.shutdown().await.unwrap();
 }
@@ -1136,7 +1135,7 @@ async fn concurrent_opposite_decisions_cannot_change_the_first_decision() {
         (Err(error), Ok(())) => (StatusCode::FORBIDDEN, error),
         _ => panic!("exactly one decision must succeed"),
     };
-    assert_eq!(error.kind, ErrorKind::Conflict);
+    assert_eq!(error.kind(), Kind::FailedPrecondition);
     assert_eq!(
         confirm(&f.router, issued["installation_token"].as_str().unwrap())
             .await
