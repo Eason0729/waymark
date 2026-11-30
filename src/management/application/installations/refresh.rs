@@ -1,4 +1,5 @@
 use super::super::authentication::{digest, now, timestamp, token};
+use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{AuthError, AuthResult, EncryptionKey, ErrorKind, RefreshResponse},
@@ -59,8 +60,7 @@ impl Core {
         let bytes = authentication
             .key
             .unseal(&refresh_context(&installation_id), &response)?;
-        let rotation: Rotation =
-            serde_json::from_slice(&bytes).map_err(|_| AuthError::unavailable())?;
+        let rotation: Rotation = serde_json::from_slice(&bytes).map_err(storage_error)?;
         // Derived rather than sealed with the rotation, so a rotation saved before Core issued
         // installation secrets carries it too.
         Ok(RefreshResponse {
@@ -79,8 +79,7 @@ fn rotation(key: &EncryptionKey, installation_id: &str, at: i64) -> AuthResult<R
         access_token: token(),
         expires_at: timestamp(expires_at),
     };
-    let encoded =
-        Zeroizing::new(serde_json::to_vec(&response).map_err(|_| AuthError::unavailable())?);
+    let encoded = Zeroizing::new(serde_json::to_vec(&response).map_err(storage_error)?);
     Ok(RefreshRotation {
         refresh_token_hash: digest(&response.refresh_token),
         access_token_hash: digest(&response.access_token),

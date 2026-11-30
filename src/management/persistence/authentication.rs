@@ -276,7 +276,7 @@ impl AuthTx {
             ))
             .await
             .map_err(failed)?
-            .ok_or_else(AuthError::unavailable)?;
+            .ok_or_else(|| storage_error("row count missing"))?;
         let count: i64 = row.try_get("", "count").map_err(failed)?;
         Ok(count >= maximum as i64)
     }
@@ -295,7 +295,7 @@ impl AuthTx {
             .one(&self.0)
             .await
             .map_err(failed)?
-            .ok_or_else(AuthError::unavailable)?;
+            .ok_or_else(|| storage_error("user missing for its credentials"))?;
         Ok(Some(Account::from_models(user, credential)))
     }
 
@@ -334,7 +334,7 @@ impl AuthTx {
             .map(|credential| {
                 let user = users
                     .remove(&credential.user_id)
-                    .ok_or_else(AuthError::unavailable)?;
+                    .ok_or_else(|| storage_error("user missing for its credentials"))?;
                 Ok(Account::from_models(user, credential))
             })
             .collect()
@@ -706,10 +706,15 @@ impl AuthTx {
         refresh_token_hash: Vec<u8>,
         confirmation: Vec<u8>,
     ) -> AuthResult<()> {
-        let decided_at = request.decided_at.ok_or_else(AuthError::unavailable)?;
+        let decided_at = request
+            .decided_at
+            .ok_or_else(|| storage_error("installation request undecided"))?;
         let approved = Installation {
             id: request.id.clone(),
-            display_name: request.name.clone().ok_or_else(AuthError::unavailable)?,
+            display_name: request
+                .name
+                .clone()
+                .ok_or_else(|| storage_error("installation request unnamed"))?,
             approved_at: Some(
                 std::time::UNIX_EPOCH + std::time::Duration::from_secs(decided_at as u64),
             ),

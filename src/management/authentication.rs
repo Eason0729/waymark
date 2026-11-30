@@ -140,10 +140,14 @@ impl std::fmt::Display for AuthError {
     }
 }
 impl std::error::Error for AuthError {}
-/// Storage and lifecycle failures; their reasons are internal and already logged.
+/// Storage and lifecycle failures keep their reason; any other reason is internal.
 impl From<OperationError> for AuthError {
     fn from(error: OperationError) -> Self {
-        Self::operation(error, &[], "authentication_unavailable")
+        Self::operation(
+            error,
+            &["service_stopped", "storage_failure"],
+            "authentication_unavailable",
+        )
     }
 }
 

@@ -6,6 +6,7 @@ use super::{
     new_id,
     sign_in::authenticate_dashboard,
 };
+use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{AuthError, AuthResult, ErrorKind, User},
@@ -148,8 +149,7 @@ impl Core {
         let decision = OAuthDecision {
             redirect_url: redirect.into(),
         };
-        let encoded =
-            Zeroizing::new(serde_json::to_vec(&decision).map_err(|_| AuthError::unavailable())?);
+        let encoded = Zeroizing::new(serde_json::to_vec(&decision).map_err(storage_error)?);
         consent.response = Some(
             self.authentication()?
                 .key
@@ -225,7 +225,7 @@ impl Core {
             .authentication()?
             .key
             .unseal(&format!("oauth-consent:{}", consent.id), sealed)?;
-        serde_json::from_slice(&bytes).map_err(|_| AuthError::unavailable())
+        serde_json::from_slice(&bytes).map_err(|cause| storage_error(cause).into())
     }
 
     pub async fn oauth_approvals(&self, dashboard_token: &str) -> AuthResult<Vec<OAuthApproval>> {

@@ -4,6 +4,7 @@ use super::super::{
     new_id,
     sign_in::{authenticate_dashboard, require_administrator},
 };
+use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{
@@ -215,10 +216,10 @@ impl Core {
                 .unseal(&confirmation_context(&request.id), sealed)?;
             return serde_json::from_slice(&bytes)
                 .map(Some)
-                .map_err(|_| AuthError::unavailable());
+                .map_err(|cause| storage_error(cause).into());
         }
         if installation.is_some() {
-            return Err(AuthError::unavailable());
+            return Err(storage_error("installation exists without its confirmation").into());
         }
         // Issue the installation ID and first refresh token, sealed for retries.
         let refresh = Zeroizing::new(token());
@@ -226,8 +227,7 @@ impl Core {
             client_id: request.id.clone(),
             refresh_token: refresh.to_string(),
         };
-        let encoded =
-            Zeroizing::new(serde_json::to_vec(&result).map_err(|_| AuthError::unavailable())?);
+        let encoded = Zeroizing::new(serde_json::to_vec(&result).map_err(storage_error)?);
         let sealed = authentication
             .key
             .seal(&confirmation_context(&request.id), &encoded)?;
