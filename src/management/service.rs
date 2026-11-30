@@ -1,8 +1,9 @@
 //! Core implements the generated Interconnect server trait. A management error becomes the
 //! gRPC code of its kind, with its code as the message.
+use crate::interconnect::RpcClient;
 use crate::management::{Core, Error, Kind};
-use crate::protocol::interconnect_server::Interconnect;
-use crate::protocol::{CallContext, ErrorCode, OperationError, *};
+use crate::protocol::interconnect_server::{Interconnect, InterconnectServer};
+use crate::protocol::{CallContext, ErrorCode, InstallationAccessToken, OperationError, *};
 use futures_util::StreamExt;
 
 impl From<Error> for OperationError {
@@ -77,5 +78,39 @@ impl Interconnect for Core {
         let context = CallContext::from_request(&request);
         self.logout_token(context, request.into_inner()).await?;
         Ok(tonic::Response::new(()))
+    }
+}
+
+impl Core {
+    /// A client for Core's own installation: calls reach Core without a socket and present the
+    /// installation's access token.
+    pub fn in_process_client(&self, access_token: InstallationAccessToken) -> RpcClient {
+        crate::interconnect::client(self.in_process_server(access_token))
+    }
+
+    pub(crate) fn in_process_server(
+        &self,
+        access_token: InstallationAccessToken,
+    ) -> impl tower::Service<
+        http::Request<tonic::body::Body>,
+        Response = http::Response<tonic::body::Body>,
+        Error = std::convert::Infallible,
+        Future: Send,
+    > + Clone
+    + Send
+    + Sync
+    + 'static {
+        tower::ServiceBuilder::new()
+            .map_request(move |mut request: http::Request<tonic::body::Body>| {
+                let mut context = request
+                    .extensions()
+                    .get::<CallContext>()
+                    .cloned()
+                    .unwrap_or_else(CallContext::anonymous);
+                context.access_token = Some(access_token.access_token.clone());
+                request.extensions_mut().insert(context);
+                request
+            })
+            .service(InterconnectServer::new(self.clone()))
     }
 }

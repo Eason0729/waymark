@@ -2,7 +2,7 @@
 use crate::interconnect::installation::{self, Installation};
 use crate::interconnect::websocket::{DialError, WebSocketIo};
 use crate::protocol::{
-    CallContext, ErrorCode, OperationError,
+    ErrorCode, OperationError,
     interconnect_server::{Interconnect, InterconnectServer},
 };
 use hyper_util::rt::TokioIo;
@@ -84,7 +84,8 @@ impl Connector {
     }
 }
 
-fn client<S>(service: S) -> RpcClient
+/// Box a generated server, or any service in front of one, as a client.
+pub(crate) fn client<S>(service: S) -> RpcClient
 where
     S: Service<http::Request<tonic::body::Body>, Response = http::Response<tonic::body::Body>>
         + Clone
@@ -101,40 +102,6 @@ where
 /// Call the generated server directly, without opening a socket.
 pub fn in_process<S: Interconnect>(service: S) -> RpcClient {
     client(InterconnectServer::new(service))
-}
-
-/// Supply Core's local credential only to the in-process server.
-pub fn in_process_core(
-    core: crate::management::Core,
-    access_token: crate::protocol::InstallationAccessToken,
-) -> RpcClient {
-    client(in_process_core_server(core, access_token))
-}
-
-pub(crate) fn in_process_core_server(
-    core: crate::management::Core,
-    access_token: crate::protocol::InstallationAccessToken,
-) -> impl Service<
-    http::Request<tonic::body::Body>,
-    Response = http::Response<tonic::body::Body>,
-    Error = std::convert::Infallible,
-    Future: Send,
-> + Clone
-+ Send
-+ Sync
-+ 'static {
-    tower::ServiceBuilder::new()
-        .map_request(move |mut request: http::Request<tonic::body::Body>| {
-            let mut context = request
-                .extensions()
-                .get::<CallContext>()
-                .cloned()
-                .unwrap_or_else(CallContext::anonymous);
-            context.access_token = Some(access_token.access_token.clone());
-            request.extensions_mut().insert(context);
-            request
-        })
-        .service(InterconnectServer::new(core))
 }
 
 fn invalid_url() -> OperationError {

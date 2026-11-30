@@ -16,7 +16,7 @@ async fn reads_a_complete_inventory_from_the_local_engine() {
     .unwrap();
     let access_token = management.bootstrap_local("live read", None).await.unwrap();
     let (_client, _proxy, applications) = ProxyRunner::new(
-        waymark::interconnect::in_process_core(management.clone(), access_token),
+        management.in_process_client(access_token),
         management.rate_limiter(),
         waymark::proxy::ProxyConfig {
             management_hostname: "login.example.test".into(),

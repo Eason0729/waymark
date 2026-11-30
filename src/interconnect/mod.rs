@@ -5,15 +5,11 @@ pub mod core_authentication;
 mod http;
 pub mod installation;
 pub mod websocket;
-pub use client::{
-    Connection, Connector, RpcClient, connect_websocket, in_process, in_process_core,
-};
+pub(crate) use client::client;
+pub use client::{Connection, Connector, RpcClient, connect_websocket, in_process};
 pub use http::router;
 
 /// Whether a URL host names this machine, where Core may be reached without TLS.
 fn is_loopback(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
 }
-
-#[cfg(test)]
-pub(crate) use client::in_process_core_server;

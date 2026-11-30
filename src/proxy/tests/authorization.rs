@@ -1032,7 +1032,7 @@ async fn revocation_and_reconnection_reach_existing_streams_within_one_second() 
             .await
             .unwrap();
         let (client, proxy, mut source) = ProxyRunner::new(
-            crate::interconnect::in_process_core(core.clone(), installation_access_token),
+            core.in_process_client(installation_access_token),
             core.rate_limiter(),
             ProxyConfig {
                 management_hostname: "login.example.test".into(),
@@ -1478,7 +1478,7 @@ async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
         .await
         .unwrap();
     let (client, proxy, mut source) = ProxyRunner::new(
-        crate::interconnect::in_process_core(core.clone(), access_token),
+        core.in_process_client(access_token),
         core.rate_limiter(),
         ProxyConfig {
             management_hostname: "login.example.test".into(),

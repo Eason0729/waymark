@@ -105,7 +105,7 @@ impl Fixture {
         )
         .await;
         let (client, proxy, mut source) = ProxyRunner::new(
-            crate::interconnect::in_process_core(core.clone(), access_token),
+            core.in_process_client(access_token),
             limiter,
             ProxyConfig {
                 management_hostname: "login.example.test".into(),
@@ -178,7 +178,7 @@ async fn a_lost_add_route_reply_reconnects_and_adds_the_label_again() {
     let mut f = Fixture::new(tunnel("connector-only")).await;
     let mut client = f.client.take().unwrap();
     let local = f.core.bootstrap_local("client", None).await.unwrap();
-    let server = crate::interconnect::in_process_core_server(f.core.clone(), local);
+    let server = f.core.in_process_server(local);
     let once = Arc::new(AtomicBool::new(true));
     let adds = Arc::new(AtomicUsize::new(0));
     let counted = adds.clone();
@@ -221,7 +221,7 @@ async fn observation_loss_cancels_a_pending_route() {
     let mut f = Fixture::new(tunnel("connector-only")).await;
     let mut client = f.client.take().unwrap();
     let local = f.core.bootstrap_local("client", None).await.unwrap();
-    let server = crate::interconnect::in_process_core_server(f.core.clone(), local);
+    let server = f.core.in_process_server(local);
     let (entered, mut requests) = tokio::sync::mpsc::channel(1);
     let dropped = CancellationToken::new();
     let cancelled = dropped.clone();

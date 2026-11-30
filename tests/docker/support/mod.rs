@@ -210,7 +210,7 @@ impl Fixture {
             .await
             .unwrap();
         let (client, proxy, source) = ProxyRunner::new(
-            waymark::interconnect::in_process_core(management.clone(), access_token),
+            management.in_process_client(access_token),
             management.rate_limiter(),
             waymark::proxy::ProxyConfig {
                 management_hostname: "login.example.test".into(),

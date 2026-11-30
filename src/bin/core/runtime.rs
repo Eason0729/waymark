@@ -208,7 +208,7 @@ where
         .await
         .map_err(io::Error::other)?;
     let (runner, proxy, source) = waymark::proxy::ProxyRunner::new(
-        waymark::interconnect::in_process_core(core.clone(), access_token),
+        core.in_process_client(access_token),
         core.rate_limiter(),
         waymark::proxy::ProxyConfig {
             management_hostname: config.core.hostname.clone(),
