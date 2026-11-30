@@ -135,30 +135,19 @@ impl Core {
         cloudflare: &CloudflareSync,
         retries: &mut BTreeMap<String, retry::Retry>,
     ) -> Result<()> {
-        let unused = self.read().await?.0.unused_tunnels().await?;
+        let unused = {
+            let (tx, _) = self.read().await?;
+            tx.unused_tunnels().await?
+        };
         retries.retain(|id, _| unused.contains(id));
         for id in unused {
-            if retries
-                .get(&id)
-                .is_some_and(|r| r.next > tokio::time::Instant::now())
-            {
+            if retry::waiting(retries, &id) {
                 continue;
             }
-            let outcome =
-                tokio::time::timeout(REQUEST_TIMEOUT, self.delete_unused_tunnel(cloudflare, &id))
-                    .await
-                    .unwrap_or(Err(Error::CloudflareTimeout));
-            match outcome {
-                Ok(()) => {
-                    retries.remove(&id);
-                    tracing::info!(tunnel_id = id, "Unused tunnel deleted");
-                }
-                Err(e) if e.kind() == Kind::Internal => return Err(e),
-                Err(e) => {
-                    tracing::warn!(tunnel_id = id, reason = %e, "Tunnel deletion will retry");
-                    let retry = retry::Retry::failed(retries.get(&id));
-                    retries.insert(id, retry);
-                }
+            let deletion = self.delete_unused_tunnel(cloudflare, &id);
+            match retry::attempt(retries, id.clone(), deletion).await? {
+                Ok(()) => tracing::info!(tunnel_id = id, "Unused tunnel deleted"),
+                Err(e) => tracing::warn!(tunnel_id = id, reason = %e, "Tunnel deletion will retry"),
             }
         }
         Ok(())

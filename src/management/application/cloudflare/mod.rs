@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::CoreContext;
 use crate::management::{
-    CloudflareConfig, Core, Kind,
+    CloudflareConfig, Core,
     error::{Error, Result},
     persistence::CloudflareWork,
 };
@@ -66,34 +66,22 @@ impl Core {
         retries: &mut BTreeMap<i64, retry::Retry>,
     ) -> Result<()> {
         let mut blocked_hostnames = BTreeSet::new();
-        let pending = self.read().await?.0.cloudflare_work().await?;
+        let pending = {
+            let (tx, _) = self.read().await?;
+            tx.cloudflare_work().await?
+        };
         for work in pending {
             if blocked_hostnames.contains(&work.hostname) {
                 continue;
             }
-            if retries
-                .get(&work.id)
-                .is_some_and(|r| r.next > tokio::time::Instant::now())
-            {
+            if retry::waiting(retries, &work.id) {
                 blocked_hostnames.insert(work.hostname);
                 continue;
             }
-            let outcome = tokio::time::timeout(
-                REQUEST_TIMEOUT,
-                self.execute_cloudflare_work(cloudflare, &work),
-            )
-            .await
-            .unwrap_or(Err(Error::CloudflareTimeout));
-            match outcome {
-                Ok(()) => {
-                    retries.remove(&work.id);
-                }
-                Err(e) if e.kind() == Kind::Internal => return Err(e),
-                Err(e) => {
-                    tracing::warn!(hostname=%work.hostname,reason=%e,"DNS work will retry");
-                    retries.insert(work.id, retry::Retry::failed(retries.get(&work.id)));
-                    blocked_hostnames.insert(work.hostname);
-                }
+            let execution = self.execute_cloudflare_work(cloudflare, &work);
+            if let Err(e) = retry::attempt(retries, work.id, execution).await? {
+                tracing::warn!(hostname=%work.hostname,reason=%e,"DNS work will retry");
+                blocked_hostnames.insert(work.hostname);
             }
         }
         Ok(())
