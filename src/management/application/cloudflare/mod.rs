@@ -49,8 +49,7 @@ impl CloudflareSync {
 
 impl Core {
     /// Start the supervised Cloudflare runner after opening management state.
-    pub async fn start_cloudflare(&self, config: CloudflareConfig) -> Result<()> {
-        let cloudflare = CloudflareSync::new(config)?;
+    pub(super) fn start_cloudflare(&self, cloudflare: CloudflareSync) -> Result<()> {
         self.ensure_running()?;
         self.0
             .cloudflare

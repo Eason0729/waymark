@@ -1,5 +1,5 @@
 //! Process lifetime, initialization and supervised application tasks.
-use super::{InterconnectHub, authentication::now};
+use super::{InterconnectHub, authentication::now, cloudflare::CloudflareSync};
 use crate::management::{
     Core, CoreConfig, CoreOptions,
     authentication::BootstrapAccount,
@@ -117,13 +117,14 @@ impl Core {
             cloudflare,
             clock,
         } = options;
+        let cloudflare = cloudflare.map(CloudflareSync::new).transpose()?;
         let store = Store::open(database.as_deref()).await?;
         let core = Self::initialize(config, store, limiter)
             .await?
             .with_clock(move || clock());
         let account = core.initialize_authentication(key, policy).await?;
         if let Some(cloudflare) = cloudflare {
-            core.start_cloudflare(cloudflare).await?;
+            core.start_cloudflare(cloudflare)?;
         }
         Ok((core, account))
     }

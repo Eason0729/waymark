@@ -13,7 +13,10 @@ use std::{
 use tokio::net::UnixListener;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
-use waymark::management::{CloudflareConfig, Core, authentication::EncryptionKey};
+use waymark::management::{
+    CloudflareConfig, Core, CoreOptions,
+    authentication::{BootstrapAccount, EncryptionKey},
+};
 use waymark::program::private_directory;
 use waymark::protocol::InstallationAccessToken;
 
@@ -156,23 +159,25 @@ where
     if config.encryption_key.is_none() {
         config.encryption_key = Some(stored_key(&config.state_dir)?);
     }
-    let core = Core::open_with_limiter(
-        config.core.clone(),
-        config.state_dir.join(DATABASE),
-        waymark::rate_limit::RateLimiter::new(Default::default()),
-    )
-    .await
-    .map_err(io::Error::other)?;
-    let result = run_components(
-        &config,
-        &core,
-        cloudflare,
-        listener,
-        &directory.socket,
-        stop,
-        start_connector,
-    )
-    .await;
+    let service = format!("unix:{}", directory.socket.display());
+    let options = CoreOptions {
+        database: Some(config.state_dir.join(DATABASE)),
+        cloudflare: Some(CloudflareConfig {
+            account_id: config.account_id.clone(),
+            zone_id: config.zone_id.clone(),
+            proxy_service: service.clone(),
+            client: cloudflare,
+        }),
+        ..CoreOptions::new(
+            config.core.clone(),
+            config.encryption_key.clone().expect("resolved above"),
+        )
+    };
+    let (core, account) = Core::start(options).await.map_err(io::Error::other)?;
+    let result = match print_bootstrap_account(account) {
+        Ok(()) => run_components(&config, &core, listener, service, stop, start_connector).await,
+        Err(error) => Err(error),
+    };
     let shutdown = core.shutdown().await.map_err(io::Error::other);
     drop(core);
     drop(directory);
@@ -183,9 +188,8 @@ where
 async fn run_components<F>(
     config: &Config,
     core: &Core,
-    cloudflare: cloudflare_api::Cloudflare,
     listener: UnixListener,
-    socket: &std::path::Path,
+    service: String,
     stop: CancellationToken,
     start_connector: F,
 ) -> io::Result<()>
@@ -194,17 +198,6 @@ where
         + Send
         + 'static,
 {
-    initialize_authentication(config, core).await?;
-    let service = format!("unix:{}", socket.display());
-    let cloudflare_config = CloudflareConfig {
-        account_id: config.account_id.clone(),
-        zone_id: config.zone_id.clone(),
-        proxy_service: service.clone(),
-        client: cloudflare,
-    };
-    core.start_cloudflare(cloudflare_config)
-        .await
-        .map_err(io::Error::other)?;
     let access_token = core
         .bootstrap_local("Core", None)
         .await
@@ -262,14 +255,7 @@ where
     outcome.and(shutdown).and(cleanup)
 }
 
-async fn initialize_authentication(config: &Config, core: &Core) -> io::Result<()> {
-    let account = core
-        .initialize_authentication(
-            config.encryption_key.clone().expect("resolved at start"),
-            Default::default(),
-        )
-        .await
-        .map_err(io::Error::other)?;
+fn print_bootstrap_account(account: Option<BootstrapAccount>) -> io::Result<()> {
     if let Some(account) = account {
         println!(
             "Initial administrator: {}\nInitial password: {}",
