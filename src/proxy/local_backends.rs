@@ -128,6 +128,14 @@ fn check_instance_ids(instances: &[ApplicationInstance]) -> Result<(), Operation
 }
 
 impl ApplicationSource {
+    /// Apply the rules of [`Self::replace_instances`] without changing the inventory:
+    /// fail where it would invalidate discovery or refuse any label.
+    pub fn check(instances: &[ApplicationInstance]) -> Result<(), OperationError> {
+        check_instance_ids(instances)?;
+        let (_, refused) = collect_backends(instances.to_vec());
+        refused.into_values().next().map_or(Ok(()), Err)
+    }
+
     pub fn replace_instances(
         &mut self,
         instances: Vec<ApplicationInstance>,
@@ -172,5 +180,47 @@ impl ApplicationSource {
 impl Drop for ApplicationSource {
     fn drop(&mut self) {
         self.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::Authorization;
+
+    fn instance(id: &str, authorization: Authorization) -> ApplicationInstance {
+        ApplicationInstance {
+            instance_id: id.into(),
+            services: vec![Service {
+                label: "app".into(),
+                route: ServiceRoute::new(None, authorization).unwrap(),
+                backend: BackendRef::tcp(([127, 0, 0, 1], 1).into()),
+            }],
+        }
+    }
+
+    #[test]
+    fn check_applies_the_inventory_rules() {
+        let public = instance("first", Authorization::Public);
+        assert!(
+            ApplicationSource::check(&[public.clone(), instance("second", Authorization::Public)])
+                .is_ok()
+        );
+        let error =
+            ApplicationSource::check(&[public.clone(), instance("second", Authorization::User)])
+                .unwrap_err();
+        assert_eq!(error.reason, "incompatible_service_configuration");
+        let mut twice = public.clone();
+        twice.services.extend(public.services.clone());
+        assert_eq!(
+            ApplicationSource::check(&[twice]).unwrap_err().reason,
+            "duplicate_service"
+        );
+        assert_eq!(
+            ApplicationSource::check(&[public.clone(), public])
+                .unwrap_err()
+                .reason,
+            "instance_id_invalid"
+        );
     }
 }

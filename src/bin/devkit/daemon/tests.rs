@@ -217,6 +217,9 @@ async fn incompatible_command_settings_do_not_invalidate_an_existing_service() {
     drop(startup);
     first.ready().await.unwrap();
     assert!(fixture.attach(vec![service("app", 9999)]).await.is_err());
+    let mut other_authorization = service("app", 1234);
+    other_authorization.authorization = waymark::proxy::Authorization::User;
+    assert!(fixture.attach(vec![other_authorization]).await.is_err());
     let mut compatible = fixture.attach(vec![service("app", 1234)]).await.unwrap();
     compatible.ready().await.unwrap();
     first.stop().await.unwrap();

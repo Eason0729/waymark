@@ -33,7 +33,7 @@ enum Event {
     },
 }
 struct RunningCommand {
-    /// The requested services, kept for [`validate_services`].
+    /// The requested services, kept for [`check_backends`].
     configs: Vec<ServiceConfig>,
     /// The services this command publishes, with backend handles created once on attach.
     /// Empty until the command attaches.
@@ -285,6 +285,8 @@ impl CommandRegistry {
         let _ = reply.send(result);
     }
 
+    /// Refuse services that the proxy would refuse: it refuses a whole label, which would
+    /// also stop the commands already serving that label.
     fn attach_services(
         &mut self,
         id: u64,
@@ -296,19 +298,26 @@ impl CommandRegistry {
                 "this installation daemon is using another state file",
             ));
         }
-        validate_services(&self.commands, &configs)?;
         if !self.commands.contains_key(&id) {
             return Err(io::Error::other("command disconnected"));
         }
-        let services = configs
-            .iter()
-            .map(ServiceConfig::service)
-            .collect::<io::Result<_>>()?;
+        let instance = ApplicationInstance {
+            instance_id: id.to_string(),
+            services: configs
+                .iter()
+                .map(ServiceConfig::service)
+                .collect::<io::Result<_>>()?,
+        };
+        check_backends(&self.commands, &configs)?;
+        let mut instances = self.instances();
+        instances.retain(|other| other.instance_id != instance.instance_id);
+        instances.push(instance.clone());
+        ApplicationSource::check(&instances).map_err(io::Error::other)?;
         let command = self.commands.get_mut(&id).expect("checked above");
         command.configs = configs;
-        command.instance.services = services;
+        command.instance = instance;
         self.source
-            .replace_instances(self.instances())
+            .replace_instances(instances)
             .map_err(io::Error::other)
     }
 
@@ -355,34 +364,26 @@ impl CommandRegistry {
     }
 }
 
-fn validate_services(
+/// Devkit rule: refuse an address that another command serves from a different backend.
+/// The proxy would accept it and split the address's requests between both backends,
+/// so a second `devkit proxy` with a mistyped port would break half of them.
+fn check_backends(
     commands: &BTreeMap<u64, RunningCommand>,
-    services: &[ServiceConfig],
+    configs: &[ServiceConfig],
 ) -> io::Result<()> {
-    let mut configured = BTreeMap::new();
-    for command in commands.values() {
-        for service in &command.configs {
-            configured.insert(
-                (&service.label, &service.path),
-                (&service.backend, &service.authorization),
-            );
-        }
-    }
-    let mut local = std::collections::BTreeSet::new();
-    for service in services {
-        service.validate()?;
-        let key = (&service.label, &service.path);
-        if !local.insert(key) {
-            return Err(io::Error::other("duplicate service address in command"));
-        }
-        if configured
-            .get(&key)
-            .is_some_and(|old| *old != (&service.backend, &service.authorization))
-        {
-            return Err(io::Error::other(
-                "service address is already running with different settings",
-            ));
-        }
+    let conflict = configs.iter().any(|config| {
+        commands
+            .values()
+            .flat_map(|command| &command.configs)
+            .any(|running| {
+                (&running.label, &running.path) == (&config.label, &config.path)
+                    && running.backend != config.backend
+            })
+    });
+    if conflict {
+        return Err(io::Error::other(
+            "service address is already running from another backend",
+        ));
     }
     Ok(())
 }
