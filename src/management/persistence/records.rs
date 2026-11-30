@@ -19,3 +19,9 @@ pub(crate) struct CloudflareWork {
     pub tunnel_id: String,
     pub delete: bool,
 }
+/// The cached response of an installation's latest refresh.
+pub(crate) struct CachedRefreshResponse {
+    pub installation_id: String,
+    pub request_id: String,
+    pub response: Vec<u8>,
+}

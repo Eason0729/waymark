@@ -1,6 +1,9 @@
 //! Installations: approval, confirmation, refresh, access tokens and deletion.
 use crate::management::error::{Error, Result};
 
+/// Access tokens last one week.
+pub(crate) const ACCESS_TOKEN_SECONDS: i64 = 7 * 86400;
+
 /// An approved installation.
 #[derive(Clone, Debug)]
 pub(crate) struct Installation {
@@ -81,6 +84,43 @@ pub(crate) fn confirmation(
         (Some(false), _) => Err(Error::InstallationDenied),
         (Some(true), Some(sealed)) => Ok(Confirmation::Replay(sealed)),
         (Some(true), None) => Ok(Confirmation::Issue),
+    }
+}
+
+pub(crate) fn check_request_id(request_id: &str) -> Result<()> {
+    if request_id.is_empty() || request_id.len() > 200 {
+        return Err(Error::RequestIdInvalid);
+    }
+    Ok(())
+}
+
+/// Refresh rotates the installation's current refresh token, unless the installation is revoked
+/// or the request ID is the one of the refresh that issued that token.
+pub(crate) fn check_rotation(
+    installation: &Installation,
+    latest_request_id: Option<&str>,
+    request_id: &str,
+) -> Result<()> {
+    if installation.revoked {
+        Err(Error::RefreshTokenInvalid)
+    } else if latest_request_id == Some(request_id) {
+        Err(Error::RequestIdReused)
+    } else {
+        Ok(())
+    }
+}
+
+/// A retry of the refresh `rotated_by`, with the refresh token it rotated, gets its cached
+/// response while the installation exists and is not revoked.
+pub(crate) fn check_replay(
+    installation: Option<&Installation>,
+    rotated_by: &str,
+    request_id: &str,
+) -> Result<()> {
+    if rotated_by == request_id && installation.is_some_and(|i| !i.revoked) {
+        Ok(())
+    } else {
+        Err(Error::RefreshTokenInvalid)
     }
 }
 
@@ -193,5 +233,52 @@ mod tests {
                 "{approved:?} {revoked} {confirmation_:?}"
             );
         }
+    }
+
+    #[test]
+    fn refresh_rotates_the_current_token_and_replays_the_latest_refresh() {
+        let installation = |revoked| Installation {
+            id: "id".into(),
+            display_name: "edge".into(),
+            approved_at: None,
+            revoked,
+        };
+        let (active, revoked) = (installation(false), installation(true));
+        let rotations = [
+            (&active, None, Ok(())),
+            (&active, Some("previous"), Ok(())),
+            (&active, Some("request"), Err(Error::RequestIdReused)),
+            (&revoked, None, Err(Error::RefreshTokenInvalid)),
+        ];
+        for (index, (installation, latest, expected)) in rotations.into_iter().enumerate() {
+            assert_eq!(
+                check_rotation(installation, latest, "request"),
+                expected,
+                "rotation {index}"
+            );
+        }
+        let replays = [
+            (Some(&active), "request", Ok(())),
+            (Some(&active), "other", Err(Error::RefreshTokenInvalid)),
+            (Some(&revoked), "request", Err(Error::RefreshTokenInvalid)),
+            (None, "request", Err(Error::RefreshTokenInvalid)),
+        ];
+        for (index, (installation, rotated_by, expected)) in replays.into_iter().enumerate() {
+            assert_eq!(
+                check_replay(installation, rotated_by, "request"),
+                expected,
+                "replay {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn request_ids_are_bounded() {
+        assert_eq!(check_request_id(""), Err(Error::RequestIdInvalid));
+        assert_eq!(
+            check_request_id(&"r".repeat(201)),
+            Err(Error::RequestIdInvalid)
+        );
+        assert_eq!(check_request_id(&"r".repeat(200)), Ok(()));
     }
 }

@@ -4,6 +4,7 @@ use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
     authentication::{EncryptionKey, RefreshResponse},
+    domain::installation::{self, ACCESS_TOKEN_SECONDS},
     persistence::RefreshRotation,
 };
 use zeroize::Zeroizing;
@@ -14,15 +15,6 @@ struct Rotation {
     refresh_token: String,
     access_token: String,
     expires_at: String,
-}
-
-const ACCESS_TOKEN_LIFETIME_SECONDS: i64 = 7 * 86400;
-
-fn validate_request_id(request_id: &str) -> Result<()> {
-    if request_id.is_empty() || request_id.len() > 200 {
-        return Err(Error::RequestIdInvalid);
-    }
-    Ok(())
 }
 
 fn refresh_context(installation_id: &str) -> String {
@@ -38,19 +30,33 @@ impl Core {
         request_id: &str,
     ) -> Result<RefreshResponse> {
         let authentication = self.authentication()?;
-        validate_request_id(request_id)?;
+        installation::check_request_id(request_id)?;
         if refresh_token.is_empty() {
             return Err(Error::RefreshTokenInvalid);
         }
         let write = self.write().await?;
         self.ensure_running()?;
-        let at = write.at;
-        let (installation_id, response) = write
-            .tx
-            .rotate_refresh(&digest(refresh_token), request_id, at, |installation_id| {
-                rotation(&authentication.key, installation_id, at)
-            })
-            .await?;
+        let (tx, at) = (&write.tx, write.at);
+        let token_hash = digest(refresh_token);
+        let (installation_id, response) =
+            if let Some(current) = tx.installation_by_refresh_token(&token_hash).await? {
+                let latest = tx.refresh_response(&current.id).await?;
+                let latest_request_id = latest.as_ref().map(|latest| latest.request_id.as_str());
+                installation::check_rotation(&current, latest_request_id, request_id)?;
+                let rotation = rotation(&authentication.key, &current.id, at)?;
+                let response = rotation.response.clone();
+                tx.save_refresh_rotation(&current.id, &token_hash, request_id, rotation, at)
+                    .await?;
+                (current.id, response)
+            } else {
+                let cached = tx
+                    .refresh_response_by_token(&token_hash)
+                    .await?
+                    .ok_or(Error::RefreshTokenInvalid)?;
+                let installation = tx.installation(&cached.installation_id).await?;
+                installation::check_replay(installation.as_ref(), &cached.request_id, request_id)?;
+                (cached.installation_id, cached.response)
+            };
         write.commit().await?;
         let bytes = authentication
             .key
@@ -68,7 +74,7 @@ impl Core {
 }
 
 fn rotation(key: &EncryptionKey, installation_id: &str, at: i64) -> Result<RefreshRotation> {
-    let expires_at = at + ACCESS_TOKEN_LIFETIME_SECONDS;
+    let expires_at = at + ACCESS_TOKEN_SECONDS;
     let response = Rotation {
         refresh_token: token(),
         access_token: token(),
