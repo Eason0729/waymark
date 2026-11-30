@@ -3,7 +3,8 @@
 //! logout.
 use super::{InterconnectHub, authentication::digest, hub::InterconnectSession, new_id};
 use crate::management::{
-    Core, Kind,
+    Core,
+    domain::session::authenticate_service,
     error::{Error, Result},
 };
 use crate::protocol::{CallContext, ErrorCode, MessageStream, OperationError, validation, *};
@@ -142,13 +143,11 @@ impl Core {
             .map_err(unavailable)?;
         self.authentication()
             .map_err(|_| unavailable(Error::AuthenticationUnavailable))?;
-        let authentication = tx
-            .service_authentication(digest(&input.token), at)
+        let credentials = tx
+            .service_credentials(digest(&input.token))
             .await
-            .map_err(|error| match error.kind() {
-                Kind::Unauthenticated => OperationError::from(error),
-                _ => unavailable(error),
-            })?;
+            .map_err(unavailable)?;
+        let authentication = authenticate_service(credentials, at)?;
         let user = User {
             name: authentication.name,
             admin: authentication.admin,

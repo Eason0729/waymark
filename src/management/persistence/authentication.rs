@@ -4,7 +4,7 @@ use crate::management::domain::{
     TOMBSTONE_SECONDS,
     account::{Account, EnrollmentState, TotpEnrollment},
     installation::Installation,
-    session::BrowserSession,
+    session::{BrowserSession, OAuthToken, ServiceCredential},
 };
 use crate::management::error::{Error, Result};
 use sea_orm::{
@@ -21,13 +21,18 @@ pub(crate) use oauth_approval::Model as OAuthApproval;
 pub(crate) use oauth_authorization_code::Model as OAuthAuthorizationCode;
 pub(crate) use oauth_consent::Model as OAuthConsent;
 
+/// A browser session or OAuth access token row matching a presented credential.
 #[derive(FromQueryResult)]
-pub(crate) struct ServiceAuthentication {
-    pub name: String,
-    pub admin: bool,
-    pub expires_at: i64,
-    pub label: Option<String>,
+struct ServiceCredentialRow {
+    name: String,
+    admin: bool,
     enabled: bool,
+    revoked: bool,
+    expires_at: i64,
+    /// Set only for an OAuth access token.
+    label: Option<String>,
+    approval_revoked: Option<bool>,
+    approval_expires_at: Option<i64>,
 }
 
 /// An account is stored in `users` and `account_authentication`.
@@ -115,43 +120,54 @@ where
 }
 
 impl Tx {
-    /// Read the credential and its current account. A valid browser session takes precedence
-    /// if the same credential also matches an OAuth token.
-    pub(crate) async fn service_authentication(
+    /// The browser sessions with this token digest and the OAuth access tokens whose ID is
+    /// its hex encoding, each with its user.
+    pub(crate) async fn service_credentials(
         &self,
         hash: Vec<u8>,
-        at: i64,
-    ) -> Result<ServiceAuthentication> {
+    ) -> Result<Vec<ServiceCredential>> {
         let oauth_id = data_encoding::HEXLOWER.encode(&hash);
-        ServiceAuthentication::find_by_statement(Statement::from_sql_and_values(
+        let rows = ServiceCredentialRow::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "WITH credential AS (
-                SELECT user_id, expires_at, NULL AS label
+                SELECT user_id, revoked, expires_at, NULL AS label,
+                       NULL AS approval_revoked, NULL AS approval_expires_at
                 FROM browser_sessions
-                WHERE token_hash = ?1 AND NOT revoked AND expires_at > ?3
+                WHERE token_hash = ?1
                 UNION ALL
-                SELECT approval.user_id, token.expires_at, approval.label
+                SELECT approval.user_id, token.revoked, token.expires_at, approval.label,
+                       approval.revoked, approval.expires_at
                 FROM oauth_access_tokens AS token
                 JOIN oauth_approvals AS approval ON approval.id = token.approval_id
-                WHERE token.id = ?2 AND NOT token.revoked AND token.expires_at > ?3
-                  AND NOT approval.revoked
-                  AND (approval.expires_at IS NULL OR approval.expires_at > ?3)
+                WHERE token.id = ?2
             )
             SELECT users.username AS name, users.is_admin AS admin,
-                   credential.expires_at, credential.label,
-                   users.enabled AND account.user_id IS NOT NULL AS enabled
+                   users.enabled AND account.user_id IS NOT NULL AS enabled,
+                   credential.revoked, credential.expires_at, credential.label,
+                   credential.approval_revoked, credential.approval_expires_at
             FROM credential
             JOIN users ON users.id = credential.user_id
-            LEFT JOIN account_authentication AS account ON account.user_id = users.id
-            ORDER BY credential.label IS NOT NULL
-            LIMIT 1",
-            [hash.into(), oauth_id.into(), at.into()],
+            LEFT JOIN account_authentication AS account ON account.user_id = users.id",
+            [hash.into(), oauth_id.into()],
         ))
-        .one(&self.0)
+        .all(&self.0)
         .await
-        .map_err(storage_error)?
-        .filter(|authentication| authentication.enabled)
-        .ok_or(Error::TokenInvalid)
+        .map_err(storage_error)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| ServiceCredential {
+                name: row.name,
+                admin: row.admin,
+                enabled: row.enabled,
+                revoked: row.revoked,
+                expires_at: row.expires_at,
+                oauth: row.label.map(|label| OAuthToken {
+                    label,
+                    approval_revoked: row.approval_revoked.unwrap_or(true),
+                    approval_expires_at: row.approval_expires_at,
+                }),
+            })
+            .collect())
     }
 
     /// Session inventory and enrollment tombstones stay for a day after their deadline;
