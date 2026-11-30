@@ -696,27 +696,6 @@ impl Tx {
         update(&self.0, request).await
     }
 
-    pub(crate) async fn installation(&self, id: &str) -> Result<Option<Installation>> {
-        let model = installation::Entity::find_by_id(id)
-            .one(&self.0)
-            .await
-            .map_err(failed)?;
-        model
-            .map(|model| super::mapping::installation(model).map_err(failed))
-            .transpose()
-    }
-
-    pub(crate) async fn installations(&self) -> Result<Vec<Installation>> {
-        let models = installation::Entity::find()
-            .all(&self.0)
-            .await
-            .map_err(failed)?;
-        models
-            .into_iter()
-            .map(|model| super::mapping::installation(model).map_err(failed))
-            .collect()
-    }
-
     // OAuth.
 
     pub(crate) async fn insert_oauth_consent(&self, consent: OAuthConsent) -> Result<()> {

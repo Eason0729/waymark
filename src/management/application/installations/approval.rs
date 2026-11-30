@@ -91,21 +91,17 @@ fn confirmation_context(installation_id: &str) -> String {
 }
 
 impl Core {
-    async fn installation_activity(&self) -> Result<Activity> {
-        let connected = {
-            let hub = self.0.hub.lock().await;
-            hub.sessions
-                .keys()
-                .chain(hub.connections.keys())
-                .filter(|id| hub.is_connected(id))
-                .cloned()
-                .collect()
-        };
-        let core = self.0.store.local_access_token().await?;
-        Ok(Activity {
-            connected,
-            core: core.map(|core| core.installation_id),
-        })
+    /// `core` is Core's own installation ID.
+    async fn installation_activity(&self, core: Option<String>) -> Activity {
+        let hub = self.0.hub.lock().await;
+        let connected = hub
+            .sessions
+            .keys()
+            .chain(hub.connections.keys())
+            .filter(|id| hub.is_connected(id))
+            .cloned()
+            .collect();
+        Activity { connected, core }
     }
 
     /// Start an installation: return its installation token and approval URL.
@@ -240,12 +236,18 @@ impl Core {
         dashboard_token: &str,
     ) -> Result<Vec<InstallationDetails>> {
         self.authentication()?;
-        let (requests, installations) = {
+        let (requests, installations, core) = {
             let (tx, at) = self.read().await?;
             authorize(&tx, dashboard_token, at, Role::Administrator).await?;
-            (tx.installation_requests().await?, tx.installations().await?)
+            (
+                tx.installation_requests().await?,
+                tx.installations().await?,
+                tx.local_access_token().await?,
+            )
         };
-        let activity = self.installation_activity().await?;
+        let activity = self
+            .installation_activity(core.map(|core| core.installation_id))
+            .await;
         let installations: HashMap<_, _> = installations
             .into_iter()
             .map(|installation| (installation.id.clone(), installation))
@@ -269,15 +271,18 @@ impl Core {
         installation_id: &str,
     ) -> Result<InstallationDetails> {
         self.authentication()?;
-        let (request, installation) = {
+        let (request, installation, core) = {
             let (tx, at) = self.read().await?;
             authorize(&tx, dashboard_token, at, Role::Administrator).await?;
             (
                 tx.installation_request(installation_id).await?,
                 tx.installation(installation_id).await?,
+                tx.local_access_token().await?,
             )
         };
-        let activity = self.installation_activity().await?;
+        let activity = self
+            .installation_activity(core.map(|core| core.installation_id))
+            .await;
         match (request, installation) {
             (Some(request), installation) => {
                 Ok(details(&request, installation.as_ref(), &activity))

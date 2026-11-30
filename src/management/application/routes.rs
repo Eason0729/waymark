@@ -23,8 +23,9 @@ impl Core {
             return Err(Error::LabelReserved);
         }
         let core_installation = self
+            .read()
+            .await?
             .0
-            .store
             .local_access_token()
             .await?
             .map(|t| t.installation_id);

@@ -144,9 +144,12 @@ impl Store {
             .collect();
         Ok(StartupRecords { routes })
     }
-    pub async fn local_access_token(&self) -> Result<Option<InstallationAccessToken>> {
+}
+
+impl Tx {
+    pub(crate) async fn local_access_token(&self) -> Result<Option<InstallationAccessToken>> {
         Ok(local_access_token::Entity::find_by_id(1)
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .map(|r| InstallationAccessToken {
@@ -156,19 +159,18 @@ impl Store {
             }))
     }
 
-    pub async fn initialize_local(
+    pub(crate) async fn initialize_local(
         &self,
         value: &Installation,
         secret: &str,
         hash: Vec<u8>,
         tunnel: Option<AssignedTunnel>,
     ) -> Result<()> {
-        let tx = self.begin_write().await?;
         if let Some(tunnel) = &tunnel {
-            save_tunnel(&tx, tunnel).await.map_err(storage_error)?;
+            save_tunnel(&self.0, tunnel).await.map_err(storage_error)?;
         }
         mapping::installation_active(value, Some(hash), tunnel)
-            .insert(&tx)
+            .insert(&self.0)
             .await
             .map_err(storage_error)?;
         local_access_token::ActiveModel {
@@ -176,24 +178,32 @@ impl Store {
             installation_id: Set(value.id.clone()),
             access_token: Set(secret.to_owned()),
         }
-        .insert(&tx)
+        .insert(&self.0)
         .await
         .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        Ok(())
     }
 
-    pub async fn installation(&self, id: &str) -> Result<Option<Installation>> {
+    pub(crate) async fn installation(&self, id: &str) -> Result<Option<Installation>> {
         installation::Entity::find_by_id(id)
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .map(mapping::installation)
             .transpose()
             .map_err(storage_error)
     }
-}
 
-impl Tx {
+    pub(crate) async fn installations(&self) -> Result<Vec<Installation>> {
+        installation::Entity::find()
+            .all(&self.0)
+            .await
+            .map_err(storage_error)?
+            .into_iter()
+            .map(|model| mapping::installation(model).map_err(storage_error))
+            .collect()
+    }
+
     pub(crate) async fn installation_by_access_token(
         &self,
         hash: &[u8],
@@ -220,27 +230,24 @@ impl Tx {
         let installation = self.installation(&token.installation_id).await?;
         Ok(installation.map(|installation| (installation, Some(token.expires_at))))
     }
-}
 
-impl Store {
-    pub async fn revoke_installation(&self, id: &str) -> Result<()> {
-        let tx = self.begin_write().await?;
+    pub(crate) async fn revoke_installation(&self, id: &str) -> Result<()> {
         let mut value = installation::Entity::find_by_id(id)
-            .one(&tx)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .ok_or_else(|| storage_error("installation missing during revocation"))?
             .into_active_model();
         value.revoked = Set(true);
-        value.update(&tx).await.map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        value.update(&self.0).await.map_err(storage_error)?;
+        Ok(())
     }
 
     /// Whether an unexpired installation request has this ID.
-    pub async fn has_installation_request(&self, id: &str, at: i64) -> Result<bool> {
+    pub(crate) async fn has_installation_request(&self, id: &str, at: i64) -> Result<bool> {
         Ok(installation_request::Entity::find_by_id(id)
             .filter(installation_request::Column::ExpiresAt.gt(at))
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
             .is_some())
@@ -248,29 +255,29 @@ impl Store {
 
     /// Delete an installation with its tokens and installation request. Its tunnel stays
     /// in `tunnels`, unused, until Cloudflare deletes it.
-    // The caller holds the hub lock through the activity and route checks and this transaction.
-    pub async fn delete_installation(&self, id: &str) -> Result<()> {
-        let tx = self.begin_write().await?;
+    pub(crate) async fn delete_installation(&self, id: &str) -> Result<()> {
         access_token::Entity::delete_many()
             .filter(access_token::Column::InstallationId.eq(id))
-            .exec(&tx)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         refresh_response::Entity::delete_by_id(id)
-            .exec(&tx)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         installation_request::Entity::delete_by_id(id)
-            .exec(&tx)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
         installation::Entity::delete_by_id(id)
-            .exec(&tx)
+            .exec(&self.0)
             .await
             .map_err(storage_error)?;
-        tx.commit().await.map_err(storage_error)
+        Ok(())
     }
+}
 
+impl Store {
     /// Tunnels that neither an installation nor a route uses.
     pub async fn unused_tunnels(&self) -> Result<Vec<String>> {
         let tunnels = tunnel::Entity::find()

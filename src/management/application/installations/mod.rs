@@ -2,6 +2,7 @@
 mod approval;
 mod refresh;
 use super::{
+    Write,
     authorization::{Role, authorize},
     new_id,
 };
@@ -21,9 +22,9 @@ impl Core {
         name: &str,
         tunnel: Option<crate::management::AssignedTunnel>,
     ) -> Result<InstallationAccessToken> {
-        let _hub = self.0.hub.lock().await;
+        let write = self.write().await?;
         self.ensure_running()?;
-        if let Some(access_token) = self.0.store.local_access_token().await? {
+        if let Some(access_token) = write.tx.local_access_token().await? {
             return Ok(access_token);
         }
         let secret = format!("wm_{}_{}", new_id(), new_id());
@@ -33,8 +34,8 @@ impl Core {
             approved_at: Some(self.0.now()),
             revoked: false,
         };
-        self.0
-            .store
+        write
+            .tx
             .initialize_local(
                 &installation,
                 &secret,
@@ -42,6 +43,7 @@ impl Core {
                 tunnel,
             )
             .await?;
+        write.commit().await?;
         Ok(InstallationAccessToken {
             installation_id: installation.id,
             access_token: secret,
@@ -56,21 +58,19 @@ impl Core {
         installation_id: &str,
     ) -> Result<()> {
         self.authentication()?;
-        let hub = self.0.hub.lock().await;
-        {
-            let (tx, at) = self.read().await?;
-            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
-        }
-        let installation = self
-            .0
-            .store
+        let write = self.write().await?;
+        authorize(&write.tx, dashboard_token, write.at, Role::Administrator).await?;
+        let installation = write
+            .tx
             .installation(installation_id)
             .await?
             .ok_or(Error::InstallationUnknown)?;
         if installation.revoked {
             return Ok(());
         }
-        self.0.store.revoke_installation(installation_id).await?;
+        write.tx.revoke_installation(installation_id).await?;
+        let Write { tx, hub, .. } = write;
+        tx.commit().await?;
         tracing::info!(installation_id, "Installation revoked");
         if let Some(session) = hub.sessions.get(installation_id) {
             session.stop(Error::AccessTokenRevoked);
@@ -87,27 +87,18 @@ impl Core {
         force: bool,
     ) -> Result<()> {
         self.authentication()?;
-        let mut hub = self.0.hub.lock().await;
-        {
-            let (tx, at) = self.read().await?;
-            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
+        let write = self.write().await?;
+        let (tx, at) = (&write.tx, write.at);
+        authorize(tx, dashboard_token, at, Role::Administrator).await?;
+        if tx.installation(installation_id).await?.is_none() {
+            return Err(if tx.has_installation_request(installation_id, at).await? {
+                Error::InstallationNotInstalled
+            } else {
+                Error::InstallationUnknown
+            });
         }
-        if self.0.store.installation(installation_id).await?.is_none() {
-            let at = super::authentication::now(self);
-            return Err(
-                if self
-                    .0
-                    .store
-                    .has_installation_request(installation_id, at)
-                    .await?
-                {
-                    Error::InstallationNotInstalled
-                } else {
-                    Error::InstallationUnknown
-                },
-            );
-        }
-        let core_installation = self.0.store.local_access_token().await?;
+        let core_installation = tx.local_access_token().await?;
+        let hub = &write.hub;
         let refusal =
             if core_installation.is_some_and(|core| core.installation_id == installation_id) {
                 Some(Error::InstallationUsedByCore)
@@ -127,7 +118,9 @@ impl Core {
         if let Some(refusal) = refusal {
             return Err(refusal);
         }
-        self.0.store.delete_installation(installation_id).await?;
+        tx.delete_installation(installation_id).await?;
+        let Write { tx, mut hub, .. } = write;
+        tx.commit().await?;
         hub.disconnected_since.remove(installation_id);
         hub.close_connections(installation_id);
         hub.connections.remove(installation_id);
