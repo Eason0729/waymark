@@ -1,11 +1,11 @@
 //! Process lifetime, initialization and supervised application tasks.
-use super::{InterconnectHub, error};
+use super::InterconnectHub;
 use crate::management::{
     Core, CoreConfig,
     error::{Error, Result},
     persistence::Store,
 };
-use crate::protocol::{ErrorCode, OperationError, validation};
+use crate::protocol::validation;
 use futures_util::FutureExt;
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::SystemTime};
 use tokio::sync::Mutex;
@@ -22,7 +22,7 @@ pub(crate) struct CoreContext {
     pub hub: Mutex<InterconnectHub>,
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
-    pub failure: std::sync::Mutex<Option<OperationError>>,
+    pub failure: std::sync::Mutex<Option<Error>>,
     clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     pub cloudflare: std::sync::OnceLock<super::cloudflare::CloudflareSync>,
     pub cloudflare_changed: Arc<tokio::sync::Notify>,
@@ -68,9 +68,7 @@ impl Core {
                 return;
             }
             if let Some(context) = core.upgrade() {
-                Core(context)
-                    .fail(error(ErrorCode::Internal, "background_task_failed"))
-                    .await;
+                Core(context).fail(Error::BackgroundTaskFailed).await;
             }
             shutdown.cancel();
         });
@@ -146,32 +144,32 @@ impl Core {
         Ok(service)
     }
 
-    pub(crate) async fn fail(&self, reason: OperationError) {
+    pub(crate) async fn fail(&self, reason: Error) {
         self.0
             .failure
             .lock()
             .expect("failure lock")
-            .get_or_insert_with(|| reason.clone());
+            .get_or_insert(reason);
         let mut hub = self.0.hub.lock().await;
         for session in hub.sessions.values() {
-            session.stop(reason.clone());
+            session.stop(reason);
         }
         hub.sessions.clear();
         self.0.shutdown.cancel();
     }
 
     /// Observe termination independently of RPC traffic and propagate critical task failure.
-    pub async fn wait_stopped(&self) -> Result<(), OperationError> {
+    pub async fn wait_stopped(&self) -> Result<()> {
         self.0.shutdown.cancelled().await;
         self.0.tasks.close();
         self.0.tasks.wait().await;
-        match self.0.failure.lock().expect("failure lock").clone() {
+        match *self.0.failure.lock().expect("failure lock") {
             Some(error) => Err(error),
             None => Ok(()),
         }
     }
 
-    pub async fn shutdown(&self) -> Result<(), OperationError> {
+    pub async fn shutdown(&self) -> Result<()> {
         self.0.shutdown.cancel();
         self.wait_stopped().await
     }

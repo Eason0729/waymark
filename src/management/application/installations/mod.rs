@@ -66,7 +66,7 @@ impl Core {
         self.0.store.revoke_installation(installation_id).await?;
         tracing::info!(installation_id, "Installation revoked");
         if let Some(session) = hub.sessions.get(installation_id) {
-            session.stop(Error::AccessTokenRevoked.into());
+            session.stop(Error::AccessTokenRevoked);
         }
         hub.close_connections(installation_id);
         Ok(())

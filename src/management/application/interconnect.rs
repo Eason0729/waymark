@@ -4,11 +4,13 @@
 use super::{
     InterconnectHub,
     authentication::{digest, now},
-    error,
     hub::InterconnectSession,
     new_id,
 };
-use crate::management::{Core, Kind, error::Error};
+use crate::management::{
+    Core, Kind,
+    error::{Error, Result},
+};
 use crate::protocol::{CallContext, ErrorCode, MessageStream, OperationError, validation, *};
 use futures_util::StreamExt;
 use std::{
@@ -24,7 +26,7 @@ impl Core {
         &self,
         context: CallContext,
         mut input: MessageStream<Labels>,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let session = InterconnectSession {
             id: new_id(),
             cancel: context.cancellation.child_token(),
@@ -45,9 +47,9 @@ impl Core {
         let result = loop {
             let message = tokio::select! {
                 biased;
-                _ = cancel.cancelled() => break Err(error(ErrorCode::Unavailable, "call_cancelled")),
+                _ = cancel.cancelled() => break Err(Error::CallCancelled),
                 _ = self.0.shutdown.cancelled() => {
-                    break Err(error(ErrorCode::Unavailable, "service_stopped"));
+                    break Err(Error::ServiceStopped);
                 }
                 message = input.next() => message,
             };
@@ -55,7 +57,7 @@ impl Core {
                 None => break Ok(()),
                 Some(Err(cause)) => {
                     tracing::debug!(installation_id, %cause, "Interconnect session input failed");
-                    break Err(error(ErrorCode::Unavailable, "connection_closed"));
+                    break Err(Error::ConnectionClosed);
                 }
                 Some(Ok(labels)) => labels,
             };
@@ -76,7 +78,7 @@ impl Core {
                 "Interconnect session closed by installation"
             ),
             Err(e) => {
-                tracing::info!(installation_id, reason = %e.reason, "Interconnect session ended")
+                tracing::info!(installation_id, reason = %e, "Interconnect session ended")
             }
         }
         result
@@ -87,11 +89,11 @@ impl Core {
         &self,
         context: &CallContext,
         session: InterconnectSession,
-    ) -> Result<String, OperationError> {
+    ) -> Result<String> {
         let mut hub = self.0.hub.lock().await;
         let installation = self.authenticate_installation(&hub, context).await?;
         if let Some(previous) = hub.end_session(&installation.id) {
-            previous.stop(error(ErrorCode::Aborted, "connection_replaced"));
+            previous.stop(Error::ConnectionReplaced);
         }
         hub.sessions.insert(installation.id.clone(), session);
         Ok(installation.id)
@@ -102,15 +104,15 @@ impl Core {
         installation_id: &str,
         session_id: &str,
         input: Labels,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let mut active = HashSet::new();
         for label in &input.labels {
-            validation::label(label)?;
+            validation::label(label).map_err(|_| Error::LabelInvalid)?;
             active.insert(format!("{label}.{}", self.0.config.zone));
         }
         let mut hub = self.0.hub.lock().await;
         if !is_current(&hub, installation_id, session_id) {
-            return Err(error(ErrorCode::Aborted, "connection_replaced"));
+            return Err(Error::ConnectionReplaced);
         }
         hub.report_active(installation_id, active);
         Ok(())
@@ -140,7 +142,7 @@ impl Core {
             .await
             .map_err(unavailable)?;
         self.authentication()
-            .map_err(|_| error(ErrorCode::Unavailable, "authentication_unavailable"))?;
+            .map_err(|_| unavailable(Error::AuthenticationUnavailable))?;
         let authentication = self
             .0
             .store
@@ -180,7 +182,7 @@ impl Core {
         }
         self.logout(&input.token)
             .await
-            .map_err(|e| error(ErrorCode::Unavailable, e.code))
+            .map_err(|e| OperationError::new(ErrorCode::Unavailable, e.code))
     }
 }
 

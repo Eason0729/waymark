@@ -142,7 +142,7 @@ async fn run_cloudflare(
             result = pass => result,
         };
         if let Err(reason) = outcome {
-            service.fail(reason.into()).await;
+            service.fail(reason).await;
             return;
         }
         // Waiting must not retain the service or its database connection.

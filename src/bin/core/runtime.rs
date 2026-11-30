@@ -172,10 +172,7 @@ where
         start_connector,
     )
     .await;
-    let shutdown = core
-        .shutdown()
-        .await
-        .map_err(|error| io::Error::other(error.reason));
+    let shutdown = core.shutdown().await.map_err(io::Error::other);
     drop(core);
     drop(directory);
     result.and(shutdown)
@@ -257,10 +254,7 @@ where
     let outcome = supervise(core, &stop, &mut tasks).await;
     stop.cancel();
     // Close authenticated Interconnect transports before waiting for HTTP requests to finish.
-    let shutdown = core
-        .shutdown()
-        .await
-        .map_err(|error| io::Error::other(error.reason));
+    let shutdown = core.shutdown().await.map_err(io::Error::other);
     let cleanup = drain(tasks).await;
     outcome.and(shutdown).and(cleanup)
 }
@@ -335,7 +329,7 @@ async fn supervise(
     tokio::select! {
         biased;
         _ = stop.cancelled() => Ok(()),
-        error = core.wait_stopped() => error.map_err(|error| io::Error::other(error.reason)),
+        error = core.wait_stopped() => error.map_err(io::Error::other),
         result = tasks.join_next() => component_exit(result),
     }
 }

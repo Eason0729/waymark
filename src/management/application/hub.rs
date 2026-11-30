@@ -1,7 +1,7 @@
 //! Interconnect hub: the routes Core serves and each installation's live `Connect` session.
 //! Core holds the hub's mutex to order a route write with the activity it depends on.
+use crate::management::error::Error;
 use crate::management::persistence::{Installation, RouteRecord};
-use crate::protocol::OperationError;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
@@ -16,12 +16,12 @@ pub(crate) struct InterconnectSession {
     pub id: String,
     pub cancel: CancellationToken,
     /// The error `Connect` returns when Core ends the session.
-    pub terminal: Arc<std::sync::Mutex<Option<OperationError>>>,
+    pub terminal: Arc<std::sync::Mutex<Option<Error>>>,
     /// Hostnames of the labels in the installation's latest `Labels` report.
     pub active_hostnames: HashSet<String>,
 }
 impl InterconnectSession {
-    pub fn stop(&self, error: OperationError) {
+    pub fn stop(&self, error: Error) {
         *self.terminal.lock().expect("terminal lock") = Some(error);
         self.cancel.cancel();
     }
