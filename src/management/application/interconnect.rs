@@ -1,12 +1,7 @@
 //! Interconnect sessions: `Connect` registers the installation's session in the hub and applies
 //! its `Labels` reports until the installation ends the stream. Also end-user token lookup and
 //! logout.
-use super::{
-    InterconnectHub,
-    authentication::{digest, now},
-    hub::InterconnectSession,
-    new_id,
-};
+use super::{InterconnectHub, authentication::digest, hub::InterconnectSession, new_id};
 use crate::management::{
     Core, Kind,
     error::{Error, Result},
@@ -91,7 +86,10 @@ impl Core {
         session: InterconnectSession,
     ) -> Result<String> {
         let mut hub = self.0.hub.lock().await;
-        let installation = self.authenticate_installation(&hub, context).await?;
+        let installation = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_installation(&hub, &tx, context).await?
+        };
         if let Some(previous) = hub.end_session(&installation.id) {
             previous.stop(Error::ConnectionReplaced);
         }
@@ -138,15 +136,14 @@ impl Core {
         input: Token,
     ) -> Result<Authentication, OperationError> {
         let hub = self.0.hub.lock().await;
-        self.authenticate_installation(&hub, &context)
+        let (tx, at) = self.read().await.map_err(unavailable)?;
+        self.authenticate_installation(&hub, &tx, &context)
             .await
             .map_err(unavailable)?;
         self.authentication()
             .map_err(|_| unavailable(Error::AuthenticationUnavailable))?;
-        let authentication = self
-            .0
-            .store
-            .service_authentication(digest(&input.token), now(self))
+        let authentication = tx
+            .service_authentication(digest(&input.token), at)
             .await
             .map_err(|error| match error.kind() {
                 Kind::Unauthenticated => OperationError::from(error),
@@ -178,7 +175,8 @@ impl Core {
     ) -> Result<(), OperationError> {
         {
             let hub = self.0.hub.lock().await;
-            self.authenticate_installation(&hub, &context).await?;
+            let (tx, _) = self.read().await?;
+            self.authenticate_installation(&hub, &tx, &context).await?;
         }
         self.logout(&input.token).await.map_err(unavailable)
     }

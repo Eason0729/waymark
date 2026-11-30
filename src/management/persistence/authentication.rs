@@ -1,5 +1,5 @@
 //! Authentication queries: accounts, sessions, second factors, installation requests and OAuth.
-use super::{Installation, Store, Tx, entities::*, storage_error};
+use super::{Installation, Tx, entities::*, storage_error};
 use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
@@ -111,47 +111,6 @@ pub(crate) enum Table {
     OAuthAccessTokens,
 }
 
-impl Store {
-    /// Read the credential and its current account in one SQLite snapshot. A valid browser
-    /// session takes precedence if the same credential also matches an OAuth token.
-    pub(crate) async fn service_authentication(
-        &self,
-        hash: Vec<u8>,
-        at: i64,
-    ) -> Result<ServiceAuthentication> {
-        let oauth_id = data_encoding::HEXLOWER.encode(&hash);
-        ServiceAuthentication::find_by_statement(Statement::from_sql_and_values(
-            DbBackend::Sqlite,
-            "WITH credential AS (
-                SELECT user_id, expires_at, NULL AS label
-                FROM browser_sessions
-                WHERE token_hash = ?1 AND NOT revoked AND expires_at > ?3
-                UNION ALL
-                SELECT approval.user_id, token.expires_at, approval.label
-                FROM oauth_access_tokens AS token
-                JOIN oauth_approvals AS approval ON approval.id = token.approval_id
-                WHERE token.id = ?2 AND NOT token.revoked AND token.expires_at > ?3
-                  AND NOT approval.revoked
-                  AND (approval.expires_at IS NULL OR approval.expires_at > ?3)
-            )
-            SELECT users.username AS name, users.is_admin AS admin,
-                   credential.expires_at, credential.label,
-                   users.enabled AND account.user_id IS NOT NULL AS enabled
-            FROM credential
-            JOIN users ON users.id = credential.user_id
-            LEFT JOIN account_authentication AS account ON account.user_id = users.id
-            ORDER BY credential.label IS NOT NULL
-            LIMIT 1",
-            [hash.into(), oauth_id.into(), at.into()],
-        ))
-        .one(&self.db)
-        .await
-        .map_err(storage_error)?
-        .filter(|authentication| authentication.enabled)
-        .ok_or(Error::TokenInvalid)
-    }
-}
-
 fn failed(cause: sea_orm::DbErr) -> Error {
     storage_error(cause)
 }
@@ -189,6 +148,45 @@ where
 }
 
 impl Tx {
+    /// Read the credential and its current account. A valid browser session takes precedence
+    /// if the same credential also matches an OAuth token.
+    pub(crate) async fn service_authentication(
+        &self,
+        hash: Vec<u8>,
+        at: i64,
+    ) -> Result<ServiceAuthentication> {
+        let oauth_id = data_encoding::HEXLOWER.encode(&hash);
+        ServiceAuthentication::find_by_statement(Statement::from_sql_and_values(
+            DbBackend::Sqlite,
+            "WITH credential AS (
+                SELECT user_id, expires_at, NULL AS label
+                FROM browser_sessions
+                WHERE token_hash = ?1 AND NOT revoked AND expires_at > ?3
+                UNION ALL
+                SELECT approval.user_id, token.expires_at, approval.label
+                FROM oauth_access_tokens AS token
+                JOIN oauth_approvals AS approval ON approval.id = token.approval_id
+                WHERE token.id = ?2 AND NOT token.revoked AND token.expires_at > ?3
+                  AND NOT approval.revoked
+                  AND (approval.expires_at IS NULL OR approval.expires_at > ?3)
+            )
+            SELECT users.username AS name, users.is_admin AS admin,
+                   credential.expires_at, credential.label,
+                   users.enabled AND account.user_id IS NOT NULL AS enabled
+            FROM credential
+            JOIN users ON users.id = credential.user_id
+            LEFT JOIN account_authentication AS account ON account.user_id = users.id
+            ORDER BY credential.label IS NOT NULL
+            LIMIT 1",
+            [hash.into(), oauth_id.into(), at.into()],
+        ))
+        .one(&self.0)
+        .await
+        .map_err(storage_error)?
+        .filter(|authentication| authentication.enabled)
+        .ok_or(Error::TokenInvalid)
+    }
+
     /// Session inventory and enrollment tombstones stay for a day after their deadline;
     /// recovery codes stay only while their set is current.
     pub(super) async fn prune_expired(&self, at: i64) -> Result<()> {

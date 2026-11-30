@@ -8,7 +8,7 @@ use super::{
 use crate::management::{
     Core, InstallationAccessToken,
     error::{Error, Result},
-    persistence::Installation,
+    persistence::{Installation, Tx},
 };
 use crate::protocol::{AuthenticatedConnection, CallContext, OperationError};
 use sha2::{Digest, Sha256};
@@ -136,9 +136,11 @@ impl Core {
         Ok(())
     }
 
+    /// `tx` reads a presented access token; a connection is checked against the hub.
     pub(crate) async fn authenticate_installation(
         &self,
         hub: &super::InterconnectHub,
+        tx: &Tx,
         context: &CallContext,
     ) -> Result<Installation> {
         if context.cancellation.is_cancelled() || self.0.shutdown.is_cancelled() {
@@ -159,13 +161,14 @@ impl Core {
             }
             return Ok(connection.installation.clone());
         }
-        self.authenticate_presented_access_token(context)
+        self.authenticate_presented_access_token(tx, context)
             .await
             .map(|(installation, _)| installation)
     }
 
     async fn authenticate_presented_access_token(
         &self,
+        tx: &Tx,
         context: &CallContext,
     ) -> Result<(Installation, Option<i64>)> {
         if context.cancellation.is_cancelled() || self.0.shutdown.is_cancelled() {
@@ -177,9 +180,7 @@ impl Core {
             .filter(|v| !v.is_empty())
             .ok_or(Error::AccessTokenInvalid)?;
         let at = super::authentication::now(self);
-        let (installation, expires_at) = self
-            .0
-            .store
+        let (installation, expires_at) = tx
             .installation_by_access_token(&Sha256::digest(secret.as_bytes()))
             .await?
             .ok_or(Error::AccessTokenInvalid)?;
@@ -195,8 +196,9 @@ impl Core {
 #[async_trait::async_trait]
 impl crate::protocol::InstallationAuthentication for Core {
     async fn authenticate_connection(&self, access_token: &str) -> Result<String, OperationError> {
+        let (tx, _) = self.read().await?;
         let (installation, _) = self
-            .authenticate_presented_access_token(&CallContext::with_access_token(access_token))
+            .authenticate_presented_access_token(&tx, &CallContext::with_access_token(access_token))
             .await?;
         Ok(installation.id)
     }
@@ -206,9 +208,14 @@ impl crate::protocol::InstallationAuthentication for Core {
         access_token: &str,
     ) -> Result<AuthenticatedConnection, OperationError> {
         let mut hub = self.0.hub.lock().await;
-        let (installation, expires_at) = self
-            .authenticate_presented_access_token(&CallContext::with_access_token(access_token))
-            .await?;
+        let (installation, expires_at) = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_presented_access_token(
+                &tx,
+                &CallContext::with_access_token(access_token),
+            )
+            .await?
+        };
         let mut context = CallContext::anonymous();
         context.cancellation = self.0.shutdown.child_token();
         let installation_id = installation.id.clone();

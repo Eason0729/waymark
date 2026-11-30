@@ -191,14 +191,16 @@ impl Store {
             .transpose()
             .map_err(storage_error)
     }
+}
 
-    pub async fn installation_by_access_token(
+impl Tx {
+    pub(crate) async fn installation_by_access_token(
         &self,
         hash: &[u8],
     ) -> Result<Option<(Installation, Option<i64>)>> {
         if let Some(installation) = installation::Entity::find()
             .filter(installation::Column::AccessTokenHash.eq(hash.to_vec()))
-            .one(&self.db)
+            .one(&self.0)
             .await
             .map_err(storage_error)?
         {
@@ -207,9 +209,9 @@ impl Store {
                 None,
             )));
         }
-        let Some(token) = entities::access_token::Entity::find()
-            .filter(entities::access_token::Column::TokenHash.eq(hash.to_vec()))
-            .one(&self.db)
+        let Some(token) = access_token::Entity::find()
+            .filter(access_token::Column::TokenHash.eq(hash.to_vec()))
+            .one(&self.0)
             .await
             .map_err(storage_error)?
         else {
@@ -218,7 +220,9 @@ impl Store {
         let installation = self.installation(&token.installation_id).await?;
         Ok(installation.map(|installation| (installation, Some(token.expires_at))))
     }
+}
 
+impl Store {
     pub async fn revoke_installation(&self, id: &str) -> Result<()> {
         let tx = self.begin_write().await?;
         let mut value = installation::Entity::find_by_id(id)

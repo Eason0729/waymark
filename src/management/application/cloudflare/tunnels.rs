@@ -84,7 +84,11 @@ impl Core {
         tunnel: &AssignedTunnel,
     ) -> Result<()> {
         let hub = self.0.hub.lock().await;
-        if let Err(reason) = self.authenticate_installation(&hub, context).await {
+        let authenticated = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_installation(&hub, &tx, context).await
+        };
+        if let Err(reason) = authenticated {
             self.0.store.record_unused_tunnel(tunnel).await?;
             self.0.cloudflare_changed.notify_one();
             return Err(reason);
@@ -97,7 +101,10 @@ impl Core {
         context: &CallContext,
     ) -> Result<(Installation, Option<AssignedTunnel>)> {
         let hub = self.0.hub.lock().await;
-        let installation = self.authenticate_installation(&hub, context).await?;
+        let installation = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_installation(&hub, &tx, context).await?
+        };
         let tunnel = self.0.store.tunnel(&installation.id).await?;
         Ok((installation, tunnel))
     }

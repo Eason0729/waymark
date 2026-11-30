@@ -30,7 +30,8 @@ impl Core {
             .map(|t| t.installation_id);
         {
             let hub = self.0.hub.lock().await;
-            let installation = self.authenticate_installation(&hub, &context).await?;
+            let (tx, _) = self.read().await?;
+            let installation = self.authenticate_installation(&hub, &tx, &context).await?;
             if !can_add_route(
                 &hub,
                 &hostname,
@@ -42,7 +43,10 @@ impl Core {
         }
         let tunnel = self.provision_tunnel(context.clone()).await?;
         let mut hub = self.0.hub.lock().await;
-        let installation = self.authenticate_installation(&hub, &context).await?;
+        let installation = {
+            let (tx, _) = self.read().await?;
+            self.authenticate_installation(&hub, &tx, &context).await?
+        };
         if !can_add_route(
             &hub,
             &hostname,
