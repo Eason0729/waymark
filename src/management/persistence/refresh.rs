@@ -1,5 +1,5 @@
 use super::{
-    Store,
+    Tx,
     entities::{access_token, installation, refresh_response},
     storage_error,
 };
@@ -12,7 +12,7 @@ pub(crate) struct RefreshRotation {
     pub expires_at: i64,
     pub response: Vec<u8>,
 }
-impl Store {
+impl Tx {
     pub(crate) async fn rotate_refresh(
         &self,
         token_hash: &[u8],
@@ -20,10 +20,10 @@ impl Store {
         at: i64,
         issue: impl FnOnce(&str) -> Result<RefreshRotation>,
     ) -> Result<(String, Vec<u8>)> {
-        let tx = self.begin_write().await?;
+        let tx = &self.0;
         let current = installation::Entity::find()
             .filter(installation::Column::RefreshTokenHash.eq(token_hash.to_vec()))
-            .one(&tx)
+            .one(tx)
             .await
             .map_err(storage_error)?;
         let result = if let Some(current) = current {
@@ -31,7 +31,7 @@ impl Store {
                 return Err(Error::RefreshTokenInvalid);
             }
             let previous = refresh_response::Entity::find_by_id(&current.id)
-                .one(&tx)
+                .one(tx)
                 .await
                 .map_err(storage_error)?;
             if previous
@@ -43,7 +43,7 @@ impl Store {
             let rotation = issue(&current.id)?;
             access_token::Entity::delete_many()
                 .filter(access_token::Column::ExpiresAt.lte(at))
-                .exec(&tx)
+                .exec(tx)
                 .await
                 .map_err(storage_error)?;
             access_token::ActiveModel {
@@ -51,13 +51,13 @@ impl Store {
                 installation_id: Set(current.id.clone()),
                 expires_at: Set(rotation.expires_at),
             }
-            .insert(&tx)
+            .insert(tx)
             .await
             .map_err(storage_error)?;
             let id = current.id.clone();
             let mut model = current.into_active_model();
             model.refresh_token_hash = Set(Some(rotation.refresh_token_hash));
-            model.update(&tx).await.map_err(storage_error)?;
+            model.update(tx).await.map_err(storage_error)?;
             let model = refresh_response::ActiveModel {
                 installation_id: Set(id.clone()),
                 token_hash: Set(token_hash.to_vec()),
@@ -65,15 +65,15 @@ impl Store {
                 response: Set(rotation.response.clone()),
             };
             if previous.is_some() {
-                model.update(&tx).await.map_err(storage_error)?;
+                model.update(tx).await.map_err(storage_error)?;
             } else {
-                model.insert(&tx).await.map_err(storage_error)?;
+                model.insert(tx).await.map_err(storage_error)?;
             }
             (id, rotation.response)
         } else {
             let cached = refresh_response::Entity::find()
                 .filter(refresh_response::Column::TokenHash.eq(token_hash.to_vec()))
-                .one(&tx)
+                .one(tx)
                 .await
                 .map_err(storage_error)?
                 .ok_or(Error::RefreshTokenInvalid)?;
@@ -81,7 +81,7 @@ impl Store {
                 return Err(Error::RefreshTokenInvalid);
             }
             let installation = installation::Entity::find_by_id(&cached.installation_id)
-                .one(&tx)
+                .one(tx)
                 .await
                 .map_err(storage_error)?
                 .ok_or(Error::RefreshTokenInvalid)?;
@@ -90,7 +90,6 @@ impl Store {
             }
             (cached.installation_id, cached.response)
         };
-        tx.commit().await.map_err(storage_error)?;
         Ok(result)
     }
 }

@@ -1,4 +1,4 @@
-use super::super::authentication::{digest, now, timestamp, token};
+use super::super::authentication::{digest, timestamp, token};
 use crate::management::error::{Error, Result};
 use crate::management::persistence::storage_error;
 use crate::management::{
@@ -42,16 +42,16 @@ impl Core {
         if refresh_token.is_empty() {
             return Err(Error::RefreshTokenInvalid);
         }
-        let _hub = self.0.hub.lock().await;
+        let write = self.write().await?;
         self.ensure_running()?;
-        let at = now(self);
-        let (installation_id, response) = self
-            .0
-            .store
+        let at = write.at;
+        let (installation_id, response) = write
+            .tx
             .rotate_refresh(&digest(refresh_token), request_id, at, |installation_id| {
-                rotation(&authentication.key, installation_id, now(self))
+                rotation(&authentication.key, installation_id, at)
             })
             .await?;
+        write.commit().await?;
         let bytes = authentication
             .key
             .unseal(&refresh_context(&installation_id), &response)?;
