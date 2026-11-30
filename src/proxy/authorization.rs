@@ -179,11 +179,6 @@ impl Authorization {
             _ => session_cookie_token(headers),
         }
     }
-
-    /// The public path prefix when none is configured: MCP services commonly serve on `/mcp`.
-    pub fn default_path(&self) -> &'static str {
-        if self.uses_bearer() { "/mcp" } else { "/" }
-    }
 }
 
 fn bearer_token(headers: &HeaderMap) -> Result<Option<Arc<str>>, ()> {

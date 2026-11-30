@@ -59,7 +59,11 @@ pub struct ServiceRoute {
 impl ServiceRoute {
     /// `path` defaults to `/mcp` for MCP services, otherwise `/`, and must be canonical.
     pub fn new(path: Option<&str>, authorization: Authorization) -> Result<Self, OperationError> {
-        let path = path.unwrap_or_else(|| authorization.default_path());
+        let path = path.unwrap_or(if authorization.uses_bearer() {
+            "/mcp"
+        } else {
+            "/"
+        });
         if validation::canonical_path(path)? != path {
             return Err(OperationError::new(
                 ErrorCode::InvalidArgument,

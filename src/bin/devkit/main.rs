@@ -96,15 +96,19 @@ async fn main() -> ExitCode {
             path: prefix,
             authorization,
         } => {
-            let service = daemon::config::ServiceConfig {
-                label,
-                backend: daemon::config::Backend::Port(port),
-                path: prefix.unwrap_or_else(|| authorization.default_path().into()),
-                authorization,
-            };
             let cancellation = tokio_util::sync::CancellationToken::new();
-            let work =
-                daemon::commands::proxy(&path, &arguments.log, vec![service], cancellation.clone());
+            let work = async {
+                let route = waymark::proxy::ServiceRoute::new(prefix.as_deref(), authorization)
+                    .map_err(std::io::Error::other)?;
+                let service = daemon::config::ServiceConfig {
+                    label,
+                    backend: daemon::config::Backend::Port(port),
+                    path: route.path().into(),
+                    authorization: route.authorization().clone(),
+                };
+                daemon::commands::proxy(&path, &arguments.log, vec![service], cancellation.clone())
+                    .await
+            };
             program::run_until_shutdown(async { work.await.map_err(Into::into) }, &cancellation)
                 .await
         }
