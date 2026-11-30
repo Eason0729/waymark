@@ -15,10 +15,7 @@ use std::{
     },
 };
 use waymark::interconnect::installation::{Error, Installation};
-use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey},
-};
+use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
 
 #[tokio::test]
 async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
@@ -27,20 +24,16 @@ async fn installation_resumes_confirmation_and_refresh_after_lost_responses() {
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
     let path = dir.path().join("installation.json");
-    let core = Core::in_memory(CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
+    let (core, account) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([29; 32]),
+    ))
     .await
     .unwrap();
-    let account = core
-        .initialize_authentication(
-            EncryptionKey::new([29; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let account = account.unwrap();
     let session = core
         .sign_in("admin", &account.password, None)
         .await

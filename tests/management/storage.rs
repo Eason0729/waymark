@@ -1,8 +1,8 @@
 use crate::LoginParts;
 use std::time::Duration;
 use waymark::management::{
-    AssignedTunnel, Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey},
+    AssignedTunnel, Core, CoreConfig, CoreOptions,
+    authentication::{BootstrapAccount, EncryptionKey},
 };
 use waymark::protocol::{CallContext, Interconnect, Route};
 fn config() -> CoreConfig {
@@ -10,6 +10,14 @@ fn config() -> CoreConfig {
         zone: "example.test".into(),
         hostname: "login.example.test".into(),
     }
+}
+async fn open(path: &std::path::Path, key: [u8; 32]) -> (Core, Option<BootstrapAccount>) {
+    Core::start(CoreOptions {
+        database: Some(path.to_path_buf()),
+        ..CoreOptions::new(config(), EncryptionKey::new(key))
+    })
+    .await
+    .unwrap()
 }
 fn directory() -> tempfile::TempDir {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/storage-tests");
@@ -21,7 +29,7 @@ fn directory() -> tempfile::TempDir {
 async fn management_hostname_cannot_replace_an_existing_registration_on_restart() {
     let directory = directory();
     let path = directory.path().join("core.db");
-    let core = Core::open(config(), &path).await.unwrap();
+    let (core, _) = open(&path, [0; 32]).await;
     let access_token = core
         .bootstrap_local(
             "Core",
@@ -43,10 +51,13 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
     drop(core);
     let mut next = config();
     next.hostname = "app.example.test".into();
-    let error = Core::open(next, &path)
-        .await
-        .err()
-        .expect("hostname already registered");
+    let error = Core::start(CoreOptions {
+        database: Some(path.clone()),
+        ..CoreOptions::new(next, EncryptionKey::new([0; 32]))
+    })
+    .await
+    .err()
+    .expect("hostname already registered");
     assert_eq!(error.kind(), waymark::management::Kind::AlreadyExists);
     assert_eq!(error.code(), "hostname_used");
 }
@@ -54,16 +65,8 @@ async fn management_hostname_cannot_replace_an_existing_registration_on_restart(
 async fn registration_survives_restart_and_deletion_allows_a_new_registration() {
     let dir = directory();
     let path = dir.path().join("core.db");
-    let core = Core::open(config(), &path).await.unwrap();
-    let password = core
-        .initialize_authentication(
-            EncryptionKey::new([33; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = open(&path, [33; 32]).await;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -89,17 +92,8 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     let route = core.routes(&session).await.unwrap().remove(0);
     core.shutdown().await.unwrap();
     drop(core);
-    let restarted = Core::open(config(), &path).await.unwrap();
-    assert!(
-        restarted
-            .initialize_authentication(
-                EncryptionKey::new([33; 32]),
-                AuthenticationPolicy::default()
-            )
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let (restarted, account) = open(&path, [33; 32]).await;
+    assert!(account.is_none());
     restarted
         .add_route(context.request(input.clone()))
         .await
@@ -141,16 +135,8 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
 async fn an_installation_gets_a_full_disconnected_window_after_restart() {
     let dir = directory();
     let path = dir.path().join("core.db");
-    let core = Core::open(config(), &path).await.unwrap();
-    let password = core
-        .initialize_authentication(
-            EncryptionKey::new([33; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let (core, account) = open(&path, [33; 32]).await;
+    let password = account.unwrap().password;
     let session = core
         .sign_in("admin", &password, None)
         .await
@@ -167,14 +153,7 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
         .unwrap();
     core.shutdown().await.unwrap();
     drop(core);
-    let restarted = Core::open(config(), &path).await.unwrap();
-    restarted
-        .initialize_authentication(
-            EncryptionKey::new([33; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap();
+    let (restarted, _) = open(&path, [33; 32]).await;
     tokio::time::pause();
     // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
     let running = tokio::spawn(async {

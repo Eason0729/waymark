@@ -27,7 +27,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use waymark::docker::{Diagnostic, DockerConfig, DockerSource};
-use waymark::management::AssignedTunnel;
+use waymark::management::{AssignedTunnel, CoreOptions, authentication::EncryptionKey};
 use waymark::management::{Core, CoreConfig};
 use waymark::proxy::ProxyRunner;
 
@@ -193,10 +193,13 @@ impl Fixture {
                 value["Config"]["Labels"]["waymark.port"] = json!(port.to_string());
             }
         }
-        let management = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
+        let (management, _) = Core::start(CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([0; 32]),
+        ))
         .await
         .unwrap();
         let access_token = management

@@ -967,27 +967,19 @@ async fn websocket_uploads_and_downloads_wait_for_fresh_authentication() {
 
 #[tokio::test]
 async fn revocation_and_reconnection_reach_existing_streams_within_one_second() {
-    use crate::management::{
-        Core, CoreConfig,
-        authentication::{AuthenticationPolicy, EncryptionKey},
-    };
+    use crate::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
     use crate::proxy::{ApplicationInstance, ProxyRunner, Service, ServiceRoute};
     for disconnect in [false, true] {
-        let core = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
+        let (core, account) = Core::start(CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([51; 32]),
+        ))
         .await
         .unwrap();
-        let password = core
-            .initialize_authentication(
-                EncryptionKey::new([51; 32]),
-                AuthenticationPolicy::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-            .password;
+        let password = account.unwrap().password;
         let crate::management::authentication::BrowserLogin::Session {
             session_token: login,
             dashboard_token: dashboard,
@@ -1432,27 +1424,22 @@ async fn a_reauthentication_reply_outside_the_freshness_window_ends_the_stream()
 #[tokio::test]
 async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
     use crate::management::{
-        AssignedTunnel, Core, CoreConfig,
-        authentication::{AuthenticationPolicy, EncryptionKey},
+        AssignedTunnel, Core, CoreConfig, CoreOptions,
+        authentication::EncryptionKey,
         oauth::{OAuthAuthorizationRequest, OAuthClientMetadata, OAuthTokenRequest},
     };
     use crate::proxy::{ApplicationInstance, ProxyRunner, Service, ServiceRoute};
     use sha2::{Digest, Sha256};
-    let core = Core::in_memory(CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
+    let (core, account) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([52; 32]),
+    ))
     .await
     .unwrap();
-    let password = core
-        .initialize_authentication(
-            EncryptionKey::new([52; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .password;
+    let password = account.unwrap().password;
     let crate::management::authentication::BrowserLogin::Session {
         dashboard_token: dashboard,
         ..

@@ -18,7 +18,7 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use waymark::interconnect::installation::Installation;
-use waymark::management::{Core, CoreConfig};
+use waymark::management::{Core, CoreConfig, CoreOptions};
 
 fn directory() -> tempfile::TempDir {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/d");
@@ -65,17 +65,13 @@ async fn concurrent_proxy_commands_auto_start_one_daemon_and_last_stop_releases_
     let runtime = directory.path().join("run");
     std::fs::create_dir(&runtime).unwrap();
     std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let core = Core::in_memory(CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
-    .await
-    .unwrap();
-    // A running Core always has its key; installation secrets derive from it.
-    core.initialize_authentication(
+    let (core, _) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
         waymark::management::authentication::EncryptionKey::new([7; 32]),
-        waymark::management::authentication::AuthenticationPolicy::default(),
-    )
+    ))
     .await
     .unwrap();
     let access_token = core

@@ -6,6 +6,7 @@ use axum::{
 };
 use http::{Request, StatusCode};
 use tower::ServiceExt;
+use waymark::management::{CoreOptions, authentication::EncryptionKey};
 
 #[tokio::test]
 async fn a_static_build_registers_each_file_with_its_mime_and_head_response() {
@@ -23,10 +24,13 @@ async fn a_static_build_registers_each_file_with_its_mime_and_head_response() {
         "export const value = 1;",
     )
     .unwrap();
-    let core = waymark::management::Core::in_memory(waymark::management::CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
+    let (core, _) = waymark::management::Core::start(CoreOptions::new(
+        waymark::management::CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([0; 32]),
+    ))
     .await
     .unwrap();
     let api = Router::new().route("/web/me", get(|| async { StatusCode::UNAUTHORIZED }));
@@ -102,10 +106,13 @@ async fn assets_use_regular_routes_and_api_errors_do_not_fall_back_to_index() {
     let api = Router::new()
         .route("/web/me", get(|| async { StatusCode::UNAUTHORIZED }))
         .route("/interconnect", get(|| async { StatusCode::BAD_REQUEST }));
-    let core = waymark::management::Core::in_memory(waymark::management::CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
+    let (core, _) = waymark::management::Core::start(CoreOptions::new(
+        waymark::management::CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([0; 32]),
+    ))
     .await
     .unwrap();
     let router = waymark::management::http::frontend(core.clone(), api, |path| match path {
@@ -161,20 +168,20 @@ async fn the_same_limiter_protects_sso_and_other_dashboard_routes() {
         },
         ..Default::default()
     };
-    let core = waymark::management::Core::in_memory_with_limiter(
-        waymark::management::CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        },
-        RateLimiter::new(config),
-    )
+    let (core, _) = waymark::management::Core::start(CoreOptions {
+        limiter: RateLimiter::new(config),
+        ..CoreOptions::new(
+            waymark::management::CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([0; 32]),
+        )
+    })
     .await
     .unwrap();
     let router = waymark::management::http::router(core.clone());
-    for expected in [
-        StatusCode::SERVICE_UNAVAILABLE,
-        StatusCode::TOO_MANY_REQUESTS,
-    ] {
+    for expected in [StatusCode::UNAUTHORIZED, StatusCode::TOO_MANY_REQUESTS] {
         let response = router
             .clone()
             .oneshot(
@@ -211,13 +218,16 @@ async fn the_sign_in_budget_limits_installation_and_oauth_requests() {
         },
         ..Default::default()
     };
-    let core = waymark::management::Core::in_memory_with_limiter(
-        waymark::management::CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        },
-        RateLimiter::new(config),
-    )
+    let (core, _) = waymark::management::Core::start(CoreOptions {
+        limiter: RateLimiter::new(config),
+        ..CoreOptions::new(
+            waymark::management::CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([0; 32]),
+        )
+    })
     .await
     .unwrap();
     let router = waymark::management::http::router(core.clone());

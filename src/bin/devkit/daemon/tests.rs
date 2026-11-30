@@ -3,7 +3,7 @@ use crate::test_support::scratch_directory;
 use config::Backend;
 use std::{fs::File, path::PathBuf};
 use tokio::sync::oneshot;
-use waymark::management::{Core, CoreConfig};
+use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
 
 struct Fixture {
     _directory: tempfile::TempDir,
@@ -20,10 +20,13 @@ impl Fixture {
         let owner = directory.open_lock(DAEMON_LOCK).unwrap();
         owner.try_lock().unwrap();
         let listener = UnixListener::bind(directory.socket()).unwrap();
-        let core = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
+        let (core, _) = Core::start(CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([0; 32]),
+        ))
         .await
         .unwrap();
         let access_token = core

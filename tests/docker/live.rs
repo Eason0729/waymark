@@ -1,17 +1,20 @@
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use waymark::docker::{DockerConfig, DockerSource};
-use waymark::management::{Core, CoreConfig};
+use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
 use waymark::proxy::ProxyRunner;
 
 /// Read-only smoke test. Never creates, updates, or removes Docker resources.
 #[tokio::test]
 #[ignore = "requires a local Docker Engine Unix socket"]
 async fn reads_a_complete_inventory_from_the_local_engine() {
-    let management = Core::in_memory(CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
+    let (management, _) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
+        EncryptionKey::new([0; 32]),
+    ))
     .await
     .unwrap();
     let access_token = management.bootstrap_local("live read", None).await.unwrap();

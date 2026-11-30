@@ -1,5 +1,7 @@
 use super::*;
-use crate::management::{AssignedTunnel, Core, CoreConfig};
+use crate::management::{
+    AssignedTunnel, Core, CoreConfig, CoreOptions, authentication::EncryptionKey,
+};
 use crate::proxy::{
     ApplicationInstance, ApplicationSource, Authorization, ProxyConfig, Service, ServiceRoute,
     forwarding_tests::Upstream,
@@ -39,10 +41,13 @@ impl Fixture {
     }
     async fn with_limiter(tunnel: Option<AssignedTunnel>, limiter: RateLimiter) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let core = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
+        let (core, _) = Core::start(CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([0; 32]),
+        ))
         .await
         .unwrap();
         let access_token = core.bootstrap_local("client", tunnel).await.unwrap();

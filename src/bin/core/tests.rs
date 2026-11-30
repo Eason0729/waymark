@@ -12,10 +12,7 @@ use std::{
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey},
-};
+use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
 
 // Reuse Cloudflare's HTTP fixture so production Cloudflare operations run unchanged.
 #[allow(dead_code)]
@@ -148,24 +145,17 @@ async fn core_serves_management_over_unix_and_reuses_state_after_restart() {
         assert!(!socket.exists());
         lock.try_lock().unwrap();
         drop(lock);
-        let core = Core::open(
-            CoreConfig {
-                zone: "example.test".into(),
-                hostname: "dashboard.example.test".into(),
-            },
-            dir.path().join("core.db"),
-        )
+        let config = CoreConfig {
+            zone: "example.test".into(),
+            hostname: "dashboard.example.test".into(),
+        };
+        let (core, account) = Core::start(CoreOptions {
+            database: Some(dir.path().join("core.db")),
+            ..CoreOptions::new(config, EncryptionKey::new([42; 32]))
+        })
         .await
         .unwrap();
-        assert!(
-            core.initialize_authentication(
-                EncryptionKey::new([42; 32]),
-                AuthenticationPolicy::default()
-            )
-            .await
-            .unwrap()
-            .is_none()
-        );
+        assert!(account.is_none());
         let access_token = core.bootstrap_local("Core", None).await.unwrap();
         if let Some(id) = &installation {
             assert_eq!(&access_token.installation_id, id);

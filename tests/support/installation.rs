@@ -8,8 +8,8 @@ use axum::{
 use std::{net::SocketAddr, path::Path, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, BrowserLogin, EncryptionKey},
+    Core, CoreConfig, CoreOptions,
+    authentication::{BrowserLogin, EncryptionKey},
 };
 use zeroize::Zeroizing;
 
@@ -23,20 +23,16 @@ pub struct ApprovingCore {
 
 impl ApprovingCore {
     pub async fn start() -> Self {
-        let core = Core::in_memory(CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        })
+        let (core, account) = Core::start(CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([13; 32]),
+        ))
         .await
         .unwrap();
-        let account = core
-            .initialize_authentication(
-                EncryptionKey::new([13; 32]),
-                AuthenticationPolicy::default(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let account = account.unwrap();
         let BrowserLogin::Session {
             dashboard_token: session,
             ..

@@ -15,24 +15,20 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use waymark::interconnect::installation::Installation;
-use waymark::management::{Core, CoreConfig};
+use waymark::management::{Core, CoreConfig, CoreOptions};
 
 #[tokio::test]
 async fn edge_starts_the_tunnel_and_releases_credentials_on_failure_or_termination() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/edge-start/commands");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
-    let core = Core::in_memory(CoreConfig {
-        zone: "example.test".into(),
-        hostname: "login.example.test".into(),
-    })
-    .await
-    .unwrap();
-    // A running Core always has its key; the installation secret derives from it.
-    core.initialize_authentication(
+    let (core, _) = Core::start(CoreOptions::new(
+        CoreConfig {
+            zone: "example.test".into(),
+            hostname: "login.example.test".into(),
+        },
         waymark::management::authentication::EncryptionKey::new([7; 32]),
-        waymark::management::authentication::AuthenticationPolicy::default(),
-    )
+    ))
     .await
     .unwrap();
     // Invalid connector credentials fail in Go's parser before any Cloudflare network operation.

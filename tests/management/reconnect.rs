@@ -18,10 +18,7 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use waymark::interconnect::installation::Installation;
-use waymark::management::{
-    Core, CoreConfig,
-    authentication::{AuthenticationPolicy, EncryptionKey},
-};
+use waymark::management::{Core, CoreConfig, CoreOptions, authentication::EncryptionKey};
 
 fn directory() -> tempfile::TempDir {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/edge-start/reconnect");
@@ -31,23 +28,19 @@ fn directory() -> tempfile::TempDir {
 
 /// Core with its database at `db_path`, and an administrator's dashboard session.
 async fn open_core(db_path: &std::path::Path) -> (Core, String) {
-    let core = Core::open(
-        CoreConfig {
-            zone: "example.test".into(),
-            hostname: "login.example.test".into(),
-        },
-        db_path,
-    )
+    let (core, account) = Core::start(CoreOptions {
+        database: Some(db_path.into()),
+        ..CoreOptions::new(
+            CoreConfig {
+                zone: "example.test".into(),
+                hostname: "login.example.test".into(),
+            },
+            EncryptionKey::new([31; 32]),
+        )
+    })
     .await
     .unwrap();
-    let account = core
-        .initialize_authentication(
-            EncryptionKey::new([31; 32]),
-            AuthenticationPolicy::default(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let account = account.unwrap();
     let session = core
         .sign_in("admin", &account.password, None)
         .await
