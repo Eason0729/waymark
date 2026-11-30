@@ -148,7 +148,19 @@ impl From<Error> for AuthError {
             Kind::ResourceExhausted => ErrorKind::RateLimited,
             Kind::Unavailable | Kind::Internal => ErrorKind::Unavailable,
         };
-        Self::new(kind, error.code())
+        let mut converted = Self::new(kind, error.code());
+        if let Error::PasswordPolicy {
+            minimum_length,
+            maximum_length,
+        } = error
+        {
+            converted.details = Some(serde_json::json!({
+                "minimum_length": minimum_length,
+                "maximum_length": maximum_length,
+                "length_unit": "utf8_bytes",
+            }));
+        }
+        converted
     }
 }
 /// Storage and lifecycle failures keep their reason; any other reason is internal.

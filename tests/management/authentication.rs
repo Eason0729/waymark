@@ -11,7 +11,7 @@ use std::{path::Path, time::Duration};
 use tower::ServiceExt;
 use waymark::management::{
     Core, CoreConfig, Error, Kind,
-    authentication::{AuthResult, AuthenticationPolicy, EncryptionKey, ErrorKind, Proof},
+    authentication::{AuthenticationPolicy, EncryptionKey, Proof},
 };
 use zeroize::Zeroizing;
 
@@ -64,7 +64,7 @@ impl Fixture {
         &self,
         command: AccountCommand,
         proof: impl Into<Option<Proof>>,
-    ) -> AuthResult<Value> {
+    ) -> waymark::management::error::Result<Value> {
         self.s
             .execute_account_command(&self.token, account_request(command, proof))
             .await
@@ -217,7 +217,7 @@ async fn passwords_preserve_sessions_and_void_the_old_proof() {
         f.try_execute(change_password("another password"), f.proof())
             .await
             .unwrap_err()
-            .code,
+            .code(),
         "proof_failed"
     );
 }
@@ -356,7 +356,7 @@ async fn concurrent_changes_preserve_the_last_enabled_administrator() {
     );
     assert_ne!(a.is_ok(), b.is_ok());
     assert_eq!(
-        a.err().or_else(|| b.err()).unwrap().code,
+        a.err().or_else(|| b.err()).unwrap().code(),
         "last_enabled_administrator"
     );
 }
@@ -600,9 +600,8 @@ async fn failed_transaction_cannot_consume_a_factor_or_change_a_password() {
     assert_eq!(
         f.try_execute(new_password(), f.recovery_proof(&codes))
             .await
-            .unwrap_err()
-            .kind,
-        ErrorKind::Unavailable
+            .unwrap_err(),
+        Error::StorageFailure
     );
     assert_eq!(
         f.s.account_security(&f.token)
@@ -733,7 +732,7 @@ async fn expired_session_does_not_extend_on_use() {
         f.try_execute(enroll_user("once", false), f.proof())
             .await
             .unwrap_err()
-            .code,
+            .code(),
         "name_unavailable"
     );
     tokio::time::advance(Duration::from_secs(2 * 86400)).await;
@@ -921,7 +920,7 @@ async fn deletion_removes_credentials_factors_and_sessions_atomically() {
         f.s.execute_account_command(&token, account_request(command(), None))
             .await
             .unwrap_err();
-    assert_eq!(denied.code, "administrator_required");
+    assert_eq!(denied.code(), "administrator_required");
     let router = waymark::management::http::router(f.s.clone());
     let path = format!("/web/users/{user_id}");
     let cookie = format!("waymark_dashboard={}", f.token.as_str());
@@ -1026,7 +1025,7 @@ async fn concurrent_deletions_keep_an_enabled_administrator() {
         f.s.execute_account_command(remaining, request)
             .await
             .unwrap_err()
-            .code,
+            .code(),
         "last_enabled_administrator"
     );
     f.s.shutdown().await.unwrap();

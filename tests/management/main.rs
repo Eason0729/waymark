@@ -111,14 +111,14 @@ trait AccountCommands {
         &self,
         token: &str,
         request: AccountRequest,
-    ) -> waymark::management::authentication::AuthResult<serde_json::Value>;
+    ) -> waymark::management::error::Result<serde_json::Value>;
 }
 impl AccountCommands for waymark::management::Core {
     async fn execute_account_command(
         &self,
         token: &str,
         request: AccountRequest,
-    ) -> waymark::management::authentication::AuthResult<serde_json::Value> {
+    ) -> waymark::management::error::Result<serde_json::Value> {
         use AccountCommand::*;
         use serde_json::{Value, json};
         let proof = request.proof.as_ref();

@@ -65,6 +65,21 @@ pub enum Error {
 
     // Accounts.
     UserUnknown,
+    NameInvalid,
+    NameUnavailable,
+    LastEnabledAdministrator,
+    UseSelfService,
+    PasswordPolicy {
+        minimum_length: usize,
+        maximum_length: usize,
+    },
+    ProofRequired,
+    ProofFailed,
+    EnrollmentUnknown,
+    EnrollmentUnavailable,
+    TotpDigitsInvalid,
+    TotpAlreadyEnabled,
+    TotpNotEnabled,
 
     // Installations.
     InstallationUnknown,
@@ -147,6 +162,18 @@ impl Error {
             Self::ReturnUrlInvalid => "return_url_invalid",
             Self::TokenInvalid => "token_invalid",
             Self::UserUnknown => "user_unknown",
+            Self::NameInvalid => "name_invalid",
+            Self::NameUnavailable => "name_unavailable",
+            Self::LastEnabledAdministrator => "last_enabled_administrator",
+            Self::UseSelfService => "use_self_service",
+            Self::PasswordPolicy { .. } => "password_policy",
+            Self::ProofRequired => "proof_required",
+            Self::ProofFailed => "proof_failed",
+            Self::EnrollmentUnknown => "enrollment_unknown",
+            Self::EnrollmentUnavailable => "enrollment_unavailable",
+            Self::TotpDigitsInvalid => "totp_digits_invalid",
+            Self::TotpAlreadyEnabled => "totp_already_enabled",
+            Self::TotpNotEnabled => "totp_not_enabled",
             Self::InstallationUnknown => "installation_unknown",
             Self::InstallationNotInstalled => "installation_not_installed",
             Self::InstallationUsedByCore => "installation_used_by_core",
@@ -197,6 +224,11 @@ impl Error {
             | Self::HostnameOutsideZone
             | Self::AuthenticationPolicyInvalid
             | Self::ReturnUrlInvalid
+            | Self::NameInvalid
+            | Self::UseSelfService
+            | Self::PasswordPolicy { .. }
+            | Self::ProofRequired
+            | Self::TotpDigitsInvalid
             | Self::LabelInvalid
             | Self::LabelReserved
             | Self::CloudflareConfigurationInvalid
@@ -211,6 +243,7 @@ impl Error {
             Self::SessionInvalid
             | Self::AuthenticationFailed
             | Self::TokenInvalid
+            | Self::ProofFailed
             | Self::RefreshTokenInvalid
             | Self::AccessTokenInvalid
             | Self::AccessTokenRevoked
@@ -218,12 +251,18 @@ impl Error {
             Self::AdministratorRequired => Kind::PermissionDenied,
             Self::SessionUnknown
             | Self::UserUnknown
+            | Self::EnrollmentUnknown
             | Self::InstallationUnknown
             | Self::RouteUnknown => Kind::NotFound,
             Self::StateFilePermissions
             | Self::AuthenticationAlreadyConfigured
             | Self::AuthenticationRequiresOperatorSetup
             | Self::ChallengeUnavailable
+            | Self::NameUnavailable
+            | Self::LastEnabledAdministrator
+            | Self::EnrollmentUnavailable
+            | Self::TotpAlreadyEnabled
+            | Self::TotpNotEnabled
             | Self::InstallationNotInstalled
             | Self::InstallationUsedByCore
             | Self::InstallationConnected

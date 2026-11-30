@@ -12,7 +12,6 @@ use crate::management::{
     error::{Error, Result},
     persistence::Account,
 };
-use serde_json::json;
 use zeroize::Zeroizing;
 
 /// What a change requires besides an authenticated dashboard user.
@@ -40,7 +39,7 @@ impl Core {
         &self,
         dashboard_token: &str,
         requirements: Requirements<'_>,
-    ) -> AuthResult<Admitted<'_>> {
+    ) -> Result<Admitted<'_>> {
         let authentication = self.authentication()?;
         let admitted = {
             let (tx, at) = self.read_authentication().await?;
@@ -87,8 +86,8 @@ async fn verify_password_proof(
     authentication: &Authentication,
     actor: &Account,
     proof: Option<&Proof>,
-) -> AuthResult<()> {
-    let proof = proof.ok_or_else(|| AuthError::new(ErrorKind::InvalidRequest, "proof_required"))?;
+) -> Result<()> {
+    let proof = proof.ok_or(Error::ProofRequired)?;
     let valid = authentication
         .passwords
         .verify(
@@ -97,27 +96,24 @@ async fn verify_password_proof(
         )
         .await?;
     if !valid {
-        return Err(AuthError::new(ErrorKind::Unauthenticated, "proof_failed"));
+        return Err(Error::ProofFailed);
     }
     Ok(())
 }
 
-async fn hash_new_password(authentication: &Authentication, password: &str) -> AuthResult<String> {
+async fn hash_new_password(authentication: &Authentication, password: &str) -> Result<String> {
     let policy = &authentication.policy;
     if !(policy.minimum_password_length..=policy.maximum_password_length).contains(&password.len())
     {
-        let mut error = AuthError::new(ErrorKind::InvalidRequest, "password_policy");
-        error.details = Some(json!({
-            "minimum_length": policy.minimum_password_length,
-            "maximum_length": policy.maximum_password_length,
-            "length_unit": "utf8_bytes",
-        }));
-        return Err(error);
+        return Err(Error::PasswordPolicy {
+            minimum_length: policy.minimum_password_length,
+            maximum_length: policy.maximum_password_length,
+        });
     }
-    Ok(authentication
+    authentication
         .passwords
         .hash(Zeroizing::new(password.to_owned()))
-        .await?)
+        .await
 }
 
 /// The password proof was checked against the admitted account; it is void if the password
@@ -128,14 +124,13 @@ async fn consume_proof_factor(
     admitted: &Account,
     actor: &Account,
     proof: Option<&Proof>,
-) -> AuthResult<()> {
-    let proof_failed = || AuthError::new(ErrorKind::Unauthenticated, "proof_failed");
+) -> Result<()> {
     if actor.password_hash != admitted.password_hash
         || actor.credential_generation != admitted.credential_generation
     {
-        return Err(proof_failed());
+        return Err(Error::ProofFailed);
     }
-    let proof = proof.ok_or_else(|| AuthError::new(ErrorKind::InvalidRequest, "proof_required"))?;
+    let proof = proof.ok_or(Error::ProofRequired)?;
     verify_second_factor(
         &write.tx,
         actor,
@@ -147,9 +142,9 @@ async fn consume_proof_factor(
     .await
     .map_err(|error| {
         if error.kind() == Kind::Unauthenticated {
-            proof_failed()
+            Error::ProofFailed
         } else {
-            error.into()
+            error
         }
     })
 }

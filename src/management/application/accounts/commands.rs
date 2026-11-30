@@ -1,6 +1,7 @@
 //! One `Core` method per dashboard account change. Each commits in the transaction `admit`
 //! opened after checking the actor's authority and proof.
 use super::Requirements;
+use crate::management::error::{Error, Result};
 use crate::management::{
     Core,
     application::{
@@ -29,25 +30,22 @@ impl Core {
         name: &str,
         password: &str,
         admin: bool,
-    ) -> AuthResult<User> {
+    ) -> Result<User> {
         let requirements = Requirements {
             new_password: Some(password),
             ..ADMINISTRATOR
         };
         let admitted = self.admit(dashboard_token, requirements).await?;
         if name.is_empty() || name.len() > 200 {
-            return Err(AuthError::new(ErrorKind::InvalidRequest, "name_invalid"));
+            return Err(Error::NameInvalid);
         }
         let tx = &admitted.write.tx;
         if tx.name_taken(name).await? {
-            return Err(AuthError::new(ErrorKind::Conflict, "name_unavailable"));
+            return Err(Error::NameUnavailable);
         }
         let maximum = self.authentication()?.policy.maximum_records;
         if tx.full(Table::Accounts, maximum).await? {
-            return Err(AuthError::new(
-                ErrorKind::RateLimited,
-                "authentication_limit",
-            ));
+            return Err(Error::AuthenticationLimit);
         }
         let account = Account {
             user_id: new_id(),
@@ -74,10 +72,10 @@ impl Core {
         user_id: &str,
         admin: Option<bool>,
         disabled: Option<bool>,
-    ) -> AuthResult<User> {
+    ) -> Result<User> {
         let admitted = self.admit(dashboard_token, ADMINISTRATOR).await?;
         if admin.is_none() && disabled.is_none() {
-            return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+            return Err(Error::InvalidRequest);
         }
         let tx = &admitted.write.tx;
         let mut account = tx.existing_account(user_id).await?;
@@ -85,10 +83,7 @@ impl Core {
         let admin = admin.unwrap_or(account.admin);
         let loses_administration = account.enabled && account.admin && (!enabled || !admin);
         if loses_administration && tx.enabled_administrator_count().await? == 1 {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "last_enabled_administrator",
-            ));
+            return Err(Error::LastEnabledAdministrator);
         }
         if account.enabled != enabled || account.admin != admin {
             account.revision += 1;
@@ -107,20 +102,17 @@ impl Core {
 
     /// An administrator deletes a user with everything that belongs to it. An unknown user
     /// is already deleted.
-    pub async fn delete_user(&self, dashboard_token: &str, user_id: &str) -> AuthResult<()> {
+    pub async fn delete_user(&self, dashboard_token: &str, user_id: &str) -> Result<()> {
         let admitted = self.admit(dashboard_token, ADMINISTRATOR).await?;
         let tx = &admitted.write.tx;
         let Some(account) = tx.account(user_id).await? else {
             return Ok(());
         };
         if account.enabled && account.admin && tx.enabled_administrator_count().await? == 1 {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "last_enabled_administrator",
-            ));
+            return Err(Error::LastEnabledAdministrator);
         }
         tx.delete_account(user_id).await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// An administrator replaces another user's password.
@@ -130,7 +122,7 @@ impl Core {
         proof: Option<&Proof>,
         user_id: &str,
         password: &str,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let requirements = Requirements {
             proof: Some(proof),
             new_password: Some(password),
@@ -142,7 +134,7 @@ impl Core {
         let hash = admitted.password_hash.clone().expect("hashed on admission");
         replace_password(tx, &mut account, hash).await?;
         tx.save_account(&account).await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// An administrator removes another user's TOTP and recovery codes.
@@ -151,7 +143,7 @@ impl Core {
         dashboard_token: &str,
         proof: Option<&Proof>,
         user_id: &str,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let requirements = Requirements {
             proof: Some(proof),
             ..ADMINISTRATOR
@@ -161,7 +153,7 @@ impl Core {
         let mut account = other_account(tx, &admitted.actor, user_id).await?;
         remove_second_factor(tx, &mut account).await?;
         tx.save_account(&account).await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// The acting user changes their own password.
@@ -170,7 +162,7 @@ impl Core {
         dashboard_token: &str,
         proof: Option<&Proof>,
         new_password: &str,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let requirements = Requirements {
             proof: Some(proof),
             new_password: Some(new_password),
@@ -182,7 +174,7 @@ impl Core {
         let hash = admitted.password_hash.clone().expect("hashed on admission");
         replace_password(tx, &mut account, hash).await?;
         tx.save_account(&account).await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// Start TOTP enrollment with 6- or 8-digit codes.
@@ -191,7 +183,7 @@ impl Core {
         dashboard_token: &str,
         proof: Option<&Proof>,
         digits: u32,
-    ) -> AuthResult<TotpEnrollment> {
+    ) -> Result<TotpEnrollment> {
         let requirements = Requirements {
             proof: Some(proof),
             ..Requirements::default()
@@ -199,13 +191,10 @@ impl Core {
         let admitted = self.admit(dashboard_token, requirements).await?;
         let (tx, at, account) = (&admitted.write.tx, admitted.write.at, &admitted.actor);
         if !TOTP_DIGITS.contains(&digits) {
-            return Err(AuthError::new(
-                ErrorKind::InvalidRequest,
-                "totp_digits_invalid",
-            ));
+            return Err(Error::TotpDigitsInvalid);
         }
         if account.totp_secret.is_some() {
-            return Err(AuthError::new(ErrorKind::Conflict, "totp_already_enabled"));
+            return Err(Error::TotpAlreadyEnabled);
         }
         tx.cancel_pending_totp_enrollments(&account.user_id).await?;
         let authentication = self.authentication()?;
@@ -214,10 +203,7 @@ impl Core {
             .full(Table::TotpEnrollments, policy.maximum_records)
             .await?
         {
-            return Err(AuthError::new(
-                ErrorKind::RateLimited,
-                "authentication_limit",
-            ));
+            return Err(Error::AuthenticationLimit);
         }
         let mut secret = [0u8; 20];
         OsRng.fill_bytes(&mut secret);
@@ -252,7 +238,7 @@ impl Core {
         dashboard_token: &str,
         enrollment_id: &str,
         totp: &str,
-    ) -> AuthResult<RecoveryCodes> {
+    ) -> Result<RecoveryCodes> {
         let admitted = self.admit(dashboard_token, Requirements::default()).await?;
         let (tx, at) = (&admitted.write.tx, admitted.write.at);
         let mut account = admitted.actor.clone();
@@ -260,15 +246,12 @@ impl Core {
             .totp_enrollment(enrollment_id)
             .await?
             .filter(|enrollment| enrollment.user_id == account.user_id)
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "enrollment_unknown"))?;
+            .ok_or(Error::EnrollmentUnknown)?;
         let confirmable = enrollment.is_pending(at)
             && enrollment.credential_generation == account.credential_generation
             && account.totp_secret.is_none();
         if !confirmable {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "enrollment_unavailable",
-            ));
+            return Err(Error::EnrollmentUnavailable);
         }
         let authentication = self.authentication()?;
         let secret = authentication
@@ -289,31 +272,24 @@ impl Core {
     }
 
     /// Cancel the actor's TOTP enrollment unless it is confirmed.
-    pub async fn cancel_totp(&self, dashboard_token: &str, enrollment_id: &str) -> AuthResult<()> {
+    pub async fn cancel_totp(&self, dashboard_token: &str, enrollment_id: &str) -> Result<()> {
         let admitted = self.admit(dashboard_token, Requirements::default()).await?;
         let tx = &admitted.write.tx;
         let enrollment = tx
             .totp_enrollment(enrollment_id)
             .await?
             .filter(|enrollment| enrollment.user_id == admitted.actor.user_id)
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "enrollment_unknown"))?;
+            .ok_or(Error::EnrollmentUnknown)?;
         if enrollment.state == TotpEnrollmentRecord::CONFIRMED {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "enrollment_unavailable",
-            ));
+            return Err(Error::EnrollmentUnavailable);
         }
         tx.set_totp_enrollment_state(enrollment_id, TotpEnrollmentRecord::CANCELLED)
             .await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// The acting user removes their TOTP and recovery codes.
-    pub async fn disable_totp(
-        &self,
-        dashboard_token: &str,
-        proof: Option<&Proof>,
-    ) -> AuthResult<()> {
+    pub async fn disable_totp(&self, dashboard_token: &str, proof: Option<&Proof>) -> Result<()> {
         let requirements = Requirements {
             proof: Some(proof),
             ..Requirements::default()
@@ -324,7 +300,7 @@ impl Core {
         require_totp(&account)?;
         remove_second_factor(tx, &mut account).await?;
         tx.save_account(&account).await?;
-        Ok(admitted.write.commit().await?)
+        admitted.write.commit().await
     }
 
     /// The acting user replaces their recovery codes.
@@ -332,7 +308,7 @@ impl Core {
         &self,
         dashboard_token: &str,
         proof: Option<&Proof>,
-    ) -> AuthResult<RecoveryCodes> {
+    ) -> Result<RecoveryCodes> {
         let requirements = Requirements {
             proof: Some(proof),
             ..Requirements::default()
@@ -350,15 +326,15 @@ impl Core {
     }
 }
 
-async fn replace_password(tx: &AuthTx, account: &mut Account, hash: String) -> AuthResult<()> {
+async fn replace_password(tx: &AuthTx, account: &mut Account, hash: String) -> Result<()> {
     account.password_hash = hash;
     account.revision += 1;
-    Ok(cancel_pending_proofs(tx, account).await.map(drop)?)
+    cancel_pending_proofs(tx, account).await.map(drop)
 }
 
 /// Remove TOTP, recovery codes and pending enrollments. The revision changes only when
 /// something was removed, so resetting an account without MFA is a no-op.
-async fn remove_second_factor(tx: &AuthTx, account: &mut Account) -> AuthResult<()> {
+async fn remove_second_factor(tx: &AuthTx, account: &mut Account) -> Result<()> {
     let had_totp = account.totp_secret.is_some();
     account.totp_secret = None;
     account.recovery_set = None;
@@ -383,19 +359,16 @@ fn otpauth_uri(issuer: &str, account_name: &str, secret: &str, digits: u32) -> S
 }
 
 /// Administrators use self-service changes for their own password and MFA.
-async fn other_account(tx: &AuthTx, actor: &Account, user_id: &str) -> AuthResult<Account> {
+async fn other_account(tx: &AuthTx, actor: &Account, user_id: &str) -> Result<Account> {
     if user_id == actor.user_id {
-        return Err(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "use_self_service",
-        ));
+        return Err(Error::UseSelfService);
     }
-    Ok(tx.existing_account(user_id).await?)
+    tx.existing_account(user_id).await
 }
 
-fn require_totp(account: &Account) -> AuthResult<()> {
+fn require_totp(account: &Account) -> Result<()> {
     if account.totp_secret.is_none() {
-        return Err(AuthError::new(ErrorKind::Conflict, "totp_not_enabled"));
+        return Err(Error::TotpNotEnabled);
     }
     Ok(())
 }

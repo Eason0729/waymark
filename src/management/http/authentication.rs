@@ -1,6 +1,6 @@
 //! Account and authentication HTTP handlers: parse the request, call `Core`, shape the response.
 use super::{body, cookie, dashboard_token, set_cookie};
-use crate::management::{Core, authentication::*};
+use crate::management::{Core, Error, Kind, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
     Json,
@@ -195,11 +195,11 @@ pub(super) struct EnrollUserBody {
 type JsonBody<T> = Result<Json<T>, JsonRejection>;
 
 /// Changes without a request body; an unknown target is not an error.
-fn no_content(result: AuthResult<()>) -> AuthResult<Response> {
+fn no_content(result: Result<(), Error>) -> AuthResult<Response> {
     match result {
         Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) if e.kind == ErrorKind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e),
+        Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
+        Err(e) => Err(e.into()),
     }
 }
 
