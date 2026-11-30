@@ -88,3 +88,12 @@ pub(super) fn route(model: route::Model) -> Route {
         tunnel_id: model.tunnel_id,
     }
 }
+
+pub(super) fn route_active(route: &Route) -> route::ActiveModel {
+    route::ActiveModel {
+        id: Set(route.id.clone()),
+        hostname: Set(route.hostname.clone()),
+        installation_id: Set(route.installation_id.clone()),
+        tunnel_id: Set(route.tunnel_id.clone()),
+    }
+}

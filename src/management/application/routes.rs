@@ -6,7 +6,7 @@ use super::{
 };
 use crate::management::{
     Core, RouteDetails,
-    domain::route::Route,
+    domain::route::{self, Route},
     error::{Error, Result},
 };
 use crate::protocol::{CallContext, validation};
@@ -87,8 +87,13 @@ impl Core {
 
     async fn save_route(&self, write: Write<'_>, route: Route) -> Result<()> {
         let previous = write.hub.routes.get(&route.id);
-        let tunnel_changed = previous.is_some_and(|p| p.tunnel_id != route.tunnel_id);
-        write.tx.save_route(&route, tunnel_changed).await?;
+        write.tx.save_route(&route).await?;
+        if route::publishes_dns(previous, &route) {
+            write
+                .tx
+                .queue_dns(&route.hostname, &route.tunnel_id, false)
+                .await?;
+        }
         let Write { tx, mut hub, .. } = write;
         tx.commit().await?;
         hub.offline_since
@@ -132,7 +137,11 @@ impl Core {
         if !force && write.hub.recently_online(id) {
             return Err(Error::RouteRecentlyOnline);
         }
-        write.tx.delete_route(&route).await?;
+        write.tx.delete_route(&route.id).await?;
+        write
+            .tx
+            .queue_dns(&route.hostname, &route.tunnel_id, true)
+            .await?;
         let Write { tx, mut hub, .. } = write;
         tx.commit().await?;
         hub.routes.remove(&route.id);

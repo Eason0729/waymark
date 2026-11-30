@@ -295,48 +295,43 @@ impl Tx {
         mapping::tunnel_access(installation).map_err(storage_error)
     }
 
-    /// Save a route and queue its DNS record when it is new or moved to another tunnel.
-    pub(crate) async fn save_route(&self, route: &Route, tunnel_changed: bool) -> Result<()> {
-        let model = route::ActiveModel {
-            id: Set(route.id.clone()),
-            hostname: Set(route.hostname.clone()),
-            installation_id: Set(route.installation_id.clone()),
-            tunnel_id: Set(route.tunnel_id.clone()),
-        };
-        let exists = route::Entity::find_by_id(&route.id)
-            .one(&self.0)
-            .await
-            .map_err(storage_error)?
-            .is_some();
-        if exists {
-            model.update(&self.0).await.map_err(storage_error)?;
-        } else {
-            model.insert(&self.0).await.map_err(storage_error)?;
-        }
-        if !exists || tunnel_changed {
-            cloudflare_work::ActiveModel {
-                hostname: Set(route.hostname.clone()),
-                tunnel_id: Set(route.tunnel_id.clone()),
-                delete: Set(false),
-                ..Default::default()
-            }
-            .insert(&self.0)
+    /// Insert or replace a route.
+    pub(crate) async fn save_route(&self, value: &Route) -> Result<()> {
+        route::Entity::insert(mapping::route_active(value))
+            .on_conflict(
+                OnConflict::column(route::Column::Id)
+                    .update_columns([
+                        route::Column::Hostname,
+                        route::Column::InstallationId,
+                        route::Column::TunnelId,
+                    ])
+                    .to_owned(),
+            )
+            .exec_without_returning(&self.0)
             .await
             .map_err(storage_error)?;
-        }
         Ok(())
     }
 
-    /// Delete a route and queue the removal of its DNS record.
-    pub(crate) async fn delete_route(&self, route: &Route) -> Result<()> {
-        route::Entity::delete_by_id(&route.id)
+    pub(crate) async fn delete_route(&self, id: &str) -> Result<()> {
+        route::Entity::delete_by_id(id)
             .exec(&self.0)
             .await
             .map_err(storage_error)?;
+        Ok(())
+    }
+
+    /// Queue publishing (or, with `delete`, removing) the hostname's DNS record for the tunnel.
+    pub(crate) async fn queue_dns(
+        &self,
+        hostname: &str,
+        tunnel_id: &str,
+        delete: bool,
+    ) -> Result<()> {
         cloudflare_work::ActiveModel {
-            hostname: Set(route.hostname.clone()),
-            tunnel_id: Set(route.tunnel_id.clone()),
-            delete: Set(true),
+            hostname: Set(hostname.to_owned()),
+            tunnel_id: Set(tunnel_id.to_owned()),
+            delete: Set(delete),
             ..Default::default()
         }
         .insert(&self.0)
