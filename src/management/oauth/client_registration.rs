@@ -2,7 +2,7 @@
 //! metadata, so Core stores nothing. Registration is open, so a client ID is trusted no more than
 //! the metadata it encodes, which is validated again on each authorization request.
 use super::{OAuthClientMetadata, OAuthClientRegistration};
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 
@@ -19,17 +19,14 @@ struct Encoded {
 
 /// The registered metadata with its client ID. The token endpoint takes no client
 /// authentication, so the method is `none` whatever the client requested.
-pub fn register_client(registration: OAuthClientRegistration) -> AuthResult<OAuthClientMetadata> {
+pub fn register_client(registration: OAuthClientRegistration) -> Result<OAuthClientMetadata> {
     let encoded = Encoded {
         client_name: registration.client_name,
         redirect_uris: registration.redirect_uris,
     };
     let client_id = BASE64URL_NOPAD.encode(&serde_json::to_vec(&encoded).expect("JSON"));
     if client_id.len() > MAXIMUM_CLIENT_ID_BYTES {
-        return Err(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "invalid_client_metadata",
-        ));
+        return Err(Error::InvalidClientMetadata);
     }
     let metadata = OAuthClientMetadata {
         client_id,
@@ -40,12 +37,9 @@ pub fn register_client(registration: OAuthClientRegistration) -> AuthResult<OAut
         response_types: registration.response_types,
         additional: Default::default(),
     };
-    metadata.validate_metadata().map_err(|error| {
-        let code = match error.code {
-            "oauth_redirect_invalid" => "invalid_redirect_uri",
-            _ => "invalid_client_metadata",
-        };
-        AuthError::new(ErrorKind::InvalidRequest, code)
+    metadata.validate_metadata().map_err(|error| match error {
+        Error::OAuthRedirectInvalid => Error::InvalidRedirectUri,
+        _ => Error::InvalidClientMetadata,
     })?;
     Ok(OAuthClientMetadata {
         grant_types: Some(vec!["authorization_code".into()]),
@@ -55,15 +49,14 @@ pub fn register_client(registration: OAuthClientRegistration) -> AuthResult<OAut
 }
 
 /// The metadata encoded in a client ID from [`register_client`].
-pub fn registered_client_metadata(client_id: &str) -> AuthResult<OAuthClientMetadata> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "oauth_client_invalid");
+pub fn registered_client_metadata(client_id: &str) -> Result<OAuthClientMetadata> {
     if client_id.len() > MAXIMUM_CLIENT_ID_BYTES {
-        return Err(invalid());
+        return Err(Error::OAuthClientInvalid);
     }
     let json = BASE64URL_NOPAD
         .decode(client_id.as_bytes())
-        .map_err(|_| invalid())?;
-    let encoded: Encoded = serde_json::from_slice(&json).map_err(|_| invalid())?;
+        .map_err(|_| Error::OAuthClientInvalid)?;
+    let encoded: Encoded = serde_json::from_slice(&json).map_err(|_| Error::OAuthClientInvalid)?;
     Ok(OAuthClientMetadata {
         client_id: client_id.into(),
         client_name: encoded.client_name,
@@ -141,7 +134,7 @@ mod tests {
             let error = register_client(registration(request.clone()))
                 .err()
                 .unwrap();
-            assert_eq!(error.code, code, "{request}");
+            assert_eq!(error.code(), code, "{request}");
         }
         let unknown = BASE64URL_NOPAD.encode(br#"{"redirect_uris":[],"jwks_uri":"x"}"#);
         for client_id in ["", "!", "e30", &unknown, &"A".repeat(4096)] {

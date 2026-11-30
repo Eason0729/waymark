@@ -1,0 +1,93 @@
+//! The one error type of management. `code` is the identifier clients see; `kind` is what each
+//! adapter turns into its own status. HTTP shows `Unavailable` and `Internal` errors only as
+//! `service_unavailable`.
+
+/// How an error is classified for every adapter.
+///
+/// | Kind | HTTP | gRPC |
+/// |---|---|---|
+/// | `InvalidArgument` | 400 | `InvalidArgument` |
+/// | `Unauthenticated` | 401 | `Unauthenticated` |
+/// | `PermissionDenied` | 403 | `PermissionDenied` |
+/// | `NotFound` | 404 | `NotFound` |
+/// | `FailedPrecondition` | 409 | `FailedPrecondition` |
+/// | `AlreadyExists` | 409 | `AlreadyExists` |
+/// | `Aborted` | 409 | `Aborted` |
+/// | `Gone` | 410 | `FailedPrecondition` |
+/// | `ResourceExhausted` | 429 | `ResourceExhausted` |
+/// | `Unavailable` | 503 | `Unavailable` |
+/// | `Internal` | 503 | `Internal` |
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    InvalidArgument,
+    Unauthenticated,
+    PermissionDenied,
+    NotFound,
+    FailedPrecondition,
+    AlreadyExists,
+    Aborted,
+    Gone,
+    ResourceExhausted,
+    Unavailable,
+    Internal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    // Requests.
+    InvalidRequest,
+
+    // OAuth.
+    OAuthUrlInvalid,
+    OAuthClientInvalid,
+    OAuthRedirectInvalid,
+    OAuthMetadataUnavailable,
+    InvalidClientMetadata,
+    InvalidRedirectUri,
+    InvalidScope,
+    InvalidTarget,
+    UnsupportedResponseType,
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    /// The identifier clients see.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::OAuthUrlInvalid => "oauth_url_invalid",
+            Self::OAuthClientInvalid => "oauth_client_invalid",
+            Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
+            Self::OAuthMetadataUnavailable => "oauth_metadata_unavailable",
+            Self::InvalidClientMetadata => "invalid_client_metadata",
+            Self::InvalidRedirectUri => "invalid_redirect_uri",
+            Self::InvalidScope => "invalid_scope",
+            Self::InvalidTarget => "invalid_target",
+            Self::UnsupportedResponseType => "unsupported_response_type",
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::InvalidRequest
+            | Self::OAuthUrlInvalid
+            | Self::OAuthClientInvalid
+            | Self::OAuthRedirectInvalid
+            | Self::InvalidClientMetadata
+            | Self::InvalidRedirectUri
+            | Self::InvalidScope
+            | Self::InvalidTarget
+            | Self::UnsupportedResponseType => Kind::InvalidArgument,
+            Self::OAuthMetadataUnavailable => Kind::Unavailable,
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for Error {}

@@ -1,5 +1,5 @@
 use super::{OAuthAuthorizationRequest, OAuthClientMetadata};
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use reqwest::Url;
 
 fn has_userinfo(raw: &str) -> bool {
@@ -11,42 +11,38 @@ fn has_userinfo(raw: &str) -> bool {
     })
 }
 
-pub(super) fn https_url(raw: &str) -> AuthResult<Url> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "oauth_url_invalid");
+pub(super) fn https_url(raw: &str) -> Result<Url> {
     if has_userinfo(raw)
         || raw.len() > 2048
         || raw.contains('\\')
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err(invalid());
+        return Err(Error::OAuthUrlInvalid);
     }
-    let url = Url::parse(raw).map_err(|_| invalid())?;
+    let url = Url::parse(raw).map_err(|_| Error::OAuthUrlInvalid)?;
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
         || url.host_str().is_none()
     {
-        return Err(invalid());
+        return Err(Error::OAuthUrlInvalid);
     }
     Ok(url)
 }
 
 /// The Client ID Metadata Document draft allows any port; port 443 alone keeps the fetch from
 /// probing other public ports.
-pub(super) fn client_url(raw: &str) -> AuthResult<Url> {
+pub(super) fn client_url(raw: &str) -> Result<Url> {
     let url = https_url(raw)?;
     if url.port_or_known_default() != Some(443) {
-        return Err(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "oauth_client_invalid",
-        ));
+        return Err(Error::OAuthClientInvalid);
     }
     let authority = raw.split_once("://").map(|(_, value)| value).unwrap_or("");
     let path_start = authority
         .find(['/', '?', '#'])
         .filter(|index| authority.as_bytes()[*index] == b'/')
-        .ok_or_else(|| AuthError::new(ErrorKind::InvalidRequest, "oauth_client_invalid"))?;
+        .ok_or(Error::OAuthClientInvalid)?;
     let path = &authority[path_start..];
     let has_dot = path
         .split(['?', '#'])
@@ -58,17 +54,13 @@ pub(super) fn client_url(raw: &str) -> AuthResult<Url> {
             decoded == "." || decoded == ".."
         });
     if has_dot {
-        return Err(AuthError::new(
-            ErrorKind::InvalidRequest,
-            "oauth_client_invalid",
-        ));
+        return Err(Error::OAuthClientInvalid);
     }
     Ok(url)
 }
 
-fn redirect_url(raw: &str) -> AuthResult<Url> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "oauth_redirect_invalid");
-    let url = Url::parse(raw).map_err(|_| invalid())?;
+fn redirect_url(raw: &str) -> Result<Url> {
+    let url = Url::parse(raw).map_err(|_| Error::OAuthRedirectInvalid)?;
     let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
     let valid = !has_userinfo(raw)
         && raw.len() <= 2048
@@ -86,23 +78,23 @@ fn redirect_url(raw: &str) -> AuthResult<Url> {
             )
         });
     if !valid {
-        return Err(invalid());
+        return Err(Error::OAuthRedirectInvalid);
     }
     Ok(url)
 }
 
-fn rejected(client_id: &str, cause: &str) -> AuthError {
+fn rejected(client_id: &str, cause: &str) -> Error {
     tracing::warn!(client_id, cause, "Client metadata rejected");
-    AuthError::new(ErrorKind::InvalidRequest, "oauth_client_invalid")
+    Error::OAuthClientInvalid
 }
 
 impl OAuthClientMetadata {
     /// Match the client identity and an exact registered callback before any redirect.
-    pub fn validate(&self, request: &OAuthAuthorizationRequest) -> AuthResult<()> {
+    pub fn validate(&self, request: &OAuthAuthorizationRequest) -> Result<()> {
         self.validate_client(&request.client_id, &request.redirect_uri)
     }
 
-    pub(crate) fn validate_client(&self, client_id: &str, redirect_uri: &str) -> AuthResult<()> {
+    pub(crate) fn validate_client(&self, client_id: &str, redirect_uri: &str) -> Result<()> {
         if self.client_id != client_id {
             return Err(rejected(client_id, "client_id differs from the metadata"));
         }
@@ -113,7 +105,7 @@ impl OAuthClientMetadata {
     }
 
     /// A public authorization code client with valid callbacks and name.
-    pub(super) fn validate_metadata(&self) -> AuthResult<()> {
+    pub(super) fn validate_metadata(&self) -> Result<()> {
         let invalid = |cause: &str| rejected(&self.client_id, cause);
         if self.redirect_uris.is_empty() || self.redirect_uris.len() > 32 {
             return Err(invalid("redirect_uris is empty or too long"));
@@ -165,12 +157,9 @@ impl OAuthClientMetadata {
 
 impl OAuthAuthorizationRequest {
     /// Validate the request and return the label of its resource under `zone`.
-    pub(crate) fn validate(&self, zone: &str) -> AuthResult<String> {
+    pub(crate) fn validate(&self, zone: &str) -> Result<String> {
         if self.response_type != "code" {
-            return Err(AuthError::new(
-                ErrorKind::InvalidRequest,
-                "unsupported_response_type",
-            ));
+            return Err(Error::UnsupportedResponseType);
         }
         if self
             .scope
@@ -181,7 +170,7 @@ impl OAuthAuthorizationRequest {
             .collect::<Vec<_>>()
             != ["mcp"]
         {
-            return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_scope"));
+            return Err(Error::InvalidScope);
         }
         if self.state.as_ref().is_some_and(|state| state.len() > 2048)
             || self.code_challenge_method != "S256"
@@ -190,7 +179,7 @@ impl OAuthAuthorizationRequest {
                 .decode(self.code_challenge.as_bytes())
                 .is_err()
         {
-            return Err(AuthError::new(ErrorKind::InvalidRequest, "invalid_request"));
+            return Err(Error::InvalidRequest);
         }
         label(&self.resource, zone)
     }
@@ -202,18 +191,18 @@ impl OAuthAuthorizationRequest {
 
 /// The label of an MCP resource URL `https://{label}.{zone}/...`; a token covers every path
 /// under that label.
-pub(crate) fn label(raw: &str, zone: &str) -> AuthResult<String> {
-    let invalid = || AuthError::new(ErrorKind::InvalidRequest, "invalid_target");
-    let resource = https_url(raw).map_err(|_| invalid())?;
+pub(crate) fn label(raw: &str, zone: &str) -> Result<String> {
+    let resource = https_url(raw).map_err(|_| Error::InvalidTarget)?;
     if resource.query().is_some() || resource.port_or_known_default() != Some(443) {
-        return Err(invalid());
+        return Err(Error::InvalidTarget);
     }
-    crate::protocol::validation::canonical_path(resource.path()).map_err(|_| invalid())?;
+    crate::protocol::validation::canonical_path(resource.path())
+        .map_err(|_| Error::InvalidTarget)?;
     let label = resource
         .host_str()
         .and_then(|host| host.strip_suffix(&format!(".{zone}")))
-        .ok_or_else(invalid)?;
-    crate::protocol::validation::label(label).map_err(|_| invalid())?;
+        .ok_or(Error::InvalidTarget)?;
+    crate::protocol::validation::label(label).map_err(|_| Error::InvalidTarget)?;
     Ok(label.to_owned())
 }
 

@@ -1,6 +1,6 @@
 //! Client ID Metadata Documents: bounded HTTPS fetches with validated, pinned DNS addresses.
 use super::{OAuthClientMetadata, validation::client_url};
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use futures_util::StreamExt;
 use rustls_platform_verifier::BuilderVerifierExt;
 use std::{
@@ -14,7 +14,7 @@ const MAXIMUM_BYTES: usize = 64 * 1024;
 static FETCHES: Semaphore = Semaphore::const_new(8);
 static TLS_CONFIG: OnceLock<rustls::ClientConfig> = OnceLock::new();
 
-fn client_tls() -> AuthResult<rustls::ClientConfig> {
+fn client_tls() -> Result<rustls::ClientConfig> {
     if let Some(config) = TLS_CONFIG.get() {
         return Ok(config.clone());
     }
@@ -31,11 +31,11 @@ fn client_tls() -> AuthResult<rustls::ClientConfig> {
 
 /// Failures are logged with their cause; the client only receives the error code.
 #[tracing::instrument(skip_all, fields(client_id = %client_id))]
-pub async fn fetch_client_metadata(client_id: &str) -> AuthResult<OAuthClientMetadata> {
+pub async fn fetch_client_metadata(client_id: &str) -> Result<OAuthClientMetadata> {
     fetch_document(client_url(client_id)?).await
 }
 
-async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> AuthResult<T> {
+async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Result<T> {
     let _permit = FETCHES
         .try_acquire()
         .map_err(|_| unavailable("too many concurrent fetches"))?;
@@ -72,7 +72,7 @@ async fn fetch_document<T: serde::de::DeserializeOwned>(url: reqwest::Url) -> Au
 fn pinned_addresses(
     host: &str,
     lookup: std::io::Result<impl Iterator<Item = SocketAddr>>,
-) -> AuthResult<Vec<SocketAddr>> {
+) -> Result<Vec<SocketAddr>> {
     let addresses: Vec<SocketAddr> = lookup
         .map_err(|cause| invalid(format_args!("{host} does not resolve: {cause}")))?
         .take(65)
@@ -90,17 +90,17 @@ fn pinned_addresses(
     Ok(addresses)
 }
 
-fn unavailable(cause: impl std::fmt::Display) -> AuthError {
+fn unavailable(cause: impl std::fmt::Display) -> Error {
     tracing::warn!(%cause, "Client metadata unavailable");
-    AuthError::new(ErrorKind::Unavailable, "oauth_metadata_unavailable")
+    Error::OAuthMetadataUnavailable
 }
 
-fn invalid(cause: impl std::fmt::Display) -> AuthError {
+fn invalid(cause: impl std::fmt::Display) -> Error {
     tracing::warn!(%cause, "Client metadata invalid");
-    AuthError::new(ErrorKind::InvalidRequest, "oauth_client_invalid")
+    Error::OAuthClientInvalid
 }
 
-async fn document<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> AuthResult<T> {
+async fn document<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T> {
     if !response.status().is_success() {
         return Err(invalid(format_args!("status {}", response.status())));
     }
@@ -298,10 +298,7 @@ mod tests {
             Ok(iter::once("192.168.1.2:443".parse().unwrap())),
         )
         .unwrap_err();
-        assert_eq!(
-            (unresolvable.kind, unresolvable.code),
-            (private.kind, private.code)
-        );
+        assert_eq!(unresolvable, private);
         assert!(pinned_addresses("public", Ok(iter::once("1.1.1.1:443".parse().unwrap()))).is_ok());
     }
 }

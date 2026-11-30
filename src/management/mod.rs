@@ -1,12 +1,14 @@
 //! Management application services with a private relational persistence adapter.
 mod application;
 pub mod authentication;
+pub mod error;
 pub mod http;
 pub mod oauth;
 mod persistence;
 mod service;
 
 use crate::protocol::InstallationAccessToken;
+pub use error::{Error, Kind};
 pub use persistence::AssignedTunnel;
 use std::sync::Arc;
 

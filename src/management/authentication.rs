@@ -1,4 +1,5 @@
 //! Account and browser-authentication contracts shared by HTTP and local callers.
+use crate::management::error::{Error, Kind};
 use crate::protocol::{ErrorCode, OperationError};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -140,6 +141,22 @@ impl std::fmt::Display for AuthError {
     }
 }
 impl std::error::Error for AuthError {}
+/// Adapters still answer with `AuthError`.
+impl From<Error> for AuthError {
+    fn from(error: Error) -> Self {
+        let kind = match error.kind() {
+            Kind::InvalidArgument => ErrorKind::InvalidRequest,
+            Kind::Unauthenticated => ErrorKind::Unauthenticated,
+            Kind::PermissionDenied => ErrorKind::Forbidden,
+            Kind::NotFound => ErrorKind::NotFound,
+            Kind::FailedPrecondition | Kind::AlreadyExists | Kind::Aborted => ErrorKind::Conflict,
+            Kind::Gone => ErrorKind::Gone,
+            Kind::ResourceExhausted => ErrorKind::RateLimited,
+            Kind::Unavailable | Kind::Internal => ErrorKind::Unavailable,
+        };
+        Self::new(kind, error.code())
+    }
+}
 /// Storage and lifecycle failures keep their reason; any other reason is internal.
 impl From<OperationError> for AuthError {
     fn from(error: OperationError) -> Self {

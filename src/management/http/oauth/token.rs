@@ -101,7 +101,7 @@ async fn register(input: Result<Json<OAuthClientRegistration>, JsonRejection>) -
     };
     match register_client(registration) {
         Ok(metadata) => (StatusCode::CREATED, Json(metadata)).into_response(),
-        Err(error) => oauth_error(error),
+        Err(error) => oauth_error(error.into()),
     }
 }
 fn oauth_error(error: AuthError) -> Response {
