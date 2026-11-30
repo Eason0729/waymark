@@ -150,7 +150,7 @@ pub(crate) async fn account_security(
 /// pending TOTP enrollment was cancelled.
 pub(crate) async fn cancel_pending_proofs(tx: &AuthTx, account: &mut Account) -> AuthResult<bool> {
     account.credential_generation += 1;
-    tx.cancel_pending_totp_enrollments(&account.user_id).await
+    Ok(tx.cancel_pending_totp_enrollments(&account.user_id).await?)
 }
 
 #[cfg(test)]

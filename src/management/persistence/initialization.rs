@@ -4,7 +4,7 @@ use super::{
     entities::{account_authentication, user},
     storage_error,
 };
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, DbBackend, EntityTrait, Set, Statement};
 
 impl Store {
@@ -12,8 +12,8 @@ impl Store {
         &self,
         hash: &str,
         check: &[u8],
-        verify: impl FnOnce(&[u8]) -> AuthResult<()>,
-    ) -> AuthResult<bool> {
+        verify: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<bool> {
         let tx = self.begin_write().await?;
         let existing = tx
             .query_one_raw(Statement::from_string(
@@ -35,10 +35,7 @@ impl Store {
             .map_err(storage_error)?
             .is_empty()
         {
-            return Err(AuthError::new(
-                ErrorKind::Conflict,
-                "authentication_requires_operator_setup",
-            ));
+            return Err(Error::AuthenticationRequiresOperatorSetup);
         }
         let id = uuid::Uuid::new_v4().to_string();
         user::ActiveModel {

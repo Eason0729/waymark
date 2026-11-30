@@ -38,12 +38,26 @@ pub enum Error {
     InvalidRequest,
 
     // Lifecycle and configuration.
+    StorageFailure,
+    StateFilePermissions,
     AuthenticationPolicyInvalid,
+    AuthenticationRequiresOperatorSetup,
     EncryptionFailed,
     PasswordWorkerFailed,
 
     // Sign-in and sessions.
     AuthenticationLimit,
+    TokenInvalid,
+
+    // Accounts.
+    UserUnknown,
+
+    // Installations.
+    RefreshTokenInvalid,
+    RequestIdReused,
+
+    // Interconnect.
+    AccessTokenRevoked,
 
     // OAuth.
     OAuthUrlInvalid,
@@ -64,10 +78,18 @@ impl Error {
     pub fn code(&self) -> &'static str {
         match self {
             Self::InvalidRequest => "invalid_request",
+            Self::StorageFailure => "storage_failure",
+            Self::StateFilePermissions => "state_file_permissions",
             Self::AuthenticationPolicyInvalid => "authentication_policy_invalid",
+            Self::AuthenticationRequiresOperatorSetup => "authentication_requires_operator_setup",
             Self::EncryptionFailed => "encryption_failed",
             Self::PasswordWorkerFailed => "password_worker_failed",
             Self::AuthenticationLimit => "authentication_limit",
+            Self::TokenInvalid => "token_invalid",
+            Self::UserUnknown => "user_unknown",
+            Self::RefreshTokenInvalid => "refresh_token_invalid",
+            Self::RequestIdReused => "request_id_reused",
+            Self::AccessTokenRevoked => "access_token_revoked",
             Self::OAuthUrlInvalid => "oauth_url_invalid",
             Self::OAuthClientInvalid => "oauth_client_invalid",
             Self::OAuthRedirectInvalid => "oauth_redirect_invalid",
@@ -92,9 +114,18 @@ impl Error {
             | Self::InvalidScope
             | Self::InvalidTarget
             | Self::UnsupportedResponseType => Kind::InvalidArgument,
+            Self::TokenInvalid | Self::RefreshTokenInvalid | Self::AccessTokenRevoked => {
+                Kind::Unauthenticated
+            }
+            Self::UserUnknown => Kind::NotFound,
+            Self::StateFilePermissions
+            | Self::AuthenticationRequiresOperatorSetup
+            | Self::RequestIdReused => Kind::FailedPrecondition,
             Self::AuthenticationLimit => Kind::ResourceExhausted,
             Self::OAuthMetadataUnavailable => Kind::Unavailable,
-            Self::EncryptionFailed | Self::PasswordWorkerFailed => Kind::Internal,
+            Self::StorageFailure | Self::EncryptionFailed | Self::PasswordWorkerFailed => {
+                Kind::Internal
+            }
         }
     }
 }

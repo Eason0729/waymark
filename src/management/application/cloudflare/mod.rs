@@ -118,7 +118,7 @@ impl Core {
         if !work.delete && current_tunnel.as_ref() == Some(&work.tunnel_id) {
             cloudflare.publish(&work.hostname, &work.tunnel_id).await?;
         }
-        self.0.store.finish_cloudflare_work(work.id).await
+        Ok(self.0.store.finish_cloudflare_work(work.id).await?)
     }
 }
 

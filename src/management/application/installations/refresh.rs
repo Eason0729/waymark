@@ -1,4 +1,5 @@
 use super::super::authentication::{digest, now, timestamp, token};
+use crate::management::error::Result;
 use crate::management::persistence::storage_error;
 use crate::management::{
     Core,
@@ -72,7 +73,7 @@ impl Core {
     }
 }
 
-fn rotation(key: &EncryptionKey, installation_id: &str, at: i64) -> AuthResult<RefreshRotation> {
+fn rotation(key: &EncryptionKey, installation_id: &str, at: i64) -> Result<RefreshRotation> {
     let expires_at = at + ACCESS_TOKEN_LIFETIME_SECONDS;
     let response = Rotation {
         refresh_token: token(),

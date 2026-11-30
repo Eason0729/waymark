@@ -9,6 +9,7 @@ use super::InterconnectHub;
 use crate::management::{
     Core,
     authentication::*,
+    error::{Error, Result},
     persistence::{Account, AuthTx},
 };
 use argon2::password_hash::rand_core::{OsRng, RngCore};
@@ -28,7 +29,7 @@ pub(crate) struct Write<'a> {
 }
 impl Write<'_> {
     pub(crate) async fn commit(self) -> AuthResult<()> {
-        self.tx.commit().await
+        Ok(self.tx.commit().await?)
     }
 }
 
@@ -157,10 +158,10 @@ impl Core {
 }
 
 /// An existing database must have been initialized with the same encryption key.
-fn verify_key_check(key: &EncryptionKey, stored: &[u8]) -> AuthResult<()> {
+fn verify_key_check(key: &EncryptionKey, stored: &[u8]) -> Result<()> {
     if key.unseal(KEY_CHECK_CONTEXT, stored)?.as_slice() == KEY_CHECK_PLAINTEXT {
         Ok(())
     } else {
-        Err(AuthError::new(ErrorKind::Unavailable, "encryption_failed"))
+        Err(Error::EncryptionFailed)
     }
 }

@@ -8,7 +8,7 @@ use super::{
     hub::InterconnectSession,
     new_id,
 };
-use crate::management::{Core, authentication::ErrorKind};
+use crate::management::{Core, Kind, error::Error};
 use crate::protocol::{CallContext, ErrorCode, MessageStream, OperationError, validation, *};
 use futures_util::StreamExt;
 use std::{
@@ -146,13 +146,9 @@ impl Core {
             .store
             .service_authentication(digest(&input.token), now(self))
             .await
-            .map_err(|e| {
-                let code = if e.kind == ErrorKind::Unauthenticated {
-                    ErrorCode::Unauthenticated
-                } else {
-                    ErrorCode::Unavailable
-                };
-                error(code, e.code)
+            .map_err(|error| match error.kind() {
+                Kind::Unauthenticated => OperationError::from(error),
+                _ => unavailable(error),
             })?;
         let user = User {
             name: authentication.name,
@@ -186,6 +182,12 @@ impl Core {
             .await
             .map_err(|e| error(ErrorCode::Unavailable, e.code))
     }
+}
+
+/// `Authenticate` and `Logout` answer for an end user, not the calling installation. Their
+/// failures other than an invalid user token are `Unavailable`, so the installation retries.
+fn unavailable(error: Error) -> OperationError {
+    OperationError::new(ErrorCode::Unavailable, error.code())
 }
 
 /// HTTP/2 may drop the RPC future before its cleanup runs.

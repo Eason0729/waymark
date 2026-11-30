@@ -6,7 +6,8 @@ mod mapping;
 mod migrations;
 mod records;
 mod refresh;
-use crate::protocol::{ErrorCode, InstallationAccessToken, OperationError};
+use crate::management::error::{Error, Result};
+use crate::protocol::InstallationAccessToken;
 pub(crate) use authentication::*;
 use entities::{
     access_token, cloudflare_work, installation, installation_request, local_access_token,
@@ -22,9 +23,9 @@ use sea_orm::{
 };
 use sea_orm_migration::MigratorTrait;
 use std::path::Path;
-pub(crate) fn storage_error(cause: impl std::fmt::Display) -> OperationError {
+pub(crate) fn storage_error(cause: impl std::fmt::Display) -> Error {
     tracing::error!(error = %cause, "Core persistence operation failed");
-    OperationError::new(ErrorCode::Internal, "storage_failure")
+    Error::StorageFailure
 }
 pub(crate) struct Store {
     db: DatabaseConnection,
@@ -34,7 +35,7 @@ pub(crate) struct StartupRecords {
     pub routes: Vec<RouteRecord>,
 }
 /// Create the database file readable only by its owner, or verify an existing one is.
-fn prepare_private_file(path: &Path) -> Result<(), OperationError> {
+fn prepare_private_file(path: &Path) -> Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let created = std::fs::OpenOptions::new()
         .write(true)
@@ -50,10 +51,7 @@ fn prepare_private_file(path: &Path) -> Result<(), OperationError> {
     }
     let metadata = std::fs::symlink_metadata(path).map_err(storage_error)?;
     if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err(OperationError::new(
-            ErrorCode::FailedPrecondition,
-            "state_file_permissions",
-        ));
+        return Err(Error::StateFilePermissions);
     }
     Ok(())
 }
@@ -61,7 +59,7 @@ fn prepare_private_file(path: &Path) -> Result<(), OperationError> {
 impl Store {
     /// A transaction that holds SQLite's write lock from its start, so what it reads stays
     /// current until it commits, also across processes sharing the database.
-    pub(crate) async fn begin_write(&self) -> Result<DatabaseTransaction, OperationError> {
+    pub(crate) async fn begin_write(&self) -> Result<DatabaseTransaction> {
         let options = TransactionOptions {
             sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
             ..Default::default()
@@ -72,11 +70,11 @@ impl Store {
             .map_err(storage_error)
     }
 
-    pub(crate) async fn begin_read(&self) -> Result<DatabaseTransaction, OperationError> {
+    pub(crate) async fn begin_read(&self) -> Result<DatabaseTransaction> {
         self.db.begin().await.map_err(storage_error)
     }
 
-    pub async fn open(path: Option<&Path>) -> Result<Self, OperationError> {
+    pub async fn open(path: Option<&Path>) -> Result<Self> {
         if let Some(path) = path {
             prepare_private_file(path)?;
         }
@@ -106,7 +104,7 @@ impl Store {
         Ok(Self { db })
     }
 
-    pub async fn load_startup_records(&self) -> Result<StartupRecords, OperationError> {
+    pub async fn load_startup_records(&self) -> Result<StartupRecords> {
         let routes = route::Entity::find()
             .all(&self.db)
             .await
@@ -116,9 +114,7 @@ impl Store {
             .collect();
         Ok(StartupRecords { routes })
     }
-    pub async fn local_access_token(
-        &self,
-    ) -> Result<Option<InstallationAccessToken>, OperationError> {
+    pub async fn local_access_token(&self) -> Result<Option<InstallationAccessToken>> {
         Ok(local_access_token::Entity::find_by_id(1)
             .one(&self.db)
             .await
@@ -136,7 +132,7 @@ impl Store {
         secret: &str,
         hash: Vec<u8>,
         tunnel: Option<AssignedTunnel>,
-    ) -> Result<(), OperationError> {
+    ) -> Result<()> {
         let tx = self.begin_write().await?;
         if let Some(tunnel) = &tunnel {
             save_tunnel(&tx, tunnel).await.map_err(storage_error)?;
@@ -156,7 +152,7 @@ impl Store {
         tx.commit().await.map_err(storage_error)
     }
 
-    pub async fn installation(&self, id: &str) -> Result<Option<Installation>, OperationError> {
+    pub async fn installation(&self, id: &str) -> Result<Option<Installation>> {
         installation::Entity::find_by_id(id)
             .one(&self.db)
             .await
@@ -169,7 +165,7 @@ impl Store {
     pub async fn installation_by_access_token(
         &self,
         hash: &[u8],
-    ) -> Result<Option<(Installation, Option<i64>)>, OperationError> {
+    ) -> Result<Option<(Installation, Option<i64>)>> {
         if let Some(installation) = installation::Entity::find()
             .filter(installation::Column::AccessTokenHash.eq(hash.to_vec()))
             .one(&self.db)
@@ -193,7 +189,7 @@ impl Store {
         Ok(installation.map(|installation| (installation, Some(token.expires_at))))
     }
 
-    pub async fn revoke_installation(&self, id: &str) -> Result<(), OperationError> {
+    pub async fn revoke_installation(&self, id: &str) -> Result<()> {
         let tx = self.begin_write().await?;
         let mut value = installation::Entity::find_by_id(id)
             .one(&tx)
@@ -207,11 +203,7 @@ impl Store {
     }
 
     /// Whether an unexpired installation request has this ID.
-    pub async fn has_installation_request(
-        &self,
-        id: &str,
-        at: i64,
-    ) -> Result<bool, OperationError> {
+    pub async fn has_installation_request(&self, id: &str, at: i64) -> Result<bool> {
         Ok(installation_request::Entity::find_by_id(id)
             .filter(installation_request::Column::ExpiresAt.gt(at))
             .one(&self.db)
@@ -223,7 +215,7 @@ impl Store {
     /// Delete an installation with its tokens and installation request. Its tunnel stays
     /// in `tunnels`, unused, until Cloudflare deletes it.
     // The caller holds the hub lock through the activity and route checks and this transaction.
-    pub async fn delete_installation(&self, id: &str) -> Result<(), OperationError> {
+    pub async fn delete_installation(&self, id: &str) -> Result<()> {
         let tx = self.begin_write().await?;
         access_token::Entity::delete_many()
             .filter(access_token::Column::InstallationId.eq(id))
@@ -246,7 +238,7 @@ impl Store {
     }
 
     /// Tunnels that neither an installation nor a route uses.
-    pub async fn unused_tunnels(&self) -> Result<Vec<String>, OperationError> {
+    pub async fn unused_tunnels(&self) -> Result<Vec<String>> {
         let tunnels = tunnel::Entity::find()
             .filter(unused_tunnels())
             .all(&self.db)
@@ -255,7 +247,7 @@ impl Store {
         Ok(tunnels.into_iter().map(|tunnel| tunnel.id).collect())
     }
 
-    pub async fn tunnel_is_unused(&self, id: &str) -> Result<bool, OperationError> {
+    pub async fn tunnel_is_unused(&self, id: &str) -> Result<bool> {
         Ok(tunnel::Entity::find_by_id(id)
             .filter(unused_tunnels())
             .one(&self.db)
@@ -265,7 +257,7 @@ impl Store {
     }
 
     /// Forget a tunnel Cloudflare no longer has, unless an installation or route uses it.
-    pub async fn forget_tunnel(&self, id: &str) -> Result<(), OperationError> {
+    pub async fn forget_tunnel(&self, id: &str) -> Result<()> {
         tunnel::Entity::delete_by_id(id)
             .filter(unused_tunnels())
             .exec(&self.db)
@@ -274,10 +266,7 @@ impl Store {
         Ok(())
     }
 
-    pub async fn tunnel(
-        &self,
-        installation_id: &str,
-    ) -> Result<Option<AssignedTunnel>, OperationError> {
+    pub async fn tunnel(&self, installation_id: &str) -> Result<Option<AssignedTunnel>> {
         let Some(installation) = installation::Entity::find_by_id(installation_id)
             .one(&self.db)
             .await
@@ -289,7 +278,7 @@ impl Store {
     }
 
     /// Whether `id` names an enabled administrator.
-    pub async fn is_administrator(&self, id: &str) -> Result<bool, OperationError> {
+    pub async fn is_administrator(&self, id: &str) -> Result<bool> {
         Ok(user::Entity::find_by_id(id)
             .filter(user::Column::Enabled.eq(true))
             .one(&self.db)
@@ -299,11 +288,7 @@ impl Store {
     }
 
     /// Save a route and queue its DNS record when it is new or moved to another tunnel.
-    pub async fn commit_route(
-        &self,
-        route: &RouteRecord,
-        tunnel_changed: bool,
-    ) -> Result<(), OperationError> {
+    pub async fn commit_route(&self, route: &RouteRecord, tunnel_changed: bool) -> Result<()> {
         let tx = self.begin_write().await?;
         let model = route::ActiveModel {
             id: Set(route.id.clone()),
@@ -335,7 +320,7 @@ impl Store {
         tx.commit().await.map_err(storage_error)
     }
     // The caller holds the ordered runtime lock through the final activity check and this transaction.
-    pub async fn delete_route(&self, route: &RouteRecord) -> Result<(), OperationError> {
+    pub async fn delete_route(&self, route: &RouteRecord) -> Result<()> {
         let tx = self.begin_write().await?;
         route::Entity::delete_by_id(&route.id)
             .exec(&tx)
@@ -352,7 +337,7 @@ impl Store {
         .map_err(storage_error)?;
         tx.commit().await.map_err(storage_error)
     }
-    pub async fn cloudflare_work(&self) -> Result<Vec<CloudflareWork>, OperationError> {
+    pub async fn cloudflare_work(&self) -> Result<Vec<CloudflareWork>> {
         Ok(cloudflare_work::Entity::find()
             .order_by_asc(cloudflare_work::Column::Id)
             .all(&self.db)
@@ -367,18 +352,14 @@ impl Store {
             })
             .collect())
     }
-    pub async fn finish_cloudflare_work(&self, id: i64) -> Result<(), OperationError> {
+    pub async fn finish_cloudflare_work(&self, id: i64) -> Result<()> {
         cloudflare_work::Entity::delete_by_id(id)
             .exec(&self.db)
             .await
             .map_err(storage_error)?;
         Ok(())
     }
-    pub async fn assign_tunnel(
-        &self,
-        id: &str,
-        access: &AssignedTunnel,
-    ) -> Result<(), OperationError> {
+    pub async fn assign_tunnel(&self, id: &str, access: &AssignedTunnel) -> Result<()> {
         let tx = self.begin_write().await?;
         save_tunnel(&tx, access).await.map_err(storage_error)?;
         let installation = installation::Entity::find_by_id(id)
@@ -387,10 +368,7 @@ impl Store {
             .map_err(storage_error)?
             .ok_or_else(|| storage_error("installation missing"))?;
         if installation.revoked {
-            return Err(OperationError::new(
-                ErrorCode::Unauthenticated,
-                "access_token_revoked",
-            ));
+            return Err(Error::AccessTokenRevoked);
         }
         let mut installation = installation.into_active_model();
         installation.tunnel_id = Set(Some(access.id.clone()));
@@ -399,10 +377,7 @@ impl Store {
         tx.commit().await.map_err(storage_error)
     }
 
-    pub async fn record_unused_tunnel(
-        &self,
-        tunnel: &AssignedTunnel,
-    ) -> Result<(), OperationError> {
+    pub async fn record_unused_tunnel(&self, tunnel: &AssignedTunnel) -> Result<()> {
         save_tunnel(&self.db, tunnel).await.map_err(storage_error)
     }
 }

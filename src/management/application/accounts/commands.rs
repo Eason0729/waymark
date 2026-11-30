@@ -390,7 +390,7 @@ async fn other_account(tx: &AuthTx, actor: &Account, user_id: &str) -> AuthResul
             "use_self_service",
         ));
     }
-    tx.existing_account(user_id).await
+    Ok(tx.existing_account(user_id).await?)
 }
 
 fn require_totp(account: &Account) -> AuthResult<()> {

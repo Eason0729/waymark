@@ -1,8 +1,27 @@
-//! Core implements the generated Interconnect server trait.
-use crate::management::Core;
+//! Core implements the generated Interconnect server trait. A management error becomes the
+//! gRPC code of its kind, with its code as the message.
+use crate::management::{Core, Error, Kind};
 use crate::protocol::interconnect_server::Interconnect;
-use crate::protocol::{CallContext, OperationError, *};
+use crate::protocol::{CallContext, ErrorCode, OperationError, *};
 use futures_util::StreamExt;
+
+impl From<Error> for OperationError {
+    fn from(error: Error) -> Self {
+        let code = match error.kind() {
+            Kind::InvalidArgument => ErrorCode::InvalidArgument,
+            Kind::Unauthenticated => ErrorCode::Unauthenticated,
+            Kind::PermissionDenied => ErrorCode::PermissionDenied,
+            Kind::NotFound => ErrorCode::NotFound,
+            Kind::FailedPrecondition | Kind::Gone => ErrorCode::FailedPrecondition,
+            Kind::AlreadyExists => ErrorCode::AlreadyExists,
+            Kind::Aborted => ErrorCode::Aborted,
+            Kind::ResourceExhausted => ErrorCode::ResourceExhausted,
+            Kind::Unavailable => ErrorCode::Unavailable,
+            Kind::Internal => ErrorCode::Internal,
+        };
+        OperationError::new(code, error.code())
+    }
+}
 
 #[tonic::async_trait]
 impl Interconnect for Core {

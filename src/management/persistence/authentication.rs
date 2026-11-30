@@ -1,7 +1,7 @@
 //! Authentication queries. A write runs in one `BEGIN IMMEDIATE` transaction that first removes
 //! expired rows; dropping an `AuthTx` without `commit` rolls it back.
 use super::{Installation, Store, entities::*, storage_error};
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, EntityTrait,
     ExprTrait, FromQueryResult, IntoActiveModel, PaginatorTrait, QueryFilter, Set, Statement,
@@ -116,12 +116,12 @@ pub(crate) enum Table {
 
 impl Store {
     /// Read authentication tables in one SQLite snapshot.
-    pub(crate) async fn read_authentication(&self) -> AuthResult<AuthTx> {
+    pub(crate) async fn read_authentication(&self) -> Result<AuthTx> {
         Ok(AuthTx(self.begin_read().await?))
     }
 
     /// Begin an authentication write and remove expired rows before accepting new work.
-    pub(crate) async fn write_authentication(&self, at: i64) -> AuthResult<AuthTx> {
+    pub(crate) async fn write_authentication(&self, at: i64) -> Result<AuthTx> {
         let tx = AuthTx(self.begin_write().await?);
         tx.prune_expired(at).await?;
         Ok(tx)
@@ -133,7 +133,7 @@ impl Store {
         &self,
         hash: Vec<u8>,
         at: i64,
-    ) -> AuthResult<ServiceAuthentication> {
+    ) -> Result<ServiceAuthentication> {
         let oauth_id = data_encoding::HEXLOWER.encode(&hash);
         ServiceAuthentication::find_by_statement(Statement::from_sql_and_values(
             DbBackend::Sqlite,
@@ -163,16 +163,16 @@ impl Store {
         .await
         .map_err(storage_error)?
         .filter(|authentication| authentication.enabled)
-        .ok_or_else(|| AuthError::new(ErrorKind::Unauthenticated, "token_invalid"))
+        .ok_or(Error::TokenInvalid)
     }
 }
 
-fn failed(cause: sea_orm::DbErr) -> AuthError {
-    storage_error(cause).into()
+fn failed(cause: sea_orm::DbErr) -> Error {
+    storage_error(cause)
 }
 
 /// Insert a full row.
-async fn insert<M, A>(tx: &DatabaseTransaction, model: M) -> AuthResult<()>
+async fn insert<M, A>(tx: &DatabaseTransaction, model: M) -> Result<()>
 where
     M: IntoActiveModel<A>,
     A: ActiveModelTrait + sea_orm::ActiveModelBehavior + Send,
@@ -188,7 +188,7 @@ where
 }
 
 /// Replace every column of an existing row.
-async fn update<M, A>(tx: &DatabaseTransaction, model: M) -> AuthResult<()>
+async fn update<M, A>(tx: &DatabaseTransaction, model: M) -> Result<()>
 where
     M: IntoActiveModel<A>,
     A: ActiveModelTrait + sea_orm::ActiveModelBehavior + Send,
@@ -204,13 +204,13 @@ where
 }
 
 impl AuthTx {
-    pub(crate) async fn commit(self) -> AuthResult<()> {
+    pub(crate) async fn commit(self) -> Result<()> {
         self.0.commit().await.map_err(failed)
     }
 
     /// Session inventory and enrollment tombstones stay for a day after their deadline;
     /// recovery codes stay only while their set is current.
-    async fn prune_expired(&self, at: i64) -> AuthResult<()> {
+    async fn prune_expired(&self, at: i64) -> Result<()> {
         let tombstone = at.saturating_sub(TOMBSTONE_SECONDS);
         for (sql, at) in [
             ("DELETE FROM oauth_access_tokens WHERE expires_at <= ?", at),
@@ -256,7 +256,7 @@ impl AuthTx {
     }
 
     /// Whether `table` has reached `maximum` rows.
-    pub(crate) async fn full(&self, table: Table, maximum: usize) -> AuthResult<bool> {
+    pub(crate) async fn full(&self, table: Table, maximum: usize) -> Result<bool> {
         let name = match table {
             Table::Accounts => "account_authentication",
             Table::BrowserSessions => "browser_sessions",
@@ -283,7 +283,7 @@ impl AuthTx {
 
     // Accounts.
 
-    pub(crate) async fn account(&self, user_id: &str) -> AuthResult<Option<Account>> {
+    pub(crate) async fn account(&self, user_id: &str) -> Result<Option<Account>> {
         let Some(credential) = account_authentication::Entity::find_by_id(user_id)
             .one(&self.0)
             .await
@@ -299,13 +299,11 @@ impl AuthTx {
         Ok(Some(Account::from_models(user, credential)))
     }
 
-    pub(crate) async fn existing_account(&self, user_id: &str) -> AuthResult<Account> {
-        self.account(user_id)
-            .await?
-            .ok_or_else(|| AuthError::new(ErrorKind::NotFound, "user_unknown"))
+    pub(crate) async fn existing_account(&self, user_id: &str) -> Result<Account> {
+        self.account(user_id).await?.ok_or(Error::UserUnknown)
     }
 
-    pub(crate) async fn account_by_name(&self, name: &str) -> AuthResult<Option<Account>> {
+    pub(crate) async fn account_by_name(&self, name: &str) -> Result<Option<Account>> {
         let Some(user) = user::Entity::find()
             .filter(user::Column::Name.eq(name))
             .one(&self.0)
@@ -317,7 +315,7 @@ impl AuthTx {
         self.account(&user.id).await
     }
 
-    pub(crate) async fn accounts(&self) -> AuthResult<Vec<Account>> {
+    pub(crate) async fn accounts(&self) -> Result<Vec<Account>> {
         let mut users: std::collections::HashMap<_, _> = user::Entity::find()
             .all(&self.0)
             .await
@@ -340,7 +338,7 @@ impl AuthTx {
             .collect()
     }
 
-    pub(crate) async fn name_taken(&self, name: &str) -> AuthResult<bool> {
+    pub(crate) async fn name_taken(&self, name: &str) -> Result<bool> {
         Ok(user::Entity::find()
             .filter(user::Column::Name.eq(name))
             .count(&self.0)
@@ -349,7 +347,7 @@ impl AuthTx {
             > 0)
     }
 
-    pub(crate) async fn enabled_administrator_count(&self) -> AuthResult<u64> {
+    pub(crate) async fn enabled_administrator_count(&self) -> Result<u64> {
         user::Entity::find()
             .filter(user::Column::Enabled.eq(true))
             .filter(user::Column::Admin.eq(true))
@@ -366,14 +364,14 @@ impl AuthTx {
             .map_err(failed)
     }
 
-    pub(crate) async fn insert_account(&self, account: &Account) -> AuthResult<()> {
+    pub(crate) async fn insert_account(&self, account: &Account) -> Result<()> {
         let (user, credential) = account.models();
         user.insert(&self.0).await.map_err(failed)?;
         credential.insert(&self.0).await.map_err(failed)?;
         Ok(())
     }
 
-    pub(crate) async fn save_account(&self, account: &Account) -> AuthResult<()> {
+    pub(crate) async fn save_account(&self, account: &Account) -> Result<()> {
         let (user, credential) = account.models();
         user.update(&self.0).await.map_err(failed)?;
         credential.update(&self.0).await.map_err(failed)?;
@@ -381,7 +379,7 @@ impl AuthTx {
     }
 
     /// Delete the account and every row that belongs to it.
-    pub(crate) async fn delete_account(&self, user_id: &str) -> AuthResult<()> {
+    pub(crate) async fn delete_account(&self, user_id: &str) -> Result<()> {
         self.revoke_oauth_approvals(user_id).await?;
         for sql in [
             "DELETE FROM oauth_approvals WHERE user_id = ?",
@@ -398,7 +396,7 @@ impl AuthTx {
         Ok(())
     }
 
-    async fn execute(&self, sql: &str, value: impl Into<sea_orm::Value>) -> AuthResult<u64> {
+    async fn execute(&self, sql: &str, value: impl Into<sea_orm::Value>) -> Result<u64> {
         let result = self
             .0
             .execute_raw(Statement::from_sql_and_values(
@@ -418,7 +416,7 @@ impl AuthTx {
         &self,
         dashboard_token_hash: &[u8],
         at: i64,
-    ) -> AuthResult<Option<Account>> {
+    ) -> Result<Option<Account>> {
         let Some(session) = browser_session::Entity::find()
             .filter(browser_session::Column::DashboardTokenHash.eq(dashboard_token_hash.to_vec()))
             .one(&self.0)
@@ -434,11 +432,11 @@ impl AuthTx {
             .filter(|account| account.enabled))
     }
 
-    pub(crate) async fn insert_browser_session(&self, session: BrowserSession) -> AuthResult<()> {
+    pub(crate) async fn insert_browser_session(&self, session: BrowserSession) -> Result<()> {
         insert(&self.0, session).await
     }
 
-    pub(crate) async fn browser_sessions(&self, user_id: &str) -> AuthResult<Vec<BrowserSession>> {
+    pub(crate) async fn browser_sessions(&self, user_id: &str) -> Result<Vec<BrowserSession>> {
         browser_session::Entity::find()
             .filter(browser_session::Column::UserId.eq(user_id))
             .all(&self.0)
@@ -446,20 +444,20 @@ impl AuthTx {
             .map_err(failed)
     }
 
-    pub(crate) async fn browser_session(&self, id: &str) -> AuthResult<Option<BrowserSession>> {
+    pub(crate) async fn browser_session(&self, id: &str) -> Result<Option<BrowserSession>> {
         browser_session::Entity::find_by_id(id)
             .one(&self.0)
             .await
             .map_err(failed)
     }
 
-    pub(crate) async fn revoke_browser_session(&self, id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_browser_session(&self, id: &str) -> Result<()> {
         self.execute("UPDATE browser_sessions SET revoked = 1 WHERE id = ?", id)
             .await
             .map(drop)
     }
 
-    pub(crate) async fn revoke_browser_sessions(&self, user_id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_browser_sessions(&self, user_id: &str) -> Result<()> {
         self.execute(
             "UPDATE browser_sessions SET revoked = 1 WHERE user_id = ?",
             user_id,
@@ -469,7 +467,7 @@ impl AuthTx {
     }
 
     /// Either cookie of a session revokes the whole session.
-    pub(crate) async fn revoke_browser_session_by_token(&self, hash: &[u8]) -> AuthResult<()> {
+    pub(crate) async fn revoke_browser_session_by_token(&self, hash: &[u8]) -> Result<()> {
         browser_session::Entity::update_many()
             .col_expr(browser_session::Column::Revoked, Expr::value(true))
             .filter(
@@ -486,28 +484,22 @@ impl AuthTx {
     pub(crate) async fn insert_login_challenge(
         &self,
         challenge: LoginChallengeRecord,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         insert(&self.0, challenge).await
     }
 
-    pub(crate) async fn login_challenge(
-        &self,
-        id: &str,
-    ) -> AuthResult<Option<LoginChallengeRecord>> {
+    pub(crate) async fn login_challenge(&self, id: &str) -> Result<Option<LoginChallengeRecord>> {
         login_challenge::Entity::find_by_id(id)
             .one(&self.0)
             .await
             .map_err(failed)
     }
 
-    pub(crate) async fn save_login_challenge(
-        &self,
-        challenge: LoginChallengeRecord,
-    ) -> AuthResult<()> {
+    pub(crate) async fn save_login_challenge(&self, challenge: LoginChallengeRecord) -> Result<()> {
         update(&self.0, challenge).await
     }
 
-    pub(crate) async fn consume_login_challenges(&self, binding_hash: &[u8]) -> AuthResult<()> {
+    pub(crate) async fn consume_login_challenges(&self, binding_hash: &[u8]) -> Result<()> {
         self.execute(
             "UPDATE login_challenges SET consumed = 1 WHERE binding_hash = ?",
             binding_hash.to_vec(),
@@ -525,7 +517,7 @@ impl AuthTx {
         user_id: &str,
         factor_id: Vec<u8>,
         step: i64,
-    ) -> AuthResult<bool> {
+    ) -> Result<bool> {
         let previous = accepted_totp_step::Entity::find()
             .filter(accepted_totp_step::Column::UserId.eq(user_id))
             .filter(accepted_totp_step::Column::FactorId.eq(factor_id.clone()))
@@ -550,7 +542,7 @@ impl AuthTx {
         }
     }
 
-    pub(crate) async fn delete_accepted_totp_steps(&self, user_id: &str) -> AuthResult<()> {
+    pub(crate) async fn delete_accepted_totp_steps(&self, user_id: &str) -> Result<()> {
         self.execute("DELETE FROM accepted_totp_steps WHERE user_id = ?", user_id)
             .await
             .map(drop)
@@ -563,7 +555,7 @@ impl AuthTx {
             .filter(recovery_code::Column::Used.eq(false))
     }
 
-    pub(crate) async fn recovery_codes_remaining(&self, account: &Account) -> AuthResult<usize> {
+    pub(crate) async fn recovery_codes_remaining(&self, account: &Account) -> Result<usize> {
         if account.recovery_set.is_none() {
             return Ok(0);
         }
@@ -579,7 +571,7 @@ impl AuthTx {
         &self,
         account: &Account,
         code_hash: &[u8],
-    ) -> AuthResult<bool> {
+    ) -> Result<bool> {
         if account.recovery_set.is_none() {
             return Ok(false);
         }
@@ -602,7 +594,7 @@ impl AuthTx {
         user_id: &str,
         set_id: &str,
         code_hash: Vec<u8>,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let code = recovery_code::Model {
             id: crate::management::application::new_id(),
             user_id: user_id.to_owned(),
@@ -613,10 +605,7 @@ impl AuthTx {
         insert(&self.0, code).await
     }
 
-    pub(crate) async fn totp_enrollment(
-        &self,
-        id: &str,
-    ) -> AuthResult<Option<TotpEnrollmentRecord>> {
+    pub(crate) async fn totp_enrollment(&self, id: &str) -> Result<Option<TotpEnrollmentRecord>> {
         totp_enrollment::Entity::find_by_id(id)
             .one(&self.0)
             .await
@@ -626,11 +615,11 @@ impl AuthTx {
     pub(crate) async fn insert_totp_enrollment(
         &self,
         enrollment: TotpEnrollmentRecord,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         insert(&self.0, enrollment).await
     }
 
-    pub(crate) async fn set_totp_enrollment_state(&self, id: &str, state: &str) -> AuthResult<()> {
+    pub(crate) async fn set_totp_enrollment_state(&self, id: &str, state: &str) -> Result<()> {
         totp_enrollment::Entity::update_many()
             .col_expr(totp_enrollment::Column::State, Expr::value(state))
             .filter(totp_enrollment::Column::Id.eq(id))
@@ -641,7 +630,7 @@ impl AuthTx {
     }
 
     /// Cancel pending TOTP enrollments. Returns whether any was pending.
-    pub(crate) async fn cancel_pending_totp_enrollments(&self, user_id: &str) -> AuthResult<bool> {
+    pub(crate) async fn cancel_pending_totp_enrollments(&self, user_id: &str) -> Result<bool> {
         let result = totp_enrollment::Entity::update_many()
             .col_expr(
                 totp_enrollment::Column::State,
@@ -660,14 +649,14 @@ impl AuthTx {
     pub(crate) async fn insert_installation_request(
         &self,
         request: InstallationRequest,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         insert(&self.0, request).await
     }
 
     pub(crate) async fn installation_request(
         &self,
         id: &str,
-    ) -> AuthResult<Option<InstallationRequest>> {
+    ) -> Result<Option<InstallationRequest>> {
         installation_request::Entity::find_by_id(id)
             .one(&self.0)
             .await
@@ -677,7 +666,7 @@ impl AuthTx {
     pub(crate) async fn installation_request_by_token(
         &self,
         token_hash: &[u8],
-    ) -> AuthResult<Option<InstallationRequest>> {
+    ) -> Result<Option<InstallationRequest>> {
         installation_request::Entity::find()
             .filter(installation_request::Column::TokenHash.eq(token_hash.to_vec()))
             .one(&self.0)
@@ -685,7 +674,7 @@ impl AuthTx {
             .map_err(failed)
     }
 
-    pub(crate) async fn installation_requests(&self) -> AuthResult<Vec<InstallationRequest>> {
+    pub(crate) async fn installation_requests(&self) -> Result<Vec<InstallationRequest>> {
         installation_request::Entity::find()
             .all(&self.0)
             .await
@@ -695,7 +684,7 @@ impl AuthTx {
     pub(crate) async fn save_installation_request(
         &self,
         request: InstallationRequest,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         update(&self.0, request).await
     }
 
@@ -705,7 +694,7 @@ impl AuthTx {
         mut request: InstallationRequest,
         refresh_token_hash: Vec<u8>,
         confirmation: Vec<u8>,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         let decided_at = request
             .decided_at
             .ok_or_else(|| storage_error("installation request undecided"))?;
@@ -728,7 +717,7 @@ impl AuthTx {
         update(&self.0, request).await
     }
 
-    pub(crate) async fn installation(&self, id: &str) -> AuthResult<Option<Installation>> {
+    pub(crate) async fn installation(&self, id: &str) -> Result<Option<Installation>> {
         let model = installation::Entity::find_by_id(id)
             .one(&self.0)
             .await
@@ -738,7 +727,7 @@ impl AuthTx {
             .transpose()
     }
 
-    pub(crate) async fn installations(&self) -> AuthResult<Vec<Installation>> {
+    pub(crate) async fn installations(&self) -> Result<Vec<Installation>> {
         let models = installation::Entity::find()
             .all(&self.0)
             .await
@@ -751,29 +740,29 @@ impl AuthTx {
 
     // OAuth.
 
-    pub(crate) async fn insert_oauth_consent(&self, consent: OAuthConsent) -> AuthResult<()> {
+    pub(crate) async fn insert_oauth_consent(&self, consent: OAuthConsent) -> Result<()> {
         insert(&self.0, consent).await
     }
 
-    pub(crate) async fn oauth_consent(&self, id: &str) -> AuthResult<Option<OAuthConsent>> {
+    pub(crate) async fn oauth_consent(&self, id: &str) -> Result<Option<OAuthConsent>> {
         oauth_consent::Entity::find_by_id(id)
             .one(&self.0)
             .await
             .map_err(failed)
     }
 
-    pub(crate) async fn save_oauth_consent(&self, consent: OAuthConsent) -> AuthResult<()> {
+    pub(crate) async fn save_oauth_consent(&self, consent: OAuthConsent) -> Result<()> {
         update(&self.0, consent).await
     }
 
-    pub(crate) async fn oauth_approval(&self, id: &str) -> AuthResult<Option<OAuthApproval>> {
+    pub(crate) async fn oauth_approval(&self, id: &str) -> Result<Option<OAuthApproval>> {
         oauth_approval::Entity::find_by_id(id)
             .one(&self.0)
             .await
             .map_err(failed)
     }
 
-    pub(crate) async fn oauth_approvals(&self) -> AuthResult<Vec<OAuthApproval>> {
+    pub(crate) async fn oauth_approvals(&self) -> Result<Vec<OAuthApproval>> {
         oauth_approval::Entity::find()
             .all(&self.0)
             .await
@@ -786,7 +775,7 @@ impl AuthTx {
         client_id: &str,
         user_id: &str,
         label: &str,
-    ) -> AuthResult<Option<OAuthApproval>> {
+    ) -> Result<Option<OAuthApproval>> {
         oauth_approval::Entity::find()
             .filter(oauth_approval::Column::ClientId.eq(client_id))
             .filter(oauth_approval::Column::UserId.eq(user_id))
@@ -797,12 +786,12 @@ impl AuthTx {
             .map_err(failed)
     }
 
-    pub(crate) async fn insert_oauth_approval(&self, approval: OAuthApproval) -> AuthResult<()> {
+    pub(crate) async fn insert_oauth_approval(&self, approval: OAuthApproval) -> Result<()> {
         insert(&self.0, approval).await
     }
 
     /// Revoke an approval; its unredeemed authorization codes are deleted.
-    pub(crate) async fn revoke_oauth_approval(&self, id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_oauth_approval(&self, id: &str) -> Result<()> {
         self.execute("UPDATE oauth_approvals SET revoked = 1 WHERE id = ?", id)
             .await?;
         self.execute(
@@ -814,7 +803,7 @@ impl AuthTx {
     }
 
     /// Revoke the user's approvals, delete their tokens and codes, and the user's consents.
-    pub(crate) async fn revoke_oauth_approvals(&self, user_id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_oauth_approvals(&self, user_id: &str) -> Result<()> {
         for sql in [
             "DELETE FROM oauth_access_tokens WHERE approval_id IN
                 (SELECT id FROM oauth_approvals WHERE user_id = ?)",
@@ -831,7 +820,7 @@ impl AuthTx {
     pub(crate) async fn oauth_authorization_code(
         &self,
         id: &str,
-    ) -> AuthResult<Option<OAuthAuthorizationCode>> {
+    ) -> Result<Option<OAuthAuthorizationCode>> {
         oauth_authorization_code::Entity::find_by_id(id)
             .one(&self.0)
             .await
@@ -841,11 +830,11 @@ impl AuthTx {
     pub(crate) async fn insert_oauth_authorization_code(
         &self,
         code: OAuthAuthorizationCode,
-    ) -> AuthResult<()> {
+    ) -> Result<()> {
         insert(&self.0, code).await
     }
 
-    pub(crate) async fn consume_oauth_authorization_code(&self, id: &str) -> AuthResult<()> {
+    pub(crate) async fn consume_oauth_authorization_code(&self, id: &str) -> Result<()> {
         self.execute(
             "UPDATE oauth_authorization_codes SET consumed = 1 WHERE id = ?",
             id,
@@ -854,14 +843,11 @@ impl AuthTx {
         .map(drop)
     }
 
-    pub(crate) async fn insert_oauth_access_token(
-        &self,
-        token: OAuthAccessToken,
-    ) -> AuthResult<()> {
+    pub(crate) async fn insert_oauth_access_token(&self, token: OAuthAccessToken) -> Result<()> {
         insert(&self.0, token).await
     }
 
-    pub(crate) async fn revoke_oauth_access_token(&self, id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_oauth_access_token(&self, id: &str) -> Result<()> {
         self.execute(
             "UPDATE oauth_access_tokens SET revoked = 1 WHERE id = ?",
             id,
@@ -871,7 +857,7 @@ impl AuthTx {
     }
 
     /// Revoke the tokens issued for an authorization code, after the code was replayed.
-    pub(crate) async fn revoke_oauth_access_tokens_of_code(&self, code_id: &str) -> AuthResult<()> {
+    pub(crate) async fn revoke_oauth_access_tokens_of_code(&self, code_id: &str) -> Result<()> {
         self.execute(
             "UPDATE oauth_access_tokens SET revoked = 1 WHERE code_id = ?",
             code_id,

@@ -100,7 +100,7 @@ impl Core {
             self.0.cloudflare_changed.notify_one();
             return Err(reason);
         }
-        self.0.store.assign_tunnel(installation_id, tunnel).await
+        Ok(self.0.store.assign_tunnel(installation_id, tunnel).await?)
     }
 
     async fn stored_tunnel(
@@ -156,7 +156,7 @@ impl Core {
         let tunnel_id = Uuid::parse_str(id)
             .map_err(|_| error(ErrorCode::FailedPrecondition, "tunnel_id_invalid"))?;
         cloudflare.delete_tunnel(tunnel_id).await?;
-        self.0.store.forget_tunnel(id).await
+        Ok(self.0.store.forget_tunnel(id).await?)
     }
 
     /// Bound Cloudflare I/O by `REQUEST_TIMEOUT`, the call's cancellation and service shutdown.

@@ -3,7 +3,7 @@ use super::{
     entities::{access_token, installation, refresh_response},
     storage_error,
 };
-use crate::management::authentication::{AuthError, AuthResult, ErrorKind};
+use crate::management::error::{Error, Result};
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, IntoActiveModel, QueryFilter, Set};
 
 pub(crate) struct RefreshRotation {
@@ -18,10 +18,9 @@ impl Store {
         token_hash: &[u8],
         request_id: &str,
         at: i64,
-        issue: impl FnOnce(&str) -> AuthResult<RefreshRotation>,
-    ) -> AuthResult<(String, Vec<u8>)> {
+        issue: impl FnOnce(&str) -> Result<RefreshRotation>,
+    ) -> Result<(String, Vec<u8>)> {
         let tx = self.begin_write().await?;
-        let invalid = || AuthError::new(ErrorKind::Unauthenticated, "refresh_token_invalid");
         let current = installation::Entity::find()
             .filter(installation::Column::RefreshTokenHash.eq(token_hash.to_vec()))
             .one(&tx)
@@ -29,7 +28,7 @@ impl Store {
             .map_err(storage_error)?;
         let result = if let Some(current) = current {
             if current.revoked {
-                return Err(invalid());
+                return Err(Error::RefreshTokenInvalid);
             }
             let previous = refresh_response::Entity::find_by_id(&current.id)
                 .one(&tx)
@@ -39,7 +38,7 @@ impl Store {
                 .as_ref()
                 .is_some_and(|p| p.request_id == request_id)
             {
-                return Err(AuthError::new(ErrorKind::Conflict, "request_id_reused"));
+                return Err(Error::RequestIdReused);
             }
             let rotation = issue(&current.id)?;
             access_token::Entity::delete_many()
@@ -77,17 +76,17 @@ impl Store {
                 .one(&tx)
                 .await
                 .map_err(storage_error)?
-                .ok_or_else(invalid)?;
+                .ok_or(Error::RefreshTokenInvalid)?;
             if cached.request_id != request_id {
-                return Err(invalid());
+                return Err(Error::RefreshTokenInvalid);
             }
             let installation = installation::Entity::find_by_id(&cached.installation_id)
                 .one(&tx)
                 .await
                 .map_err(storage_error)?
-                .ok_or_else(invalid)?;
+                .ok_or(Error::RefreshTokenInvalid)?;
             if installation.revoked {
-                return Err(invalid());
+                return Err(Error::RefreshTokenInvalid);
             }
             (cached.installation_id, cached.response)
         };
