@@ -306,8 +306,9 @@ fn access_token_rejected() -> OperationError {
     OperationError::new(ErrorCode::Unauthenticated, "access_token_rejected")
 }
 
+/// The server did not prove the installation secret pinned by the first refresh.
 fn core_authentication_failed() -> OperationError {
-    OperationError::new(ErrorCode::Unavailable, "core_authentication_failed")
+    OperationError::new(ErrorCode::Unauthenticated, "core_authentication_failed")
 }
 
 fn transport_failure() -> OperationError {

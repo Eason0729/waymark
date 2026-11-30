@@ -218,9 +218,7 @@ impl ProxyRunner {
             self.inner.authentication.disconnected();
             self.inner.routing.write().expect("routing").connected = false;
             match outcome {
-                Err(error)
-                    if !error.is_transient() || error.reason == "core_authentication_failed" =>
-                {
+                Err(error) if !error.is_transient() => {
                     tracing::error!(%error, "Interconnect session failed; not retrying");
                     return Err(error);
                 }

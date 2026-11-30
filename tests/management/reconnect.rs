@@ -343,8 +343,9 @@ async fn a_client_dials_only_a_core_that_proves_its_installation_secret() {
     let (connector, _) = connect(&other, "other.json").await;
     for _ in 0..2 {
         let refused = connector.open().await.unwrap_err();
-        assert_eq!(refused.code, waymark::protocol::ErrorCode::Unavailable);
+        assert_eq!(refused.code, waymark::protocol::ErrorCode::Unauthenticated);
         assert_eq!(refused.reason, "core_authentication_failed");
+        assert!(!refused.is_transient());
     }
     assert_eq!(counts(), (refreshes, upgrades + 1));
 
