@@ -72,7 +72,7 @@ impl CloudflareSync {
     }
 
     pub(super) async fn remove(&self, hostname: &str, tunnel_id: &str) -> Result<()> {
-        let target = format!("{tunnel_id}.cfargotunnel.com");
+        let target = cloudflare_api::tunnel_dns_target(tunnel_uuid(tunnel_id)?);
         let records = self
             .client()
             .dns_records(&self.config.zone_id, Some(hostname))
