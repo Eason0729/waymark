@@ -15,7 +15,7 @@ impl Core {
         local: &InstallationAccessToken,
     ) -> Result<AssignedTunnel> {
         let tunnel = self
-            .provision_tunnel(CallContext::with_access_token(local.access_token.as_str()))
+            .provision_tunnel(&CallContext::with_access_token(local.access_token.as_str()))
             .await?;
         let cloudflare = self
             .0
@@ -34,14 +34,10 @@ impl Core {
         Ok(tunnel)
     }
 
-    pub(crate) async fn provision_tunnel(&self, context: CallContext) -> Result<AssignedTunnel> {
-        self.assign_tunnel(&context).await
-    }
-
     /// Reuse the installation's stored tunnel, or find or create its Cloudflare tunnel and store
     /// it. The installation is authenticated again around each step because the Cloudflare call is
     /// slow.
-    async fn assign_tunnel(&self, context: &CallContext) -> Result<AssignedTunnel> {
+    pub(crate) async fn provision_tunnel(&self, context: &CallContext) -> Result<AssignedTunnel> {
         let (installation, stored) = self.stored_tunnel(context).await?;
         if let Some(tunnel) = stored {
             return Ok(tunnel);

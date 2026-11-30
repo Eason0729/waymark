@@ -24,7 +24,7 @@ impl Core {
         }
         // Provisioning calls Cloudflare, so it runs without the hub or a transaction. An
         // installation needs its tunnel even if this route is refused.
-        let tunnel = self.provision_tunnel(context.clone()).await?;
+        let tunnel = self.provision_tunnel(&context).await?;
         let write = self.write().await?;
         let tx = &write.tx;
         let installation = self

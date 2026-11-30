@@ -37,7 +37,7 @@ impl Interconnect for Core {
         request: tonic::Request<()>,
     ) -> Result<tonic::Response<Tunnel>, tonic::Status> {
         let context = CallContext::from_request(&request);
-        let tunnel = self.provision_tunnel(context).await?;
+        let tunnel = self.provision_tunnel(&context).await?;
         Ok(tonic::Response::new(Tunnel {
             token: tunnel.token,
         }))
