@@ -155,6 +155,11 @@ async fn run_cloudflare(
     }
 }
 
+/// Tunnel IDs are stored as text; Cloudflare requests take a UUID.
+fn tunnel_uuid(id: &str) -> Result<uuid::Uuid> {
+    uuid::Uuid::parse_str(id).map_err(|_| Error::TunnelIdInvalid)
+}
+
 /// Clients see only `cloudflare_unavailable`; the operator log keeps Cloudflare's explanation.
 fn cloudflare_error(cause: cloudflare_api::Error) -> Error {
     tracing::warn!(error = %cause, "Cloudflare API request failed");

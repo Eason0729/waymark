@@ -151,12 +151,14 @@ impl Core {
 
     async fn delete_unused_tunnel(&self, cloudflare: &CloudflareSync, id: &str) -> Result<()> {
         let _execution = cloudflare.operations.lock().await;
-        let unused = self.read().await?.0.tunnel_is_unused(id).await?;
+        let unused = {
+            let (tx, _) = self.read().await?;
+            tx.tunnel_is_unused(id).await?
+        };
         if !unused {
             return Ok(());
         }
-        let tunnel_id = Uuid::parse_str(id).map_err(|_| Error::TunnelIdInvalid)?;
-        cloudflare.delete_tunnel(tunnel_id).await?;
+        cloudflare.delete_tunnel(tunnel_uuid(id)?).await?;
         let write = self.write().await?;
         write.tx.forget_tunnel(id).await?;
         write.commit().await
