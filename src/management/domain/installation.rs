@@ -127,9 +127,8 @@ pub(crate) fn check_replay(
 /// What an installation deletion depends on.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Deletion {
+    /// False for an installation request that is not confirmed yet.
     pub installed: bool,
-    /// An unexpired installation request has the ID.
-    pub requested: bool,
     pub used_by_core: bool,
     pub connected: bool,
     pub has_routes: bool,
@@ -141,10 +140,8 @@ pub(crate) struct Deletion {
 /// An administrator deletes an installation that is disconnected and has no routes, and
 /// confirms (`force`) while it was connected recently. Core's own installation stays.
 pub(crate) fn check_deletion(deletion: Deletion) -> Result<()> {
-    let refusal = if !deletion.installed && deletion.requested {
+    let refusal = if !deletion.installed {
         Error::InstallationNotInstalled
-    } else if !deletion.installed {
-        Error::InstallationUnknown
     } else if deletion.used_by_core {
         Error::InstallationUsedByCore
     } else if deletion.connected {
@@ -324,14 +321,7 @@ mod tests {
             ..Deletion::default()
         };
         let cases = [
-            (Deletion::default(), Err(Error::InstallationUnknown)),
-            (
-                Deletion {
-                    requested: true,
-                    ..Deletion::default()
-                },
-                Err(Error::InstallationNotInstalled),
-            ),
+            (Deletion::default(), Err(Error::InstallationNotInstalled)),
             (
                 Deletion {
                     used_by_core: true,

@@ -271,15 +271,18 @@ impl Core {
         Ok(codes)
     }
 
-    /// Cancel the actor's TOTP enrollment unless it is confirmed.
+    /// Cancel the actor's TOTP enrollment unless it is confirmed. An enrollment the actor
+    /// does not own is already cancelled.
     pub async fn cancel_totp(&self, dashboard_token: &str, enrollment_id: &str) -> Result<()> {
         let admitted = self.admit(dashboard_token, Requirements::default()).await?;
         let tx = &admitted.write.tx;
-        let enrollment = tx
+        let Some(enrollment) = tx
             .totp_enrollment(enrollment_id)
             .await?
             .filter(|enrollment| enrollment.user_id == admitted.actor.user_id)
-            .ok_or(Error::EnrollmentUnknown)?;
+        else {
+            return Ok(());
+        };
         enrollment.check_cancellable()?;
         tx.set_totp_enrollment_state(enrollment_id, EnrollmentState::Cancelled)
             .await?;

@@ -1,6 +1,6 @@
 use super::{DeleteQuery, body, dashboard_token, limited, valid_host};
 use crate::management::{
-    Core, Kind,
+    Core,
     authentication::InstallationDetails,
     error::{Error, Result},
 };
@@ -155,11 +155,8 @@ pub(super) async fn delete(
 ) -> Result<StatusCode> {
     let token = dashboard_token(&headers)?;
     let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
-    match core.delete_installation(&token, &id, query.force).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT),
-        Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
-        Err(error) => Err(error),
-    }
+    core.delete_installation(&token, &id, query.force).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn refresh(

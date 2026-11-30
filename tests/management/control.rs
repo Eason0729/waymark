@@ -609,11 +609,11 @@ async fn installation_deletion_needs_its_routes_deleted_and_removes_its_tunnel()
         f.deletion_refusal(pending.id.as_str()).await,
         "installation_not_installed"
     );
-    let missing = f.core.delete_installation(&f.admin, "missing", false).await;
-    assert_eq!(
-        missing.unwrap_err(),
-        waymark::management::Error::InstallationUnknown
-    );
+    // An unknown installation is already deleted.
+    f.core
+        .delete_installation(&f.admin, "missing", false)
+        .await
+        .unwrap();
     assert_eq!(
         f.deletion_refusal(&edge.client_id).await,
         "installation_has_routes"

@@ -260,7 +260,8 @@ impl Core {
             .collect())
     }
 
-    /// Users revoke their own sessions; administrators may revoke any session.
+    /// Users revoke their own sessions; administrators may revoke any session. A session the
+    /// actor cannot see is already revoked.
     pub async fn revoke_browser_session(
         &self,
         dashboard_token: &str,
@@ -269,12 +270,14 @@ impl Core {
         self.authentication()?;
         let write = self.write().await?;
         let actor = authorize(&write.tx, dashboard_token, write.at, Role::User).await?;
-        write
+        let visible = write
             .tx
             .browser_session(session_id)
             .await?
-            .filter(|session| session.user_id == actor.user_id || actor.admin)
-            .ok_or(Error::SessionUnknown)?;
+            .is_some_and(|session| session.user_id == actor.user_id || actor.admin);
+        if !visible {
+            return Ok(());
+        }
         write.tx.revoke_browser_session(session_id).await?;
         write.commit().await
     }

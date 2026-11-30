@@ -1,6 +1,6 @@
 //! Account and authentication HTTP handlers: parse the request, call `Core`, shape the response.
 use super::{body, cookie, dashboard_token, set_cookie};
-use crate::management::error::{Error, Kind, Result};
+use crate::management::error::{Error, Result};
 use crate::management::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
@@ -194,15 +194,6 @@ pub(super) struct EnrollUserBody {
 
 type JsonBody<T> = Result<Json<T>, JsonRejection>;
 
-/// Changes without a request body; an unknown target is not an error.
-fn no_content(result: Result<()>) -> Result<Response> {
-    match result {
-        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e),
-    }
-}
-
 #[utoipa::path(
     post, path = "/web/me/password",
     params(("X-Waymark-CSRF" = String, Header)),
@@ -304,11 +295,10 @@ pub(super) async fn cancel(
     State(core): State<Core>,
     Path(enrollment_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Response> {
-    no_content(
-        core.cancel_totp(&dashboard_token(&headers)?, &enrollment_id)
-            .await,
-    )
+) -> Result<StatusCode> {
+    core.cancel_totp(&dashboard_token(&headers)?, &enrollment_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 #[utoipa::path(
     patch, path = "/web/users/{user_id}",
@@ -423,9 +413,8 @@ pub(super) async fn delete(
     State(core): State<Core>,
     Path(user_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Response> {
-    no_content(
-        core.delete_user(&dashboard_token(&headers)?, &user_id)
-            .await,
-    )
+) -> Result<StatusCode> {
+    core.delete_user(&dashboard_token(&headers)?, &user_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

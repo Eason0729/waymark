@@ -80,7 +80,8 @@ impl Core {
         Ok(())
     }
 
-    /// Delete a disconnected installation with no routes, requiring confirmation for recent activity.
+    /// Delete a disconnected installation with no routes, requiring confirmation for recent
+    /// activity. An unknown installation is already deleted.
     pub async fn delete_installation(
         &self,
         dashboard_token: &str,
@@ -91,10 +92,14 @@ impl Core {
         let write = self.write().await?;
         let (tx, at, hub) = (&write.tx, write.at, &write.hub);
         authorize(tx, dashboard_token, at, Role::Administrator).await?;
+        let installed = tx.installation(installation_id).await?.is_some();
+        let requested = tx.has_installation_request(installation_id, at).await?;
+        if !installed && !requested {
+            return Ok(());
+        }
         let core_installation = tx.local_access_token().await?;
         installation::check_deletion(installation::Deletion {
-            installed: tx.installation(installation_id).await?.is_some(),
-            requested: tx.has_installation_request(installation_id, at).await?,
+            installed,
             used_by_core: core_installation
                 .is_some_and(|core| core.installation_id == installation_id),
             connected: hub.is_connected(installation_id),

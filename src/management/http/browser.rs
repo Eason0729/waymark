@@ -1,6 +1,6 @@
 //! Central session inventory, revocation and logout adapters.
 use super::{cookie, dashboard_token, set_cookie};
-use crate::management::error::{Error, Kind, Result};
+use crate::management::error::{Error, Result};
 use crate::management::{Core, authentication::*};
 use ::http::{HeaderMap, StatusCode};
 use axum::{
@@ -81,14 +81,8 @@ pub(super) async fn revoke(
     State(s): State<Core>,
     Path(session_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Response> {
-    let result = s
-        .revoke_browser_session(&dashboard_token(&headers)?, &session_id)
-        .await;
-    match result {
-        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
-        // An unknown session is already revoked.
-        Err(e) if e.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT.into_response()),
-        Err(e) => Err(e),
-    }
+) -> Result<StatusCode> {
+    s.revoke_browser_session(&dashboard_token(&headers)?, &session_id)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

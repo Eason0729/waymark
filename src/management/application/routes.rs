@@ -104,13 +104,16 @@ impl Core {
         Ok(route_details(&hub, &route))
     }
 
-    /// Delete an offline route, requiring confirmation for recent activity.
+    /// Delete an offline route, requiring confirmation for recent activity. An unknown route is
+    /// already deleted.
     pub async fn delete_route(&self, dashboard_token: &str, id: &str, force: bool) -> Result<()> {
         self.authentication()?;
         let write = self.write().await?;
         let (tx, hub) = (&write.tx, &write.hub);
         authorize(tx, dashboard_token, write.at, Role::Administrator).await?;
-        let route = tx.route(id).await?.ok_or(Error::RouteUnknown)?;
+        let Some(route) = tx.route(id).await? else {
+            return Ok(());
+        };
         route::check_deletion(hub.is_active(&route), hub.recently_online(&route), force)?;
         tx.delete_route(&route.id).await?;
         tx.queue_dns(&route.hostname, &route.tunnel_id, true)

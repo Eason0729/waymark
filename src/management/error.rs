@@ -60,7 +60,6 @@ pub enum Error {
 
     // Sign-in and sessions.
     SessionInvalid,
-    SessionUnknown,
     ChallengeUnavailable,
     AuthenticationFailed,
     AuthenticationLimit,
@@ -178,7 +177,6 @@ impl Error {
             Self::EncryptionFailed => "encryption_failed",
             Self::PasswordWorkerFailed => "password_worker_failed",
             Self::SessionInvalid => "session_invalid",
-            Self::SessionUnknown => "session_unknown",
             Self::ChallengeUnavailable => "challenge_unavailable",
             Self::AuthenticationFailed => "authentication_failed",
             Self::AuthenticationLimit => "authentication_limit",
@@ -301,8 +299,7 @@ impl Error {
             | Self::InstallationRevoked
             | Self::InstallationDenied
             | Self::OAuthConsentUserMismatch => Kind::PermissionDenied,
-            Self::SessionUnknown
-            | Self::UserUnknown
+            Self::UserUnknown
             | Self::EnrollmentUnknown
             | Self::InstallationUnknown
             | Self::RouteUnknown
