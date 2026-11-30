@@ -64,17 +64,6 @@ impl Core {
             password_hash,
         })
     }
-
-    pub(crate) async fn require_admin(&self, user_id: &str) -> Result<()> {
-        if self.0.shutdown.is_cancelled() {
-            return Err(Error::ServiceStopped);
-        }
-        if self.0.store.is_administrator(user_id).await? {
-            Ok(())
-        } else {
-            Err(Error::AdministratorRequired)
-        }
-    }
 }
 
 async fn verify_password_proof(

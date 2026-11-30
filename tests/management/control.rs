@@ -38,6 +38,7 @@ struct Fixture {
     /// Core's own installation.
     context: CallContext,
     client_id: String,
+    /// Dashboard token of an administrator session.
     admin: String,
     token: String,
     dashboard: String,
@@ -66,7 +67,13 @@ impl Fixture {
         let login = core.sign_in("admin", &password, None).await.unwrap();
         let token = login.session_token().to_string();
         let dashboard = login.dashboard_token().to_string();
-        let admin = core.current_user(&dashboard).await.unwrap().id;
+        // A separate session, so tests that log out `token` keep administering.
+        let admin = core
+            .sign_in("admin", &password, None)
+            .await
+            .unwrap()
+            .dashboard_token()
+            .to_string();
         let access_token = core
             .bootstrap_local(
                 "core",

@@ -123,8 +123,7 @@ async fn serve_dashboard() {
     core.confirm_installation(revoked.installation_token.as_str())
         .await
         .unwrap();
-    let administrator = core.current_user(&session).await.unwrap().id;
-    core.revoke_installation(&administrator, revoked_id)
+    core.revoke_installation(&session, revoked_id)
         .await
         .unwrap();
     let access_token = core
@@ -161,7 +160,7 @@ async fn serve_dashboard() {
         .unwrap();
     let connection = tokio::spawn(async move { interconnect.connect(request).await });
     while !core
-        .routes(&administrator)
+        .routes(&session)
         .await
         .unwrap()
         .iter()
@@ -169,7 +168,7 @@ async fn serve_dashboard() {
     {
         tokio::task::yield_now().await;
     }
-    let mut registrations = core.routes(&administrator).await.unwrap();
+    let mut registrations = core.routes(&session).await.unwrap();
     // Browser tests read them in creation order: retained, running, remove.
     registrations.sort_by_key(|r| {
         ["retained", "running", "remove"]
@@ -232,10 +231,10 @@ async fn serve_dashboard() {
     let recent_route = {
         let core = core.clone();
         let activity = activity.clone();
-        let administrator = administrator.clone();
+        let session = session.clone();
         move || async move {
-            report_route(&core, &activity, &administrator, true).await;
-            report_route(&core, &activity, &administrator, false).await;
+            report_route(&core, &activity, &session, true).await;
+            report_route(&core, &activity, &session, false).await;
         }
     };
     let recent_installation = {
@@ -306,7 +305,7 @@ async fn serve_dashboard() {
 async fn report_route(
     core: &Core,
     activity: &tokio::sync::mpsc::Sender<Labels>,
-    admin: &str,
+    dashboard_token: &str,
     active: bool,
 ) {
     let mut labels = vec!["running".into()];
@@ -316,7 +315,7 @@ async fn report_route(
     activity.send(Labels { labels }).await.unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let routes = core.routes(admin).await.unwrap();
+            let routes = core.routes(dashboard_token).await.unwrap();
             if routes
                 .iter()
                 .any(|route| route.hostname == "remove.waymark.test" && route.active == active)

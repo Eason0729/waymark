@@ -1,7 +1,10 @@
 //! Installation initialization, access token checks and revocation use cases.
 mod approval;
 mod refresh;
-use super::new_id;
+use super::{
+    authorization::{Role, authorize},
+    new_id,
+};
 use crate::management::{
     Core, InstallationAccessToken,
     error::{Error, Result},
@@ -46,14 +49,18 @@ impl Core {
         })
     }
 
-    /// The acting user ID must originate from an authenticated central session.
+    /// An administrator revokes an installation.
     pub async fn revoke_installation(
         &self,
-        acting_user_id: &str,
+        dashboard_token: &str,
         installation_id: &str,
     ) -> Result<()> {
+        self.authentication()?;
         let hub = self.0.hub.lock().await;
-        self.require_admin(acting_user_id).await?;
+        {
+            let (tx, at) = self.read().await?;
+            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
+        }
         let installation = self
             .0
             .store
@@ -75,12 +82,16 @@ impl Core {
     /// Delete a disconnected installation with no routes, requiring confirmation for recent activity.
     pub async fn delete_installation(
         &self,
-        acting_user_id: &str,
+        dashboard_token: &str,
         installation_id: &str,
         force: bool,
     ) -> Result<()> {
+        self.authentication()?;
         let mut hub = self.0.hub.lock().await;
-        self.require_admin(acting_user_id).await?;
+        {
+            let (tx, at) = self.read().await?;
+            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
+        }
         if self.0.store.installation(installation_id).await?.is_none() {
             let at = super::authentication::now(self);
             return Err(

@@ -71,7 +71,6 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let access_token = core
         .bootstrap_local(
             "core",
@@ -89,7 +88,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     core.add_route(context.request(input.clone()).unwrap())
         .await
         .unwrap();
-    let route = core.routes(&admin).await.unwrap().remove(0);
+    let route = core.routes(&session).await.unwrap().remove(0);
     core.shutdown().await.unwrap();
     drop(core);
     let restarted = Core::open(config(), &path).await.unwrap();
@@ -108,7 +107,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
         .await
         .unwrap();
     assert_eq!(
-        restarted.routes(&admin).await.unwrap(),
+        restarted.routes(&session).await.unwrap(),
         std::slice::from_ref(&route)
     );
     // A retained route gets a full offline window after restart.
@@ -121,7 +120,7 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     });
     assert_eq!(
         restarted
-            .delete_route(&admin, &route.id, false)
+            .delete_route(&session, &route.id, false)
             .await
             .unwrap_err()
             .code(),
@@ -129,15 +128,15 @@ async fn registration_survives_restart_and_deletion_allows_a_new_registration() 
     );
     tokio::time::advance(Duration::from_secs(3)).await;
     restarted
-        .delete_route(&admin, &route.id, false)
+        .delete_route(&session, &route.id, false)
         .await
         .unwrap();
-    assert!(restarted.routes(&admin).await.unwrap().is_empty());
+    assert!(restarted.routes(&session).await.unwrap().is_empty());
     restarted
         .add_route(context.request(input).unwrap())
         .await
         .unwrap();
-    let next = restarted.routes(&admin).await.unwrap().remove(0);
+    let next = restarted.routes(&session).await.unwrap().remove(0);
     assert_ne!(next.id, route.id);
     restarted.shutdown().await.unwrap();
     running.abort();
@@ -162,7 +161,6 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let issued = core.install().await.unwrap();
     let id = issued.id.as_str();
     core.decide_installation(&session, id, true, Some("Edge"))
@@ -175,6 +173,13 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
     core.shutdown().await.unwrap();
     drop(core);
     let restarted = Core::open(config(), &path).await.unwrap();
+    restarted
+        .initialize_authentication(
+            EncryptionKey::new([33; 32]),
+            AuthenticationPolicy::default(),
+        )
+        .await
+        .unwrap();
     tokio::time::pause();
     // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
     let running = tokio::spawn(async {
@@ -185,7 +190,7 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
     // It may reconnect right after the restart.
     assert_eq!(
         restarted
-            .delete_installation(&admin, id, false)
+            .delete_installation(&session, id, false)
             .await
             .unwrap_err()
             .code(),
@@ -193,7 +198,7 @@ async fn an_installation_gets_a_full_disconnected_window_after_restart() {
     );
     tokio::time::advance(Duration::from_secs(3)).await;
     restarted
-        .delete_installation(&admin, id, false)
+        .delete_installation(&session, id, false)
         .await
         .unwrap();
     restarted.shutdown().await.unwrap();

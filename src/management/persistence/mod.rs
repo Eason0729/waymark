@@ -11,7 +11,7 @@ use crate::protocol::InstallationAccessToken;
 pub(crate) use authentication::*;
 use entities::{
     access_token, cloudflare_work, installation, installation_request, local_access_token,
-    refresh_response, route, tunnel, user,
+    refresh_response, route, tunnel,
 };
 pub use records::AssignedTunnel;
 pub(crate) use records::*;
@@ -305,16 +305,6 @@ impl Store {
             return Ok(None);
         };
         mapping::tunnel_access(installation).map_err(storage_error)
-    }
-
-    /// Whether `id` names an enabled administrator.
-    pub async fn is_administrator(&self, id: &str) -> Result<bool> {
-        Ok(user::Entity::find_by_id(id)
-            .filter(user::Column::Enabled.eq(true))
-            .one(&self.db)
-            .await
-            .map_err(storage_error)?
-            .is_some_and(|user| user.admin))
     }
 
     /// Save a route and queue its DNS record when it is new or moved to another tunnel.

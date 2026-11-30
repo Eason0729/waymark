@@ -47,7 +47,6 @@ struct Fixture {
     core: Core,
     router: Router,
     session: String,
-    admin: String,
 }
 impl Fixture {
     async fn new(path: Option<&Path>) -> Self {
@@ -64,13 +63,11 @@ impl Fixture {
             .unwrap()
             .dashboard_token()
             .to_string();
-        let admin = core.current_user(&session).await.unwrap().id;
         let router = waymark::management::http::router(core.clone());
         Self {
             core,
             router,
             session,
-            admin,
         }
     }
     async fn decide(&self, id: &str, approve: bool) -> StatusCode {
@@ -376,7 +373,7 @@ async fn refresh_issues_the_installation_secret_and_each_upgrade_proves_it() {
     // oneshot() supplies no upgraded socket. Its failed upgrade starts no cooldown.
     tokio::task::yield_now().await;
     f.core
-        .delete_installation(&f.admin, &installation_ids[0], false)
+        .delete_installation(&f.session, &installation_ids[0], false)
         .await
         .unwrap();
 
@@ -415,7 +412,7 @@ async fn denied_and_expired_installations_never_confirm_and_retries_keep_current
         .await
         .1;
     f.core
-        .revoke_installation(&f.admin, confirmed["client_id"].as_str().unwrap())
+        .revoke_installation(&f.session, confirmed["client_id"].as_str().unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -963,7 +960,7 @@ async fn access_expiry_rejects_new_connections_and_revocation_ends_existing_conn
         .unwrap()
         .context;
     assert!(newer.cancellation.is_cancelled());
-    f.core.revoke_installation(&f.admin, id).await.unwrap();
+    f.core.revoke_installation(&f.session, id).await.unwrap();
     assert!(old.cancellation.is_cancelled());
     assert!(newer.cancellation.is_cancelled());
     assert!(still_valid.cancellation.is_cancelled());
@@ -1068,7 +1065,7 @@ async fn websocket_closes_when_its_access_token_expires_or_is_revoked() {
                 .is_err()
             );
         } else {
-            f.core.revoke_installation(&f.admin, id).await.unwrap();
+            f.core.revoke_installation(&f.session, id).await.unwrap();
         }
         let ended = tokio::time::timeout(Duration::from_secs(2), session)
             .await

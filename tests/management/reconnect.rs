@@ -221,9 +221,7 @@ async fn a_transport_reconnect_refreshes_credentials_without_replacing_a_healthy
     assert!(saved["refresh_token"] != rotated["refresh_token"]);
     assert!(rotated["request_id"].is_null());
     assert_eq!(rotated["client_id"], json!(id));
-    core.revoke_installation(&core.current_user(&session).await.unwrap().id, id)
-        .await
-        .unwrap();
+    core.revoke_installation(&session, id).await.unwrap();
     tokio::time::timeout(Duration::from_secs(10), connection.closed.cancelled())
         .await
         .unwrap();

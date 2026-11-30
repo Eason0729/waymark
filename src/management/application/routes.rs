@@ -1,5 +1,9 @@
 //! Route management for Interconnect installations and route administration from the dashboard.
-use super::{InterconnectHub, new_id};
+use super::{
+    InterconnectHub,
+    authorization::{Role, authorize},
+    new_id,
+};
 use crate::management::{
     Core, RouteDetails,
     error::{Error, Result},
@@ -83,9 +87,11 @@ impl Core {
         self.0.cloudflare_changed.notify_one();
         Ok(())
     }
-    pub async fn routes(&self, acting_user_id: &str) -> Result<Vec<RouteDetails>> {
+    pub async fn routes(&self, dashboard_token: &str) -> Result<Vec<RouteDetails>> {
+        self.authentication()?;
         let hub = self.0.hub.lock().await;
-        self.require_admin(acting_user_id).await?;
+        let (tx, at) = self.read().await?;
+        authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         Ok(hub
             .routes
             .values()
@@ -93,17 +99,23 @@ impl Core {
             .collect())
     }
 
-    pub async fn route(&self, acting_user_id: &str, id: &str) -> Result<RouteDetails> {
+    pub async fn route(&self, dashboard_token: &str, id: &str) -> Result<RouteDetails> {
+        self.authentication()?;
         let hub = self.0.hub.lock().await;
-        self.require_admin(acting_user_id).await?;
+        let (tx, at) = self.read().await?;
+        authorize(&tx, dashboard_token, at, Role::Administrator).await?;
         let route = known_route(&hub, id)?;
         Ok(route_details(&hub, route))
     }
 
     /// Delete an offline route, requiring confirmation for recent activity.
-    pub async fn delete_route(&self, acting_user_id: &str, id: &str, force: bool) -> Result<()> {
+    pub async fn delete_route(&self, dashboard_token: &str, id: &str, force: bool) -> Result<()> {
+        self.authentication()?;
         let mut hub = self.0.hub.lock().await;
-        self.require_admin(acting_user_id).await?;
+        {
+            let (tx, at) = self.read().await?;
+            authorize(&tx, dashboard_token, at, Role::Administrator).await?;
+        }
         let route = known_route(&hub, id)?.clone();
         if hub.is_active(&route) {
             return Err(Error::RouteActive);

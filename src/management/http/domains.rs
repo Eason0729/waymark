@@ -16,8 +16,7 @@ pub(super) async fn list(
     State(core): State<Core>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<RouteDetails>>> {
-    let user = core.current_user(&dashboard_token(&headers)?).await?;
-    Ok(Json(core.routes(&user.id).await?))
+    Ok(Json(core.routes(&dashboard_token(&headers)?).await?))
 }
 
 #[utoipa::path(get, path = "/web/domains/{id}", operation_id = "get_registration", params(("id" = String, Path)),
@@ -27,8 +26,7 @@ pub(super) async fn detail(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<RouteDetails>> {
-    let user = core.current_user(&dashboard_token(&headers)?).await?;
-    Ok(Json(core.route(&user.id, &id).await?))
+    Ok(Json(core.route(&dashboard_token(&headers)?, &id).await?))
 }
 
 #[utoipa::path(delete, path = "/web/domains/{id}", operation_id = "delete_registration", params(("id" = String, Path), ("force" = Option<bool>, Query), ("X-Waymark-CSRF" = String, Header)),
@@ -39,9 +37,9 @@ pub(super) async fn delete(
     headers: HeaderMap,
     query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<StatusCode> {
-    let user = core.current_user(&dashboard_token(&headers)?).await?;
+    let token = dashboard_token(&headers)?;
     let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
-    match core.delete_route(&user.id, &id, query.force).await {
+    match core.delete_route(&token, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(error),

@@ -53,7 +53,6 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
     core.start_cloudflare(config(), remote.client.clone())
@@ -69,9 +68,9 @@ async fn lost_dns_reply_retries_without_duplicate_records_and_deletion_keeps_tun
     core.add_route(context.request(request).unwrap())
         .await
         .unwrap();
-    let id = core.routes(&admin).await.unwrap()[0].id.clone();
+    let id = core.routes(&session).await.unwrap()[0].id.clone();
     // The durable delete waits behind the uncertain Cloudflare reply and then cleans DNS.
-    core.delete_route(&admin, &id, false).await.unwrap();
+    core.delete_route(&session, &id, false).await.unwrap();
     wait(&remote, false).await;
     let state = remote.state.lock().await;
     assert_eq!(state.dns_creates, 1);
@@ -99,7 +98,6 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let access_token = core.bootstrap_local("test", Some(tunnel())).await.unwrap();
     let context = CallContext::with_access_token(access_token.access_token);
     core.start_cloudflare(config(), remote.client.clone())
@@ -116,7 +114,7 @@ async fn a_slow_cloudflare_call_does_not_delay_route_reads() {
     .unwrap();
     // The record exists once Cloudflare received the create, whose reply is held.
     wait(&remote, true).await;
-    let routes = tokio::time::timeout(Duration::from_secs(2), core.routes(&admin))
+    let routes = tokio::time::timeout(Duration::from_secs(2), core.routes(&session))
         .await
         .expect("route reads do not wait for Cloudflare")
         .unwrap();
@@ -265,7 +263,6 @@ async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() 
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let issued = core.install().await.unwrap();
     let id = issued.id.as_str();
     core.decide_installation(&session, id, true, Some("Edge"))
@@ -289,7 +286,7 @@ async fn revoking_an_installation_during_tunnel_creation_cleans_up_the_tunnel() 
         async move { core.get_tunnel(context.request(()).unwrap()).await }
     });
     wait_remote(&remote, |state| state.tunnel_creates == 1).await;
-    core.revoke_installation(&admin, id).await.unwrap();
+    core.revoke_installation(&session, id).await.unwrap();
     gate.add_permits(1);
     assert!(provision.await.unwrap().is_err());
     wait_remote(&remote, |state| state.tunnel_deletes == 1).await;
@@ -317,7 +314,6 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
         .await
         .unwrap()
         .dashboard_token();
-    let admin = core.current_user(&session).await.unwrap().id;
     let issued = core.install().await.unwrap();
     let id = issued.id.as_str();
     core.decide_installation(&session, id, true, Some("Edge"))
@@ -342,8 +338,8 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     core.add_route(context.request(route).unwrap())
         .await
         .unwrap();
-    let route_id = core.routes(&admin).await.unwrap()[0].id.clone();
-    core.delete_route(&admin, &route_id, false).await.unwrap();
+    let route_id = core.routes(&session).await.unwrap()[0].id.clone();
+    core.delete_route(&session, &route_id, false).await.unwrap();
     remote.state.lock().await.connector_attached = true;
     tokio::time::pause();
     // Keep virtual time from auto-advancing while SQLite replies from its worker thread.
@@ -354,7 +350,7 @@ async fn a_deleted_installation_loses_its_tunnel_after_restart() {
     });
     // Past the window that starts with Core.
     tokio::time::advance(Duration::from_secs(3)).await;
-    core.delete_installation(&admin, id, false).await.unwrap();
+    core.delete_installation(&session, id, false).await.unwrap();
     wait_remote(&remote, |state| state.tunnel_deletes == 1).await;
     core.shutdown().await.unwrap();
     drop(core);

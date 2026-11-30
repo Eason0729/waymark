@@ -162,9 +162,9 @@ pub(super) async fn delete(
     headers: HeaderMap,
     query: Result<Query<DeleteQuery>, QueryRejection>,
 ) -> Result<StatusCode> {
-    let user = core.current_user(&dashboard_token(&headers)?).await?;
+    let token = dashboard_token(&headers)?;
     let Query(query) = query.map_err(|_| Error::InvalidQuery)?;
-    match core.delete_installation(&user.id, &id, query.force).await {
+    match core.delete_installation(&token, &id, query.force).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(error) if error.kind() == Kind::NotFound => Ok(StatusCode::NO_CONTENT),
         Err(error) => Err(error),
