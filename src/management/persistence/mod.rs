@@ -376,9 +376,6 @@ impl Tx {
             .await
             .map_err(storage_error)?
             .ok_or_else(|| storage_error("installation missing"))?;
-        if installation.revoked {
-            return Err(Error::AccessTokenRevoked);
-        }
         let mut installation = installation.into_active_model();
         installation.tunnel_id = Set(Some(access.id.clone()));
         installation.connector_token = Set(Some(access.token.clone()));

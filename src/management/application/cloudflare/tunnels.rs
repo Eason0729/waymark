@@ -84,10 +84,19 @@ impl Core {
         tunnel: &AssignedTunnel,
     ) -> Result<()> {
         let write = self.write().await?;
-        if let Err(reason) = self
+        let refusal = match self
             .authenticate_installation(&write.hub, &write.tx, context)
             .await
         {
+            Err(reason) => Some(reason),
+            Ok(_) => write
+                .tx
+                .installation(installation_id)
+                .await?
+                .filter(|installation| installation.revoked)
+                .map(|_| Error::AccessTokenRevoked),
+        };
+        if let Some(reason) = refusal {
             write.tx.record_unused_tunnel(tunnel).await?;
             write.commit().await?;
             self.0.cloudflare_changed.notify_one();
