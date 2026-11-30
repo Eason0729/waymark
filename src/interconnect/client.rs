@@ -225,6 +225,9 @@ where
     .await
 }
 
+/// Dial `url` with fixed credentials. Edge and Devkit dial through [`Connector`], which refreshes
+/// the access token; tests dial a server directly.
+#[doc(hidden)]
 pub async fn connect_websocket(
     url: impl Into<String>,
     access_token: String,
