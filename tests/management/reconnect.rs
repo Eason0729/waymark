@@ -336,17 +336,15 @@ async fn a_client_dials_only_a_core_that_proves_its_installation_secret() {
     assert_eq!(pinned["installation_secret"], secret);
     drop(api);
 
-    // A server that cannot answer the Core challenge is refused and the refusal is latched.
+    // A server that cannot answer the Core challenge is refused with a permanent error.
     let mut other = pinned.clone();
     other["installation_secret"] = "another Core's secret".into();
     let (refreshes, upgrades) = counts();
     let (connector, _) = connect(&other, "other.json").await;
-    for _ in 0..2 {
-        let refused = connector.open().await.unwrap_err();
-        assert_eq!(refused.code, waymark::protocol::ErrorCode::Unauthenticated);
-        assert_eq!(refused.reason, "core_authentication_failed");
-        assert!(!refused.is_transient());
-    }
+    let refused = connector.open().await.unwrap_err();
+    assert_eq!(refused.code, waymark::protocol::ErrorCode::Unauthenticated);
+    assert_eq!(refused.reason, "core_authentication_failed");
+    assert!(!refused.is_transient());
     assert_eq!(counts(), (refreshes, upgrades + 1));
 
     // A refresh that issues a different installation secret is refused before any dial.

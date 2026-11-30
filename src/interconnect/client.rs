@@ -6,11 +6,7 @@ use crate::protocol::{
     interconnect_server::{Interconnect, InterconnectServer},
 };
 use hyper_util::rt::TokioIo;
-use std::{
-    io,
-    sync::{Arc, OnceLock},
-    time::Duration,
-};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
@@ -47,7 +43,6 @@ enum Transport {
 struct Remote {
     installation: tokio::sync::Mutex<Installation>,
     url: Url,
-    rejection: OnceLock<OperationError>,
 }
 
 impl From<RpcClient> for Connector {
@@ -62,7 +57,6 @@ impl Connector {
         Ok(Self(Transport::Remote(Arc::new(Remote {
             installation: tokio::sync::Mutex::new(installation),
             url,
-            rejection: OnceLock::new(),
         }))))
     }
 
@@ -76,9 +70,6 @@ impl Connector {
             }
             Transport::Remote(remote) => remote,
         };
-        if let Some(error) = remote.rejection.get() {
-            return Err(error.clone());
-        }
         let socket = bounded(LIVENESS.dial_timeout, dial_installation(remote)).await?;
         connect_socket(socket).await
     }
@@ -206,7 +197,7 @@ pub async fn connect_websocket(
     let socket = bounded(LIVENESS.dial_timeout, async {
         crate::interconnect::websocket::dial(&url, &access_token, &installation_secret)
             .await
-            .map_err(|error| dial_refusal(&error).unwrap_or_else(transport_failure))
+            .map_err(|error| dial_error(&error))
     })
     .await?;
     Ok(connect_socket(socket).await?.client)
@@ -224,8 +215,7 @@ fn interconnect_url(core: &Url) -> Result<Url, OperationError> {
     Ok(url)
 }
 
-/// Open one WebSocket with current credentials, authenticating Core. Records a failure that
-/// dialing again cannot fix.
+/// Open one WebSocket with current credentials, authenticating Core.
 async fn dial_installation(
     remote: &Remote,
 ) -> Result<WebSocketIo<MaybeTlsStream<TcpStream>>, OperationError> {
@@ -233,15 +223,7 @@ async fn dial_installation(
     loop {
         let (access_token, installation_secret) = credentials(&remote.installation, force)
             .await
-            .map_err(|error| {
-                let refusal = credential_refusal(&error);
-                if let Some(refusal) = &refusal {
-                    let _ = remote.rejection.set(refusal.clone());
-                }
-                refusal.unwrap_or_else(|| {
-                    OperationError::new(ErrorCode::Unavailable, error.to_string())
-                })
-            })?;
+            .map_err(|error| credential_error(&error))?;
         match crate::interconnect::websocket::dial(
             remote.url.as_str(),
             &access_token,
@@ -257,11 +239,7 @@ async fn dial_installation(
             }
             Err(error) => {
                 tracing::warn!(url = %remote.url, %error, "Could not open the Interconnect WebSocket");
-                let refusal = dial_refusal(&error);
-                if let Some(refusal) = &refusal {
-                    let _ = remote.rejection.set(refusal.clone());
-                }
-                return Err(refusal.unwrap_or_else(transport_failure));
+                return Err(dial_error(&error));
             }
         }
     }
@@ -279,26 +257,29 @@ async fn credentials(
     Ok((access_token, installation_secret.to_owned()))
 }
 
-fn credential_refusal(error: &installation::Error) -> Option<OperationError> {
+/// The code tells callers whether dialing again may help; see [`OperationError::is_transient`].
+fn credential_error(error: &installation::Error) -> OperationError {
     match error {
-        installation::Error::Rejected(401 | 403 | 410) => Some(access_token_rejected()),
-        installation::Error::InvalidCore | installation::Error::InvalidState => Some(
-            OperationError::new(ErrorCode::FailedPrecondition, error.to_string()),
-        ),
-        installation::Error::CoreAuthenticationFailed => Some(core_authentication_failed()),
-        _ => None,
+        installation::Error::Rejected(401 | 403 | 410) => access_token_rejected(),
+        installation::Error::InvalidCore | installation::Error::InvalidState => {
+            OperationError::new(ErrorCode::FailedPrecondition, error.to_string())
+        }
+        installation::Error::CoreAuthenticationFailed => core_authentication_failed(),
+        _ => OperationError::new(ErrorCode::Unavailable, error.to_string()),
     }
 }
 
-fn dial_refusal(error: &DialError) -> Option<OperationError> {
+fn dial_error(error: &DialError) -> OperationError {
     match error {
         DialError::WebSocket(tungstenite::Error::Http(response))
             if matches!(response.status().as_u16(), 401 | 403) =>
         {
-            Some(access_token_rejected())
+            access_token_rejected()
         }
-        DialError::CoreAuthenticationFailed => Some(core_authentication_failed()),
-        DialError::WebSocket(_) => None,
+        DialError::CoreAuthenticationFailed => core_authentication_failed(),
+        DialError::WebSocket(_) => {
+            OperationError::new(ErrorCode::Unavailable, "interconnect_transport_failed")
+        }
     }
 }
 
@@ -309,10 +290,6 @@ fn access_token_rejected() -> OperationError {
 /// The server did not prove the installation secret pinned by the first refresh.
 fn core_authentication_failed() -> OperationError {
     OperationError::new(ErrorCode::Unauthenticated, "core_authentication_failed")
-}
-
-fn transport_failure() -> OperationError {
-    OperationError::new(ErrorCode::Unavailable, "interconnect_transport_failed")
 }
 
 #[allow(clippy::too_many_lines, clippy::excessive_nesting)]
