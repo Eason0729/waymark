@@ -4,6 +4,7 @@ use super::{
     ipc::{self, Command, Response},
     lifecycle::RuntimeDirectory,
 };
+use futures_util::future::BoxFuture;
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -98,6 +99,33 @@ impl LoopExit {
     }
 }
 
+/// The daemon stops when the last command ends: while no command is connected, it waits
+/// for the lifecycle lock and stops if still no command is connected once it holds it.
+/// The event loop waits for the lock in a select branch, never inline: a starting CLI
+/// holds the lock until it receives `Attached`, which needs the loop to apply its `Start`.
+struct IdleShutdown<'a> {
+    directory: &'a RuntimeDirectory,
+    lock: BoxFuture<'a, io::Result<File>>,
+    waiting: bool,
+}
+
+impl<'a> IdleShutdown<'a> {
+    fn new(directory: &'a RuntimeDirectory) -> Self {
+        Self {
+            directory,
+            lock: Box::pin(directory.lock_lifecycle()),
+            waiting: true,
+        }
+    }
+
+    /// Wait for the lifecycle lock again after the last command ended.
+    fn rearm(&mut self) {
+        if !self.waiting {
+            *self = Self::new(self.directory);
+        }
+    }
+}
+
 /// Apply connections, command events, and proxy startup to the registry one at a time.
 /// Stop on cancellation, a runtime or listener failure, or once idle under the lifecycle lock.
 async fn run_event_loop<R: Future<Output = io::Result<()>>>(
@@ -109,8 +137,7 @@ async fn run_event_loop<R: Future<Output = io::Result<()>>>(
     proxy_ready: &mut oneshot::Receiver<(Proxy, ApplicationSource)>,
     events: &mut mpsc::Receiver<Event>,
 ) -> LoopExit {
-    let mut idle = Box::pin(directory.lock_lifecycle());
-    let mut idle_pending = true;
+    let mut idle = IdleShutdown::new(directory);
     loop {
         tokio::select! {
             biased;
@@ -142,9 +169,8 @@ async fn run_event_loop<R: Future<Output = io::Result<()>>>(
                     if let Err(error) = registry.detach(id, reply) {
                         return LoopExit::stopped(Err(error));
                     }
-                    if registry.is_empty() && !idle_pending {
-                        idle = Box::pin(directory.lock_lifecycle());
-                        idle_pending = true;
+                    if registry.is_empty() {
+                        idle.rearm();
                     }
                 },
             },
@@ -152,8 +178,8 @@ async fn run_event_loop<R: Future<Output = io::Result<()>>>(
                 Ok((stream, _)) => registry.register(stream, cancellation),
                 Err(error) => return LoopExit::stopped(Err(error)),
             },
-            lock = &mut idle, if idle_pending => {
-                idle_pending = false;
+            lock = &mut idle.lock, if idle.waiting => {
+                idle.waiting = false;
                 match lock {
                     Ok(lock) if registry.is_empty() => {
                         return LoopExit {
