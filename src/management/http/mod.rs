@@ -191,7 +191,12 @@ pub(super) async fn limited(
     } else {
         false
     };
-    let permit = match permit.classify(authenticated) {
+    let traffic = if authenticated {
+        crate::rate_limit::Traffic::Authenticated
+    } else {
+        crate::rate_limit::Traffic::Unauthenticated
+    };
+    let permit = match permit.classify(traffic) {
         Ok(permit) => permit,
         Err(e) => return e.response().into_response(),
     };

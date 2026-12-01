@@ -257,14 +257,20 @@ impl SsoLimiter {
         charge(&mut [&mut state.global, bucket], 1, now)
     }
 }
-/// An admitted request that has not yet been counted as authenticated or unauthenticated.
+/// How a request counts against the per-IP budgets, once known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Traffic {
+    Authenticated,
+    Unauthenticated,
+}
+/// An admitted request that has not yet been counted by [`Traffic`].
 #[must_use = "classify the request before answering it"]
 pub struct UnclassifiedPermit(RequestPermit);
 impl UnclassifiedPermit {
     /// Charge once after authentication, before invoking the handler or upstream.
     /// [`RateLimiter::request`] already charged an authenticated request.
-    pub fn classify(self, authenticated: bool) -> Result<RequestPermit, RateLimitError> {
-        if !authenticated {
+    pub fn classify(self, traffic: Traffic) -> Result<RequestPermit, RateLimitError> {
+        if traffic == Traffic::Unauthenticated {
             let limiter = &self.0.limiter.0;
             let now = Instant::now();
             let mut state = limiter.state.lock().expect("rate limits");

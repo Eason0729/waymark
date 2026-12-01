@@ -7,7 +7,7 @@ use crate::management::{
 };
 use crate::protocol::interconnect_server::InterconnectServer;
 use crate::protocol::{CallContext, Interconnect};
-use crate::rate_limit::{RequestPermit, ScheduledIo, UnclassifiedPermit};
+use crate::rate_limit::{RequestPermit, ScheduledIo, Traffic, UnclassifiedPermit};
 use axum::{
     Router,
     body::Body,
@@ -67,7 +67,7 @@ async fn upgrade(State(core): State<Core>, mut request: Request) -> Response<Bod
             return reject_unauthenticated(permit, authentication_failure_status(error));
         }
     };
-    let permit = match permit.classify(true) {
+    let permit = match permit.classify(Traffic::Authenticated) {
         Ok(permit) => permit,
         Err(e) => {
             core.end_connection(&connection).await;
@@ -129,7 +129,7 @@ fn authentication_failure_status(error: Error) -> StatusCode {
 
 /// Count the request against the unauthenticated request budget, then reject it.
 fn reject_unauthenticated(permit: UnclassifiedPermit, status: StatusCode) -> Response<Body> {
-    match permit.classify(false) {
+    match permit.classify(Traffic::Unauthenticated) {
         Ok(_) => rejected(status),
         Err(e) => e.response(),
     }

@@ -1,5 +1,5 @@
 use std::{net::IpAddr, time::Duration};
-use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter, SsoLimiter};
+use waymark::rate_limit::{Budget, RateLimitConfig, RateLimiter, SsoLimiter, Traffic};
 fn budget(amount: u64, burst: u64) -> Budget {
     Budget {
         amount,
@@ -21,14 +21,40 @@ fn ip(n: u8) -> IpAddr {
 async fn burst_is_finite_and_refills_continuously_across_window_boundaries() {
     let limiter = RateLimiter::new(config());
     for _ in 0..2 {
-        limiter.request(ip(1)).unwrap().classify(false).unwrap();
+        limiter
+            .request(ip(1))
+            .unwrap()
+            .classify(Traffic::Unauthenticated)
+            .unwrap();
     }
-    assert!(limiter.request(ip(1)).unwrap().classify(false).is_err());
+    assert!(
+        limiter
+            .request(ip(1))
+            .unwrap()
+            .classify(Traffic::Unauthenticated)
+            .is_err()
+    );
     tokio::time::advance(Duration::from_millis(999)).await;
-    assert!(limiter.request(ip(1)).unwrap().classify(false).is_err());
+    assert!(
+        limiter
+            .request(ip(1))
+            .unwrap()
+            .classify(Traffic::Unauthenticated)
+            .is_err()
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
-    limiter.request(ip(1)).unwrap().classify(false).unwrap();
-    assert!(limiter.request(ip(1)).unwrap().classify(false).is_err());
+    limiter
+        .request(ip(1))
+        .unwrap()
+        .classify(Traffic::Unauthenticated)
+        .unwrap();
+    assert!(
+        limiter
+            .request(ip(1))
+            .unwrap()
+            .classify(Traffic::Unauthenticated)
+            .is_err()
+    );
 }
 #[tokio::test(start_paused = true)]
 async fn authenticated_and_anonymous_requests_share_the_ip_total_and_global_total() {
@@ -37,10 +63,22 @@ async fn authenticated_and_anonymous_requests_share_the_ip_total_and_global_tota
     c.unauthenticated = budget(1, 2);
     c.global = budget(1, 3);
     let limiter = RateLimiter::new(c);
-    limiter.request(ip(1)).unwrap().classify(true).unwrap();
-    limiter.request(ip(1)).unwrap().classify(false).unwrap();
+    limiter
+        .request(ip(1))
+        .unwrap()
+        .classify(Traffic::Authenticated)
+        .unwrap();
+    limiter
+        .request(ip(1))
+        .unwrap()
+        .classify(Traffic::Unauthenticated)
+        .unwrap();
     assert!(limiter.request(ip(1)).is_err());
-    limiter.request(ip(2)).unwrap().classify(true).unwrap();
+    limiter
+        .request(ip(2))
+        .unwrap()
+        .classify(Traffic::Authenticated)
+        .unwrap();
     assert!(limiter.request(ip(3)).is_err());
 }
 #[tokio::test(start_paused = true)]

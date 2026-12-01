@@ -3,7 +3,7 @@ mod rate_limits;
 mod scheduling;
 mod streaming;
 pub use rate_limits::{
-    Budget, RateLimitConfig, RateLimitError, RateLimiter, RequestPermit, SsoLimiter,
+    Budget, RateLimitConfig, RateLimitError, RateLimiter, RequestPermit, SsoLimiter, Traffic,
     UnclassifiedPermit,
 };
 pub use streaming::{ScheduledBody, ScheduledIo};

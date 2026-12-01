@@ -273,7 +273,7 @@ impl Proxy {
             Ok(route) => route,
             // Answered without a credential: count it as unauthenticated.
             Err(response) => {
-                return match permit.classify(false) {
+                return match permit.classify(crate::rate_limit::Traffic::Unauthenticated) {
                     Ok(_) => *response,
                     Err(error) => error.response(),
                 };
@@ -400,8 +400,12 @@ impl Proxy {
             (_, None) => Credential::Absent,
             (_, Some(result)) => Credential::from(result),
         };
+        let traffic = match credential {
+            Credential::Authenticated(_) => crate::rate_limit::Traffic::Authenticated,
+            _ => crate::rate_limit::Traffic::Unauthenticated,
+        };
         let permit = permit
-            .classify(matches!(credential, Credential::Authenticated(_)))
+            .classify(traffic)
             .map_err(|e| Box::new(e.response()))?;
         let user = match route.rule().decide(credential, &route.label) {
             Decision::Anonymous => None,
