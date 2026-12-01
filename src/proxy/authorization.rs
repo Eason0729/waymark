@@ -228,12 +228,15 @@ pub(crate) fn metadata_path(path: &str) -> String {
 }
 
 /// Response for a request the route's rule rejected; never cached.
+/// Only a page load can complete the sign-in redirect; other requests get 403, since
+/// cookie sign-in has no `WWW-Authenticate` scheme for a 401.
 pub(crate) fn denied(
     rule: &Authorization,
     management_hostname: &str,
     hostname: &str,
     path: &str,
     request_uri: &http::Uri,
+    page_load: bool,
     error: AuthorizationError,
 ) -> http::Response<axum::body::Body> {
     let mut response = match error {
@@ -246,7 +249,10 @@ pub(crate) fn denied(
         ),
         AuthorizationError::Denied => response(StatusCode::FORBIDDEN, "Access denied"),
         AuthorizationError::Invalid if rule.uses_bearer() => bearer_challenge(hostname, path),
-        AuthorizationError::Invalid => login_redirect(management_hostname, hostname, request_uri),
+        AuthorizationError::Invalid if page_load => {
+            login_redirect(management_hostname, hostname, request_uri)
+        }
+        AuthorizationError::Invalid => response(StatusCode::FORBIDDEN, "Sign in required"),
     };
     response.headers_mut().insert(
         header::CACHE_CONTROL,

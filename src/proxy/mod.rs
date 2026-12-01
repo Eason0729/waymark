@@ -279,19 +279,19 @@ impl Proxy {
                 };
             }
         };
+        let page_load = response_headers::is_page_load(request.headers());
         let Authorized {
             permit,
             stream,
             user,
         } = match self
-            .authorize(request.headers(), request.uri(), &route, permit)
+            .authorize(request.headers(), request.uri(), page_load, &route, permit)
             .await
         {
             Ok(authorized) => authorized,
             Err(response) => return *response,
         };
         let request_uri = request.uri().clone();
-        let page_load = response_headers::is_page_load(request.headers());
         let mut response = match forwarding::forward(
             route.forwarding.clone(),
             request,
@@ -303,7 +303,7 @@ impl Proxy {
         .await
         {
             Ok(response) => response,
-            Err(error) => return self.denied(&route, &request_uri, error),
+            Err(error) => return self.denied(&route, &request_uri, page_load, error),
         };
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             if *route.rule() != Authorization::Public {
@@ -381,6 +381,7 @@ impl Proxy {
         &self,
         headers: &http::HeaderMap,
         request_uri: &http::Uri,
+        page_load: bool,
         route: &MatchedRoute,
         permit: crate::rate_limit::UnclassifiedPermit,
     ) -> Result<Authorized, Box<Response<Body>>> {
@@ -405,7 +406,9 @@ impl Proxy {
         let user = match route.rule().decide(credential, &route.label) {
             Decision::Anonymous => None,
             Decision::Allow { user } => user.cloned(),
-            Decision::Deny(error) => return Err(Box::new(self.denied(route, request_uri, error))),
+            Decision::Deny(error) => {
+                return Err(Box::new(self.denied(route, request_uri, page_load, error)));
+            }
         };
         // An admitted, authenticated request stays authorized only while its token does.
         let stream = match (token, result) {
@@ -434,6 +437,7 @@ impl Proxy {
         &self,
         route: &MatchedRoute,
         request_uri: &http::Uri,
+        page_load: bool,
         error: AuthorizationError,
     ) -> Response<Body> {
         authorization::denied(
@@ -442,6 +446,7 @@ impl Proxy {
             &self.inner.config.hostname(&route.label),
             &route.path,
             request_uri,
+            page_load,
             error,
         )
     }

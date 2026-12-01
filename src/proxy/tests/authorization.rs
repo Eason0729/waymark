@@ -410,6 +410,34 @@ async fn optional_cookie_distinguishes_invalid_identity_from_unavailable_lookup(
     f.shutdown().await;
     upstream.shutdown().await;
 }
+/// A subresource or `fetch()` cannot follow a cross-origin redirect to sign-in.
+#[tokio::test]
+async fn only_page_loads_redirect_to_sign_in() {
+    let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
+    let f = Fixture::new(
+        Api::user("alice", false),
+        upstream.backend(),
+        Authorization::User,
+        "/",
+    );
+    let fetch = |mode| {
+        let mut request = request("/manifest.webmanifest", None);
+        request
+            .headers_mut()
+            .insert("sec-fetch-mode", http::HeaderValue::from_static(mode));
+        request
+    };
+    for mode in ["no-cors", "cors", "same-origin", "websocket"] {
+        let response = f.proxy.handle(fetch(mode)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{mode}");
+        assert!(!response.headers().contains_key("location"), "{mode}");
+        assert_eq!(response.headers()["cache-control"], "no-store", "{mode}");
+    }
+    let response = f.proxy.handle(fetch("navigate")).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    f.shutdown().await;
+    upstream.shutdown().await;
+}
 #[tokio::test]
 async fn login_redirect_retains_path_and_query_and_ambiguous_cookies_are_rejected() {
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "allowed" }))).await;
