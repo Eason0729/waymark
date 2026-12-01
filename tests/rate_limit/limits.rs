@@ -160,6 +160,14 @@ async fn per_ip_budgets_match_the_feature_map() {
             128,
             64,
         ),
+        ("devkit", RateLimitConfig::devkit(), Authenticated, 512, 256),
+        (
+            "devkit",
+            RateLimitConfig::devkit(),
+            Unauthenticated,
+            128,
+            64,
+        ),
     ];
     for (role, config, traffic, burst, rate) in rows {
         let limiter = RateLimiter::new(config);
@@ -180,7 +188,10 @@ async fn per_ip_budgets_match_the_feature_map() {
 /// The global row: the IPs together, with each IP within its own budget.
 #[tokio::test(start_paused = true)]
 async fn the_global_budget_matches_the_feature_map() {
-    let rows = [("core/edge", RateLimitConfig::default(), 1024, 512, 256)];
+    let rows = [
+        ("core/edge", RateLimitConfig::default(), 1024, 512, 256),
+        ("devkit", RateLimitConfig::devkit(), 512, 256, 512),
+    ];
     for (role, config, burst, rate, per_ip) in rows {
         let limiter = RateLimiter::new(config);
         let mut total = 0;

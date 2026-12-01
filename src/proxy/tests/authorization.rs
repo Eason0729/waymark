@@ -1585,6 +1585,7 @@ async fn each_route_counts_against_its_feature_map_budget() {
     use crate::rate_limit::RateLimitConfig;
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "ok" }))).await;
     let core = RateLimitConfig::default;
+    let devkit = RateLimitConfig::devkit;
     let app = "app.example.test";
     type Row<'a> = (
         &'a str,
@@ -1655,6 +1656,30 @@ async fn each_route_counts_against_its_feature_map_budget() {
             COOKIE,
             128,
         ),
+        (
+            "devkit user, signed in",
+            devkit,
+            Authorization::User,
+            app,
+            COOKIE,
+            512,
+        ),
+        (
+            "devkit user, anonymous",
+            devkit,
+            Authorization::User,
+            app,
+            None,
+            128,
+        ),
+        (
+            "devkit user:alice, signed in",
+            devkit,
+            Authorization::NamedUser("alice".into()),
+            app,
+            COOKIE,
+            512,
+        ),
     ];
     for (name, config, rule, host, credential, expected) in rows {
         let identity = match rule {
@@ -1679,7 +1704,10 @@ async fn each_route_counts_against_its_feature_map_budget() {
 async fn the_global_budget_spans_ips_through_the_proxy() {
     use crate::rate_limit::RateLimitConfig;
     let upstream = Upstream::start(Router::new().fallback(any(|| async { "ok" }))).await;
-    for (name, config, ips, per_ip) in [("core/edge", RateLimitConfig::default(), 4, 256)] {
+    for (name, config, ips, per_ip) in [
+        ("core/edge", RateLimitConfig::default(), 4, 256),
+        ("devkit", RateLimitConfig::devkit(), 1, 512),
+    ] {
         let f = Fixture::with_limiter(
             Api::user("alice", false),
             upstream.backend(),

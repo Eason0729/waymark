@@ -16,6 +16,7 @@ pub struct Budget {
     pub window: Duration,
     pub burst: u64,
 }
+/// Request budgets of one Core, Edge or Devkit process.
 #[derive(Clone)]
 pub struct RateLimitConfig {
     pub global: Budget,
@@ -32,11 +33,22 @@ fn budget(amount: u64, seconds: u64, burst: u64) -> Budget {
         burst,
     }
 }
+/// Core and Edge.
 impl Default for RateLimitConfig {
     fn default() -> Self {
         Self {
             global: budget(512, 1, 1024),
             authenticated: budget(128, 1, 256),
+            unauthenticated: budget(64, 1, 128),
+        }
+    }
+}
+impl RateLimitConfig {
+    /// Devkit, which has no public routes.
+    pub fn devkit() -> Self {
+        Self {
+            global: budget(256, 1, 512),
+            authenticated: budget(256, 1, 512),
             unauthenticated: budget(64, 1, 128),
         }
     }

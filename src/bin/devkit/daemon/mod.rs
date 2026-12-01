@@ -186,7 +186,8 @@ pub(crate) async fn run(state: &Path) -> io::Result<()> {
     owner.try_lock().map_err(io::Error::other)?;
     let installation = Installation::load(&state).map_err(io::Error::other)?;
     let (runner, proxy, source) =
-        ProxyRunner::for_installation(installation).map_err(io::Error::other)?;
+        ProxyRunner::for_installation(installation, waymark::rate_limit::RateLimitConfig::devkit())
+            .map_err(io::Error::other)?;
     match std::fs::remove_file(directory.socket()) {
         Ok(()) => (),
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),

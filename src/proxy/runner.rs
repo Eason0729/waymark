@@ -56,6 +56,7 @@ impl ProxyRunner {
     /// treats Core's host as the management hostname.
     pub fn for_installation(
         installation: crate::interconnect::installation::Installation,
+        limits: crate::rate_limit::RateLimitConfig,
     ) -> Result<(Self, Proxy, ApplicationSource), OperationError> {
         let management_hostname = installation
             .core_url()
@@ -64,7 +65,7 @@ impl ProxyRunner {
             .to_owned();
         Self::new(
             crate::interconnect::Connector::for_installation(installation)?,
-            RateLimiter::default(),
+            RateLimiter::new(limits),
             crate::proxy::ProxyConfig {
                 management_hostname,
             },
