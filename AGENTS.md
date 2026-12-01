@@ -33,3 +33,7 @@ The initial spec in `./feature-map.md`.
 
 Do not use /tmp. It is tmpfs and consumes real memory; this system has no disk swap.
 Build scripts place generated files, build caches and scratch files under Cargo's OUT_DIR, within ./target by default.
+
+## git branch
+
+Always use main branch unless explicitly asked.
