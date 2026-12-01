@@ -2,6 +2,7 @@ import { request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import adapter from '@sveltejs/adapter-static';
 import { sveltekit } from '@sveltejs/kit/vite';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, type Plugin } from 'vite';
 
 /** Keep in sync with xtask/src/dashboard_dev.rs. */
@@ -74,6 +75,7 @@ export default defineConfig({
 	cacheDir: '../target/dashboard/vite',
 	plugins: [
 		developmentBackend(),
+		tailwindcss(),
 		sveltekit({
 			outDir: '../target/dashboard/svelte-kit',
 			adapter: adapter({

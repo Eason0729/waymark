@@ -1,4 +1,4 @@
-import { embeddedBrowser } from '../src/lib/embedded.js';
+import { embeddedBrowser } from '../src/lib/utils/embedded.js';
 import { test, expect, fixture, api, login, totp, output, origin } from './support.js';
 
 test('approval returns through login, names the installation, and survives reload', async ({
@@ -352,8 +352,52 @@ test('detail drawers open over the same dashboard without reloading it', async (
 	expect(await page.evaluate(() => (window as unknown as { removed: string[] }).removed)).toEqual(
 		[]
 	);
-	// Only the user drawer requests a list: it counts enabled administrators.
-	expect(lists).toEqual(['/web/users']);
+	// Cached lists are shared with the drawers; neither drawer reloads a list.
+	expect(lists).toEqual([]);
+});
+
+test('tab switches fetch data before switching and reuse cached dashboard lists', async ({
+	page
+}) => {
+	await page.goto('/');
+	await login(page);
+	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	// Hold /web/me/security to confirm the Account tab waits for its data before rendering.
+	let releaseSecurity!: () => void;
+	const securityHeld = new Promise<void>((resolve) => {
+		releaseSecurity = resolve;
+	});
+	let securityRequested!: () => void;
+	const onSecurityRequested = new Promise<void>((resolve) => {
+		securityRequested = resolve;
+	});
+	await page.route('**/web/me/security', async (route) => {
+		securityRequested();
+		await securityHeld;
+		await route.fallback();
+	});
+	await page.getByRole('link', { name: 'Account', exact: true }).click();
+	await onSecurityRequested;
+	// Still on Dashboard while Account data is in flight.
+	await expect(page).toHaveURL(`${origin}/`);
+	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	releaseSecurity();
+	await expect(page).toHaveURL(`${origin}/account`);
+	await expect(page.getByRole('form', { name: 'Password', exact: true })).toBeVisible();
+	await expect(page.getByText('Loading…')).toHaveCount(0);
+	await page.unroute('**/web/me/security');
+
+	// Switching back to Dashboard reuses the fresh cached lists without re-fetching.
+	const lists: string[] = [];
+	page.on('request', (request) => {
+		const url = new URL(request.url());
+		if (/^\/web\/(installations|domains|users|oauth\/approvals)$/.test(url.pathname))
+			lists.push(url.pathname);
+	});
+	await page.getByRole('link', { name: 'Dashboard', exact: true }).click();
+	await expect(page).toHaveURL(`${origin}/`);
+	await expect(page.getByRole('heading', { name: 'Installations', exact: true })).toBeVisible();
+	expect(lists).toEqual([]);
 });
 
 test('detail values copy their text and stay on one line', async ({ page, context }) => {

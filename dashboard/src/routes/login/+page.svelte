@@ -1,13 +1,21 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { api, ApiError, csrf, result, type Challenge } from '#lib/api.js';
-	import { message } from '#lib/errors.js';
-	import { Action } from '#lib/action.svelte.js';
-	import BusyButton from '#lib/BusyButton.svelte';
-	import ErrorMessage from '#lib/ErrorMessage.svelte';
-	import Logo from '#lib/Logo.svelte';
-	import VerificationCodeField from '#lib/VerificationCodeField.svelte';
-	import { embeddedBrowser, lineExternalUrl } from '#lib/embedded.js';
+	import { createMutation } from '@tanstack/svelte-query';
+	import { api, ApiError, csrf, result, type Challenge } from '#lib/api/client.js';
+	import { errorMessage, message } from '#lib/api/errors.js';
+	import { embeddedBrowser, lineExternalUrl } from '#lib/utils/embedded.js';
+	import VerificationCodeField from '#lib/features/auth/VerificationCodeField.svelte';
+	import Button from '#lib/ui/Button.svelte';
+	import ErrorMessage from '#lib/ui/ErrorMessage.svelte';
+	import Logo from '#lib/ui/Logo.svelte';
+	import {
+		buttonClasses,
+		formLinksClass,
+		inputClass,
+		labelClass,
+		mutedClass,
+		panelClass
+	} from '#lib/ui/styles.js';
 
 	let name = $state('');
 	let password = $state('');
@@ -21,6 +29,7 @@
 	/** Sign-in is refused inside an in-app browser; the user opens this page elsewhere. */
 	const embedded = embeddedBrowser();
 	let copied = $state(false);
+
 	async function copyLink() {
 		try {
 			await navigator.clipboard.writeText(page.url.href);
@@ -30,16 +39,17 @@
 		}
 	}
 
-	async function verify(challenge: Challenge) {
+	async function verify(current: Challenge) {
 		const factor = recovery ? { recovery_code: code.trim() } : { totp: code.trim() };
 		const value = result(
 			await api.POST('/web/session/challenge', {
 				params: { header: csrf },
-				body: { challenge_id: challenge.challenge_id, ...factor }
+				body: { challenge_id: current.challenge_id, ...factor }
 			})
 		);
 		window.location.assign(value.redirect_url);
 	}
+
 	async function signIn() {
 		if (destination === undefined) return;
 		const value = result(
@@ -53,13 +63,16 @@
 			challenge = value;
 			code = '';
 			recovery = false;
-		} else window.location.assign(value.redirect_url);
+		} else {
+			window.location.assign(value.redirect_url);
+		}
 	}
 
 	const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 	const destination = $derived(
 		loginDestination(page.url.hostname, page.url.searchParams.get('return_url'))
 	);
+
 	function loginDestination(hostname: string, raw: string | null): string | null | undefined {
 		if (!raw) return null;
 		try {
@@ -93,99 +106,122 @@
 		}
 		return undefined;
 	}
-	const submit = new Action(() => (challenge ? verify(challenge) : signIn()));
+
+	const submit = createMutation(() => ({
+		mutationFn: () => (challenge ? verify(challenge) : signIn())
+	}));
+
 	function backToSignIn() {
 		challenge = null;
 		code = '';
 		recovery = false;
-		submit.error = '';
+		submit.reset();
 	}
 </script>
 
 <svelte:head><title>Sign in · Waymark</title></svelte:head>
-<div class="backdrop">
-	<section class="shell">
-		<div class="panel card">
-			<p class="brand"><Logo size={32} />waymark</p>
-			{#if embedded}
-				<h2>Open in your browser</h2>
-				<p class="muted">
-					{embedded}'s built-in browser cannot sign in to Waymark. Open this page in Safari, Chrome,
-					or another browser.
+<main id="main">
+	<div class="backdrop relative isolate flex min-h-svh items-center overflow-hidden">
+		<section class="m-auto w-full max-w-[420px] px-4 py-6 lg:ml-[8vw]">
+			<div
+				class="{panelClass} border border-border p-8 shadow-[0_16px_48px_#0000001f] max-md:px-5 max-md:py-6"
+			>
+				<p class="m-0 mb-7 flex items-center gap-2 text-lg font-bold">
+					<Logo size={32} />waymark
 				</p>
-				{#if embedded === 'LINE'}<a class="button primary" href={lineExternalUrl(page.url)}
-						>Open in browser</a
-					>{/if}
-				<button class="secondary" onclick={copyLink}>{copied ? 'Link copied' : 'Copy link'}</button>
-			{:else}
-				<h2>{heading}</h2>
-				<form
-					onsubmit={(event) => {
-						event.preventDefault();
-						void submit.run();
-					}}
-				>
-					{#if challenge}
-						<VerificationCodeField
-							id="code"
-							name="code"
-							{allowRecovery}
-							disabled={submit.busy}
-							bind:code
-							bind:recovery
-							onswitch={() => (submit.error = '')}
-						/>
-					{:else}
-						<label for="name">Account name</label><input
-							id="name"
-							name="username"
-							bind:value={name}
-							autocomplete="username"
-							required
-							disabled={submit.busy}
-						/>
-						<label for="password">Password</label><input
-							id="password"
-							name="password"
-							type="password"
-							bind:value={password}
-							autocomplete="current-password"
-							required
-							disabled={submit.busy}
-						/>
-					{/if}
-					<ErrorMessage
-						error={destination === undefined
-							? message(new ApiError(400, 'return_url_invalid'))
-							: submit.error}
-					/>
-					<BusyButton
-						class="primary"
-						type="submit"
-						busy={submit.busy}
-						disabled={destination === undefined}
-						label={submitLabel}
-						busyLabel="Signing in…"
-					/>
-				</form>
-				{#if challenge}<div class="form-links">
-						<button class="quiet" disabled={submit.busy} onclick={backToSignIn}
-							>Back to sign in</button
+				{#if embedded}
+					<h2 class="m-0 mb-3 text-[22px] font-semibold">Open in your browser</h2>
+					<p class={mutedClass}>
+						{embedded}'s built-in browser cannot sign in to Waymark. Open this page in Safari,
+						Chrome, or another browser.
+					</p>
+					{#if embedded === 'LINE'}
+						<a
+							class={buttonClasses('primary', 'md', 'mt-6 w-full')}
+							href={lineExternalUrl(page.url)}
 						>
-					</div>{/if}
-			{/if}
-		</div>
-	</section>
-</div>
+							Open in browser
+						</a>
+					{/if}
+					<Button
+						variant="secondary"
+						class={embedded === 'LINE' ? 'mt-2 w-full' : 'mt-6 w-full'}
+						onclick={copyLink}
+					>
+						{copied ? 'Link copied' : 'Copy link'}
+					</Button>
+				{:else}
+					<h2 class="m-0 mb-3 text-[22px] font-semibold">{heading}</h2>
+					<form
+						onsubmit={(event) => {
+							event.preventDefault();
+							if (!submit.isPending) submit.mutate();
+						}}
+					>
+						{#if challenge}
+							<VerificationCodeField
+								id="code"
+								name="code"
+								{allowRecovery}
+								disabled={submit.isPending}
+								bind:code
+								bind:recovery
+								onswitch={() => submit.reset()}
+							/>
+						{:else}
+							<label for="name" class={labelClass}>Account name</label>
+							<input
+								id="name"
+								name="username"
+								class={inputClass}
+								bind:value={name}
+								autocomplete="username"
+								required
+								disabled={submit.isPending}
+							/>
+							<label for="password" class={labelClass}>Password</label>
+							<input
+								id="password"
+								name="password"
+								type="password"
+								class={inputClass}
+								bind:value={password}
+								autocomplete="current-password"
+								required
+								disabled={submit.isPending}
+							/>
+						{/if}
+						<ErrorMessage
+							error={destination === undefined
+								? message(new ApiError(400, 'return_url_invalid'))
+								: errorMessage(submit.error)}
+						/>
+						<Button
+							variant="primary"
+							type="submit"
+							class="mt-6 w-full"
+							busy={submit.isPending}
+							busyLabel="Signing in…"
+							disabled={destination === undefined}
+						>
+							{submitLabel}
+						</Button>
+					</form>
+					{#if challenge}
+						<div class={formLinksClass}>
+							<Button variant="quiet" disabled={submit.isPending} onclick={backToSignIn}>
+								Back to sign in
+							</Button>
+						</div>
+					{/if}
+				{/if}
+			</div>
+		</section>
+	</div>
+</main>
 
 <style>
 	.backdrop {
-		position: relative;
-		isolation: isolate;
-		min-height: 100svh;
-		display: flex;
-		align-items: center;
-		overflow: hidden;
 		background:
 			radial-gradient(circle at 85% 50%, var(--primary-soft), transparent 60%), var(--background);
 	}
@@ -204,40 +240,5 @@
 			100% 100%;
 		mask-repeat: repeat, no-repeat;
 		mask-composite: intersect;
-	}
-	.shell {
-		width: 100%;
-		max-width: 420px;
-		margin: auto;
-		padding: 24px 16px;
-	}
-	.card {
-		padding: 32px;
-		border: 1px solid var(--border);
-		box-shadow: 0 16px 48px #0000001f;
-	}
-	.brand {
-		margin: 0 0 28px;
-	}
-	h2 {
-		font-size: 22px;
-	}
-	.card :global(.primary),
-	.card > .secondary {
-		width: 100%;
-		margin-top: 24px;
-	}
-	.card > .button + .secondary {
-		margin-top: 8px;
-	}
-	@media (min-width: 1024px) {
-		.shell {
-			margin: auto auto auto 8vw;
-		}
-	}
-	@media (max-width: 760px) {
-		.card {
-			padding: 24px 20px;
-		}
 	}
 </style>
