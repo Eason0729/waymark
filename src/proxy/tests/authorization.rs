@@ -121,6 +121,15 @@ struct Fixture {
 }
 impl Fixture {
     fn new(api: Api, backend: crate::proxy::BackendRef, rule: Authorization, path: &str) -> Self {
+        Self::with_limiter(api, backend, rule, path, RateLimiter::default())
+    }
+    fn with_limiter(
+        api: Api,
+        backend: crate::proxy::BackendRef,
+        rule: Authorization,
+        path: &str,
+        limiter: RateLimiter,
+    ) -> Self {
         let (changed, _) = tokio::sync::watch::channel(0);
         let inner = Arc::new(Inner {
             routing_changed: tokio::sync::watch::channel(0).0,
@@ -128,7 +137,7 @@ impl Fixture {
             tasks: TaskTracker::new(),
             instances_changed: changed,
             closed: CancellationToken::new(),
-            limiter: RateLimiter::default(),
+            limiter,
             config: ProxyConfig {
                 management_hostname: "login.example.test".into(),
             },
@@ -1542,5 +1551,155 @@ async fn oauth_token_reaches_the_approved_mcp_route_and_revocation_closes_it() {
     running.await.unwrap().unwrap();
     drop(source);
     core.shutdown().await.unwrap();
+    upstream.shutdown().await;
+}
+
+/// Requests from `ip` answered before the first 429.
+async fn admitted(f: &Fixture, ip: u8, host: &str, credential: Option<(&str, &str)>) -> usize {
+    let mut count = 0;
+    loop {
+        let mut request =
+            Request::builder()
+                .uri("/")
+                .header("host", host)
+                .extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                    [192, 0, 2, ip],
+                    1234,
+                ))));
+        if let Some((name, value)) = credential {
+            request = request.header(name, value);
+        }
+        let response = f.proxy.handle(request.body(Body::empty()).unwrap()).await;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            return count;
+        }
+        count += 1;
+        assert!(count <= 10_000, "no limit applied");
+    }
+}
+
+/// Each route rule and credential is counted against the feature map's per-IP row, through
+/// the whole request pipeline. Time is paused, so no bucket refills during a row.
+#[tokio::test(start_paused = true)]
+async fn each_route_counts_against_its_feature_map_budget() {
+    use crate::rate_limit::RateLimitConfig;
+    let upstream = Upstream::start(Router::new().fallback(any(|| async { "ok" }))).await;
+    let core = RateLimitConfig::default;
+    let app = "app.example.test";
+    type Row<'a> = (
+        &'a str,
+        fn() -> RateLimitConfig,
+        Authorization,
+        &'a str,
+        Option<(&'a str, &'a str)>,
+        usize,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "public, signed in",
+            core,
+            Authorization::Public,
+            app,
+            COOKIE,
+            256,
+        ),
+        (
+            "public, anonymous",
+            core,
+            Authorization::Public,
+            app,
+            None,
+            256,
+        ),
+        (
+            "user, signed in",
+            core,
+            Authorization::User,
+            app,
+            COOKIE,
+            256,
+        ),
+        ("user, anonymous", core, Authorization::User, app, None, 128),
+        (
+            "optional-user, signed in",
+            core,
+            Authorization::OptionalUser,
+            app,
+            COOKIE,
+            256,
+        ),
+        (
+            "optional-user, anonymous",
+            core,
+            Authorization::OptionalUser,
+            app,
+            None,
+            128,
+        ),
+        // Authenticated, then denied by the rule.
+        (
+            "user:bob, alice",
+            core,
+            Authorization::NamedUser("bob".into()),
+            app,
+            COOKIE,
+            256,
+        ),
+        ("mcp, bearer", core, Authorization::Mcp, app, BEARER, 256),
+        ("mcp, anonymous", core, Authorization::Mcp, app, None, 128),
+        (
+            "unknown address",
+            core,
+            Authorization::Public,
+            "other.example.test",
+            COOKIE,
+            128,
+        ),
+    ];
+    for (name, config, rule, host, credential, expected) in rows {
+        let identity = match rule {
+            Authorization::Mcp => mcp(Some("alice"), false, "app"),
+            _ => user("alice", false),
+        };
+        let f = Fixture::with_limiter(
+            Api::new(identity),
+            upstream.backend(),
+            rule,
+            "/",
+            RateLimiter::new(config()),
+        );
+        assert_eq!(admitted(&f, 1, host, credential).await, expected, "{name}");
+        f.shutdown().await;
+    }
+    upstream.shutdown().await;
+}
+
+/// The global row through the proxy: other IPs are refused once it is spent.
+#[tokio::test(start_paused = true)]
+async fn the_global_budget_spans_ips_through_the_proxy() {
+    use crate::rate_limit::RateLimitConfig;
+    let upstream = Upstream::start(Router::new().fallback(any(|| async { "ok" }))).await;
+    for (name, config, ips, per_ip) in [("core/edge", RateLimitConfig::default(), 4, 256)] {
+        let f = Fixture::with_limiter(
+            Api::user("alice", false),
+            upstream.backend(),
+            Authorization::User,
+            "/",
+            RateLimiter::new(config),
+        );
+        for ip in 1..=ips {
+            assert_eq!(
+                admitted(&f, ip, "app.example.test", COOKIE).await,
+                per_ip,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            admitted(&f, 99, "app.example.test", COOKIE).await,
+            0,
+            "{name}"
+        );
+        f.shutdown().await;
+    }
     upstream.shutdown().await;
 }

@@ -19,7 +19,10 @@ pub struct Budget {
 #[derive(Clone)]
 pub struct RateLimitConfig {
     pub global: Budget,
+    /// Per IP, every request; the budget of authenticated requests and public routes.
     pub authenticated: Budget,
+    /// Per IP, requests that are neither authenticated nor on a public route; charged on top
+    /// of `authenticated`.
     pub unauthenticated: Budget,
 }
 fn budget(amount: u64, seconds: u64, burst: u64) -> Budget {
@@ -70,8 +73,7 @@ impl TokenBucket {
     }
 }
 struct IpBuckets {
-    /// Every request, charged before authentication against the authenticated budget,
-    /// the larger per-IP budget.
+    /// Every request, charged before authentication against the authenticated budget.
     requests: TokenBucket,
     unauthenticated: TokenBucket,
     last_request_at: Instant,
@@ -261,6 +263,7 @@ impl SsoLimiter {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Traffic {
     Authenticated,
+    PublicRoute,
     Unauthenticated,
 }
 /// An admitted request that has not yet been counted by [`Traffic`].
@@ -268,7 +271,7 @@ pub enum Traffic {
 pub struct UnclassifiedPermit(RequestPermit);
 impl UnclassifiedPermit {
     /// Charge once after authentication, before invoking the handler or upstream.
-    /// [`RateLimiter::request`] already charged an authenticated request.
+    /// [`RateLimiter::request`] already charged authenticated and public-route requests.
     pub fn classify(self, traffic: Traffic) -> Result<RequestPermit, RateLimitError> {
         if traffic == Traffic::Unauthenticated {
             let limiter = &self.0.limiter.0;

@@ -266,8 +266,9 @@ async fn observation_loss_cancels_a_pending_route() {
 
 #[tokio::test]
 async fn tunnel_requests_charge_the_cloudflare_client_ip_instead_of_the_connector_ip() {
+    // The per-IP budget every request is charged, whatever the route's rule.
     let config = crate::rate_limit::RateLimitConfig {
-        unauthenticated: crate::rate_limit::Budget {
+        authenticated: crate::rate_limit::Budget {
             amount: 1,
             window: Duration::from_secs(3600),
             burst: 1,

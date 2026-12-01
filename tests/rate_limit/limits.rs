@@ -119,3 +119,94 @@ fn forwarded_ip_is_only_trusted_on_a_tunnel_connection() {
         Some("203.0.113.9".parse().unwrap())
     );
 }
+
+/// Requests admitted from `ip` before the first refusal.
+fn admitted(limiter: &RateLimiter, ip: IpAddr, traffic: Traffic) -> u64 {
+    let mut count = 0;
+    while limiter
+        .request(ip)
+        .and_then(|permit| permit.classify(traffic))
+        .is_ok()
+    {
+        count += 1;
+        assert!(count <= 10_000, "no limit applied");
+    }
+    count
+}
+
+/// Per-IP rows of the feature map's rate limit table: burst, then the refill of one second.
+#[tokio::test(start_paused = true)]
+async fn per_ip_budgets_match_the_feature_map() {
+    use Traffic::*;
+    let rows = [
+        (
+            "core/edge",
+            RateLimitConfig::default(),
+            Authenticated,
+            256,
+            128,
+        ),
+        (
+            "core/edge",
+            RateLimitConfig::default(),
+            PublicRoute,
+            256,
+            128,
+        ),
+        (
+            "core/edge",
+            RateLimitConfig::default(),
+            Unauthenticated,
+            128,
+            64,
+        ),
+    ];
+    for (role, config, traffic, burst, rate) in rows {
+        let limiter = RateLimiter::new(config);
+        assert_eq!(
+            admitted(&limiter, ip(1), traffic),
+            burst,
+            "{role} {traffic:?} burst"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            admitted(&limiter, ip(1), traffic),
+            rate,
+            "{role} {traffic:?} rate"
+        );
+    }
+}
+
+/// The global row: the IPs together, with each IP within its own budget.
+#[tokio::test(start_paused = true)]
+async fn the_global_budget_matches_the_feature_map() {
+    let rows = [("core/edge", RateLimitConfig::default(), 1024, 512, 256)];
+    for (role, config, burst, rate, per_ip) in rows {
+        let limiter = RateLimiter::new(config);
+        let mut total = 0;
+        for n in 1..=(burst / per_ip) as u8 {
+            total += admitted(&limiter, ip(n), Traffic::Authenticated);
+        }
+        assert_eq!(total, burst, "{role} burst");
+        assert!(
+            limiter.request(ip(200)).is_err(),
+            "{role} new IP after the burst"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let mut total = 0;
+        for n in 100..120 {
+            total += admitted(&limiter, ip(n), Traffic::Authenticated);
+        }
+        assert_eq!(total, rate, "{role} rate");
+    }
+}
+
+/// An IP's requests share one bucket whatever their class; unauthenticated ones also have
+/// their own smaller bucket.
+#[tokio::test(start_paused = true)]
+async fn classes_from_one_ip_share_its_budget() {
+    let limiter = RateLimiter::new(RateLimitConfig::default());
+    assert_eq!(admitted(&limiter, ip(1), Traffic::Unauthenticated), 128);
+    assert_eq!(admitted(&limiter, ip(1), Traffic::PublicRoute), 127);
+    assert_eq!(admitted(&limiter, ip(1), Traffic::Authenticated), 0);
+}

@@ -401,6 +401,7 @@ impl Proxy {
             (_, Some(result)) => Credential::from(result),
         };
         let traffic = match credential {
+            _ if *route.rule() == Authorization::Public => crate::rate_limit::Traffic::PublicRoute,
             Credential::Authenticated(_) => crate::rate_limit::Traffic::Authenticated,
             _ => crate::rate_limit::Traffic::Unauthenticated,
         };
