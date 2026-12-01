@@ -148,11 +148,12 @@ Follow normal OAuth(CIMD and DCR) with core being Authorization Server that do a
 
 ## Rate Limit
 
-| Traffic | Requests per 1-second window | Request burst |
+| Traffic | Core / Edge | Devkit |
 |---|---:|---:|
-| Global | 512 | 1,024 |
-| Per IP, authenticated | 128 | 256 |
-| Per IP, unauthenticated | 64 | 128 |
+| Global | 512 / 1,024 | 256 / 512 |
+| Per IP, authenticated | 128 / 256 | 256 / 512 |
+| Per IP, public route | 128 / 256 | none |
+| Per IP, unauthenticated | 64 / 128 | 64 / 128 |
 
 Ingress and egress use byte-based fair scheduling per IP, with stream rotation within each IP. No fixed bandwidth ceiling or installation-specific configuration.
 
