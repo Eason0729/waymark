@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/chat/OpenInPicker.tsx b/apps/web/src/components/chat/OpenInPicker.tsx
-index a19491ad..c860ff4b 100644
+index 6c734149..5512cf4b 100644
 --- a/apps/web/src/components/chat/OpenInPicker.tsx
 +++ b/apps/web/src/components/chat/OpenInPicker.tsx
 @@ -1,7 +1,6 @@
@@ -10,16 +10,16 @@ index a19491ad..c860ff4b 100644
    EditorId,
    type EnvironmentId,
    type ResolvedKeybindingsConfig,
-@@ -13,6 +12,7 @@ import { OPEN_FAVORITE_EDITOR_ATTRIBUTE } from "./OpenInPickerShortcut";
- import { usePreferredEditor } from "../../editorPreferences";
+@@ -16,6 +15,7 @@ import { usePreferredEditor } from "../../editorPreferences";
  import { editorLabelForPlatform } from "../../editorLabels";
+ import type { MessageResolver } from "../../i18n/messages";
  import {
 +  buildRemoteEditorUrl,
    openRemoteEditorUrl,
    useRemoteCapableEditors,
    useRemoteOpenHint,
-@@ -248,7 +248,7 @@ export const OpenInPicker = memo(function OpenInPicker({
-     if (!editor) return false;
+@@ -121,7 +121,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+     if (!editor || isEditorUnavailable(editor)) return false;
      if (remote.mode === "remote-unavailable") return false;
      if (remote.mode === "remote-links") {
 -      const url = buildRemoteOpenUrl({
@@ -27,17 +27,17 @@ index a19491ad..c860ff4b 100644
          editor,
          ...remote.host,
          absolutePath: openInCwd,
-@@ -319,7 +319,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+@@ -211,7 +211,7 @@ export const OpenInPicker = memo(function OpenInPicker({
                )}
              </MenuItem>
            ))}
 -          {remote.mode === "remote-links" && !remoteHintSeen && (
 +          {remote.mode === "remote-links" && remote.host.kind !== "code-server" && !remoteHintSeen && (
              <MenuItem density={presentation === "menu" ? "touch" : "default"} disabled>
-               Opens over SSH. Needs your key on {environmentLabel}
-             </MenuItem>
+               {environmentLabel !== null
+                 ? gt("Opens over SSH. Needs your key on {environment}", {
 diff --git a/apps/web/src/components/chat/OpenInPickerShortcut.ts b/apps/web/src/components/chat/OpenInPickerShortcut.ts
-index 833c3f37..6b8d7d82 100644
+index 3ba5b460..2ac564ad 100644
 --- a/apps/web/src/components/chat/OpenInPickerShortcut.ts
 +++ b/apps/web/src/components/chat/OpenInPickerShortcut.ts
 @@ -1,5 +1,4 @@
@@ -46,9 +46,9 @@ index 833c3f37..6b8d7d82 100644
    type EditorId,
    type EnvironmentId,
    type ResolvedKeybindingsConfig,
-@@ -10,7 +9,12 @@ import { usePreferredEditor } from "../../editorPreferences";
- import { editorLabelForPlatform } from "../../editorLabels";
+@@ -12,7 +11,12 @@ import { editorLabelForPlatform } from "../../editorLabels";
  import { isOpenFavoriteEditorShortcut } from "../../keybindings";
+ import { m } from "../../i18n/messages";
  import { announce } from "../../lib/announce";
 -import { openRemoteEditorUrl, useRemoteCapableEditors, useRemoteOpenState } from "../../remoteOpen";
 +import {
@@ -60,7 +60,7 @@ index 833c3f37..6b8d7d82 100644
  import { registerCommands } from "../../shortcuts/dispatcher";
  import { shellEnvironment } from "../../state/shell";
  import { useAtomCommand } from "../../state/use-atom-command";
-@@ -76,7 +80,7 @@ export function useOpenFavoriteEditorShortcut({
+@@ -78,7 +82,7 @@ export function useOpenFavoriteEditorShortcut({
        event.preventDefault();
        const label = editorLabelForPlatform(preferredEditor, navigator.platform);
        if (remote.mode === "remote-links") {
@@ -69,20 +69,52 @@ index 833c3f37..6b8d7d82 100644
            editor: preferredEditor,
            ...remote.host,
            absolutePath: openInCwd,
+diff --git a/apps/web/src/fileContextMenu.ts b/apps/web/src/fileContextMenu.ts
+index 28b1b4d2..77dc3e3f 100644
+--- a/apps/web/src/fileContextMenu.ts
++++ b/apps/web/src/fileContextMenu.ts
+@@ -1,6 +1,5 @@
+ import {
+   AuthOrchestrationOperateScope,
+-  buildRemoteOpenUrl,
+   EDITORS,
+   type ContextMenuItem,
+   type EditorId,
+@@ -17,6 +16,7 @@ import {
+ import { useEditorMenuIcons } from "./editorMenuIcons";
+ import { readLocalApi } from "./localApi";
+ import {
++  buildRemoteEditorUrl,
+   openRemoteEditorUrl,
+   useRemoteCapableEditors,
+   useRemoteOpenResolution,
+@@ -168,7 +168,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
+     if (action !== "open" && !reveal && !capabilities.editorIds.includes(editor)) return;
+ 
+     if (remoteHost !== null) {
+-      const url = buildRemoteOpenUrl({
++      const url = buildRemoteEditorUrl({
+         editor,
+         ...remoteHost,
+         absolutePath,
 diff --git a/apps/web/src/remoteOpen.test.ts b/apps/web/src/remoteOpen.test.ts
-index 365ec4a3..c9180cc8 100644
+index e16e5d0b..b992cc04 100644
 --- a/apps/web/src/remoteOpen.test.ts
 +++ b/apps/web/src/remoteOpen.test.ts
-@@ -6,7 +6,7 @@ import {
- import { buildRemoteOpenUrl, EnvironmentId } from "@t3tools/contracts";
+@@ -10,7 +10,11 @@ import { buildRemoteOpenUrl, EnvironmentId } from "@t3tools/contracts";
+ import * as Option from "effect/Option";
  import { describe, expect, it } from "vite-plus/test";
  
--import { resolveRemoteOpenState } from "./remoteOpen";
-+import { buildRemoteEditorUrl, resolveRemoteOpenState } from "./remoteOpen";
+-import { remoteFallbackEditors, resolveRemoteOpenState } from "./remoteOpen";
++import {
++  buildRemoteEditorUrl,
++  remoteFallbackEditors,
++  resolveRemoteOpenState,
++} from "./remoteOpen";
  
  const environmentId = EnvironmentId.make("environment-1");
  
-@@ -49,6 +49,38 @@ describe("resolveRemoteOpenState", () => {
+@@ -67,6 +71,39 @@ describe("resolveRemoteOpenState", () => {
      });
    });
  
@@ -90,9 +122,10 @@ index 365ec4a3..c9180cc8 100644
 +    const state = (url: string) =>
 +      resolveRemoteOpenState({
 +        target: primaryTarget(url),
-+        sshTarget: null,
++        routes: [],
 +        isDesktopRenderer: false,
 +        remoteOpenTargets: TAILSCALE_TARGETS,
++        hostEnvironmentId: null,
 +      });
 +    expect(state("https://t3.example.com")).toEqual({
 +      mode: "remote-links",
@@ -122,18 +155,19 @@ index 365ec4a3..c9180cc8 100644
      // wsl-only binds the desktop-owned primary to its WSL2 NAT address.
      expect(
 diff --git a/apps/web/src/remoteOpen.ts b/apps/web/src/remoteOpen.ts
-index 741f6f3c..f7c43b31 100644
+index da76b2b5..69484026 100644
 --- a/apps/web/src/remoteOpen.ts
 +++ b/apps/web/src/remoteOpen.ts
-@@ -1,5 +1,6 @@
- import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
+@@ -4,6 +4,7 @@ import {
+   type ConnectionTarget,
+ } from "@t3tools/client-runtime/connection";
  import {
 +  buildRemoteOpenUrl,
    REMOTE_CAPABLE_EDITOR_IDS,
    type EditorId,
    type EnvironmentId,
-@@ -16,7 +17,7 @@ import { useLocalStorage } from "~/hooks/useLocalStorage";
- import { environmentPresentations } from "~/state/presentation";
+@@ -22,7 +23,7 @@ import { environmentPresentations } from "~/state/presentation";
+ import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
  
  export interface RemoteOpenHost {
 -  readonly kind: "ssh-alias" | RemoteOpenTarget["kind"];
@@ -141,7 +175,7 @@ index 741f6f3c..f7c43b31 100644
    readonly host: string;
    readonly username?: string;
  }
-@@ -40,6 +41,17 @@ const UNRESOLVED_REMOTE_OPEN: RemoteOpenResolution = {
+@@ -46,6 +47,17 @@ const UNRESOLVED_REMOTE_OPEN: RemoteOpenResolution = {
    isResolved: false,
  };
  
@@ -159,7 +193,7 @@ index 741f6f3c..f7c43b31 100644
  function parseHostname(url: string): string | null {
    try {
      return new URL(url).hostname;
-@@ -67,6 +79,10 @@ export function resolveRemoteOpenState(input: {
+@@ -85,6 +97,10 @@ export function resolveRemoteOpenState(input: {
      if (hostname !== null && isLoopbackHostname(hostname)) {
        return LOCAL_EXEC;
      }
@@ -170,7 +204,7 @@ index 741f6f3c..f7c43b31 100644
    } else if (isDesktopLocalConnectionTarget(target)) {
      return LOCAL_EXEC;
    }
-@@ -163,9 +179,28 @@ export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
+@@ -186,9 +202,28 @@ export function useRemoteCapableEditors(): ReadonlyArray<EditorId> {
    return useAtomValue(remoteCapableEditorsAtom);
  }
  
