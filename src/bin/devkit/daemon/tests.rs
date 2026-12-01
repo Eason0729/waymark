@@ -144,7 +144,7 @@ fn service(label: &str, port: u16) -> ServiceConfig {
         label: label.into(),
         backend: Backend::Port(port),
         path: "/".into(),
-        authorization: waymark::proxy::Authorization::Public,
+        authorization: waymark::proxy::Authorization::NamedUser("alice".into()),
     }
 }
 
@@ -218,7 +218,7 @@ async fn incompatible_command_settings_do_not_invalidate_an_existing_service() {
     first.ready().await.unwrap();
     assert!(fixture.attach(vec![service("app", 9999)]).await.is_err());
     let mut other_authorization = service("app", 1234);
-    other_authorization.authorization = waymark::proxy::Authorization::User;
+    other_authorization.authorization = waymark::proxy::Authorization::NamedUser("bob".into());
     assert!(fixture.attach(vec![other_authorization]).await.is_err());
     let mut compatible = fixture.attach(vec![service("app", 1234)]).await.unwrap();
     compatible.ready().await.unwrap();
@@ -398,4 +398,13 @@ async fn runtime_failure_disconnects_commands_and_releases_daemon_ownership() {
     assert_released(&directory, "lifecycle.lock").await;
     assert!(!directory.socket().exists());
     core.shutdown().await.unwrap();
+}
+
+/// Devkit has no public routes, whether the CLI or another IPC client asks for one.
+#[test]
+fn a_public_service_is_refused() {
+    let mut public = service("app", 1234);
+    assert!(public.validate().is_ok());
+    public.authorization = waymark::proxy::Authorization::Public;
+    assert!(public.validate().is_err());
 }

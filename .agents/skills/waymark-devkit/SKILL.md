@@ -41,7 +41,7 @@ Only that Waymark user can access them; their own authentication is off. Only on
 3. Keep the command running while the application should be exposed; SIGINT or SIGTERM stops it.
 4. Verify the local backend and the public address with its authorization.
 
-The default authorization is `public`; confirm the policy with the user.
+The default authorization is `user`, any signed-in Waymark user; confirm the policy with the user. Devkit refuses `public`.
 
 full option:
 
@@ -50,7 +50,7 @@ full option:
 | `--port <PORT>` | required | Local HTTP port, 1–65535. |
 | `--domain <LABEL>` | required | Most specific DNS label of the hostname under the zone. |
 | `--path <PREFIX>` | `/mcp` for `mcp` policies, otherwise `/` | Public path prefix, forwarded without rewriting. |
-| `--authorization <POLICY>` | `public` | Same values as the `waymark.auth` Docker label. |
+| `--authorization <POLICY>` | `user` | Same values as the `waymark.auth` Docker label, except `public`. |
 | `--state-dir <DIR>` | `$XDG_DATA_HOME/waymark` or `~/.local/share/waymark` | Installation state. |
 | `--log <FILTER>` (`WAYMARK_LOG`) | `warn,waymark_proxy=info,waymark_interconnect=info,cloudflared=info` | Tracing filter; the daemon logs to `daemon.log` next to its socket. |
 

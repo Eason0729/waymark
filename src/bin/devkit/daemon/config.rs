@@ -18,9 +18,12 @@ impl ServiceConfig {
         self.service().map(drop)
     }
     /// The proxy service, once the label, path, authorization and backend are valid.
-    /// Each call creates another backend handle.
+    /// Devkit has no public routes. Each call creates another backend handle.
     pub fn service(&self) -> io::Result<Service> {
         waymark::protocol::validation::label(&self.label).map_err(io::Error::other)?;
+        if self.authorization == Authorization::Public {
+            return Err(io::Error::other("devkit services cannot be public"));
+        }
         let route = ServiceRoute::new(Some(&self.path), self.authorization.clone())
             .map_err(io::Error::other)?;
         let backend = match &self.backend {

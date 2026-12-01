@@ -55,8 +55,8 @@ enum Operation {
         /// Public path prefix, forwarded without rewriting [default: /mcp for MCP services, otherwise /]
         #[arg(long)]
         path: Option<String>,
-        /// Authorization, with the same values as the `waymark.auth` Docker label
-        #[arg(long, default_value = "public")]
+        /// Authorization, with the same values as the `waymark.auth` Docker label except `public`
+        #[arg(long, default_value = "user")]
         authorization: waymark::proxy::Authorization,
     },
     /// Serve T3 Code on t3.<zone> and code-server on code.<zone> to one Waymark user
