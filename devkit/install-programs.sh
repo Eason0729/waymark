@@ -6,7 +6,7 @@
 set -euo pipefail
 
 T3_CODE_REPOSITORY=https://github.com/pingdotgg/t3code
-T3_CODE_COMMIT=bc0f04da94f64b5e487c598761a43b4cf06b2ac9 # v0.1.13
+T3_CODE_COMMIT=c0eed7328db2609e5a535be704e90638aef1c111 # v0.1.14
 T3_CODE_NODE=26.13.1
 T3_CODE_PNPM=12.14.0
 
