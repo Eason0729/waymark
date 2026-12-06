@@ -195,7 +195,7 @@ impl Installation {
             return Err(Error::InvalidState);
         }
         record.core = core.to_string();
-        let tls = crate::tls::strict_client_config().map_err(transport_error)?;
+        let tls = crate::tls::prefer_pq_client_config().map_err(transport_error)?;
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .retry(reqwest::retry::never())

@@ -175,7 +175,7 @@ fn client_tls() -> Result<Arc<rustls::ClientConfig>, tungstenite::Error> {
         return Ok(config.clone());
     }
     let config = Arc::new(
-        crate::tls::strict_client_config()
+        crate::tls::prefer_pq_client_config()
             .map_err(|error| tungstenite::Error::Io(io::Error::other(error)))?,
     );
     Ok(TLS_CONFIG.get_or_init(|| config).clone())
