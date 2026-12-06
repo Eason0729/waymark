@@ -1,6 +1,7 @@
 use std::{
     io,
     pin::Pin,
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
 };
 
@@ -167,6 +168,19 @@ pub enum DialError {
     CoreAuthenticationFailed,
 }
 
+static TLS_CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
+
+fn client_tls() -> Result<Arc<rustls::ClientConfig>, tungstenite::Error> {
+    if let Some(config) = TLS_CONFIG.get() {
+        return Ok(config.clone());
+    }
+    let config = Arc::new(
+        crate::tls::strict_client_config()
+            .map_err(|error| tungstenite::Error::Io(io::Error::other(error)))?,
+    );
+    Ok(TLS_CONFIG.get_or_init(|| config).clone())
+}
+
 /// Open the Interconnect WebSocket, authenticating Core with `installation_secret`.
 pub async fn dial(
     url: &str,
@@ -196,8 +210,14 @@ pub async fn dial(
             ))
         })?,
     );
+    let connector = if request.uri().scheme_str() == Some("wss") {
+        Some(tokio_tungstenite::Connector::Rustls(client_tls()?))
+    } else {
+        Some(tokio_tungstenite::Connector::Plain)
+    };
     let (socket, response) =
-        tokio_tungstenite::connect_async_with_config(request, Some(config()), false).await?;
+        tokio_tungstenite::connect_async_tls_with_config(request, Some(config()), false, connector)
+            .await?;
     if response
         .headers()
         .get("sec-websocket-protocol")

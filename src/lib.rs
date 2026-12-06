@@ -6,3 +6,4 @@ pub mod program;
 pub mod protocol;
 pub mod proxy;
 pub mod rate_limit;
+pub(crate) mod tls;

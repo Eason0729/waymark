@@ -9,7 +9,6 @@ use crate::protocol::installation::{
     RefreshRequest, RefreshResponse,
 };
 pub use command::install;
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde::{Deserialize, Serialize};
 use std::{path::Path, time::Duration};
 use subtle::ConstantTimeEq;
@@ -196,14 +195,7 @@ impl Installation {
             return Err(Error::InvalidState);
         }
         record.core = core.to_string();
-        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(transport_error)?
-        .with_platform_verifier()
-        .map_err(transport_error)?
-        .with_no_client_auth();
+        let tls = crate::tls::strict_client_config().map_err(transport_error)?;
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(tls)
             .retry(reqwest::retry::never())
