@@ -14,7 +14,7 @@ PLAYWRIGHT_BROWSERS_PATH="$PWD/target/dashboard/browsers" TMPDIR="$PWD/target/da
 
 Create `target/dashboard/scratch` first. Tests use a disposable in-memory Core on loopback port 18747; credentials, screenshots, reports, and generated files stay under `target/dashboard/`.
 
-Core serves `target/dashboard/dist` through `http::frontend_from_directory`, alongside its API router. Pages use same-origin `/web` requests. API types come from the Rust handler payloads through `http::openapi`; generated TypeScript is not checked in.
+Core serves `target/dashboard/dist` (`WAYMARK_DASHBOARD_DIR` in the image) through `http::frontend_from_directory`, with the build's precompressed `.br` and `.gz` files, alongside its API router. Pages use same-origin `/web` requests. API types come from the Rust handler payloads through `http::openapi`; generated TypeScript is not checked in.
 
 `/users` lets administrators enroll and delete users, manage access, reset passwords or MFA, and revoke sessions. `/account` provides personal password, authenticator, recovery-code, and session controls. Sensitive forms keep credentials only in memory.
 

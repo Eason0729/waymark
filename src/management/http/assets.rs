@@ -1,4 +1,6 @@
 //! The static dashboard build: files by path, and `index.html` for other page requests.
+//! A precompressed `<file>.br` or `<file>.gz` is served in place of `<file>` when the client
+//! accepts that encoding.
 use super::frontend_with_fallback;
 use crate::management::Core;
 use axum::{
@@ -7,7 +9,7 @@ use axum::{
     extract::Request,
     response::{IntoResponse, Response},
 };
-use http::{Method, StatusCode, header};
+use http::{HeaderMap, Method, StatusCode, header};
 use std::{collections::HashMap, io, path::Path, sync::Arc};
 
 /// Serve the API and a static frontend. `files` returns a build file by its path relative to
@@ -63,7 +65,25 @@ fn serve(files: &impl Fn(&str) -> Option<Bytes>, request: &Request) -> Response 
         "text/html" => "text/html; charset=utf-8".to_owned(),
         _ => mime.to_string(),
     };
-    Response::builder()
+    let variants = [("br", "br"), ("gzip", "gz")]
+        .map(|(encoding, extension)| (encoding, files(&format!("{name}.{extension}"))));
+    let compressed = variants.iter().any(|(_, variant)| variant.is_some());
+    let (encoding, data) = variants
+        .into_iter()
+        .find_map(|(encoding, variant)| {
+            variant
+                .filter(|_| accepts(request.headers(), encoding))
+                .map(|data| (Some(encoding), data))
+        })
+        .unwrap_or((None, data));
+    let mut response = Response::builder();
+    if compressed {
+        response = response.header(header::VARY, "Accept-Encoding");
+    }
+    if let Some(encoding) = encoding {
+        response = response.header(header::CONTENT_ENCODING, encoding);
+    }
+    response
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, data.len())
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
@@ -76,6 +96,28 @@ fn serve(files: &impl Fn(&str) -> Option<Bytes>, request: &Request) -> Response 
             Body::from(data)
         })
         .expect("static file headers")
+}
+
+/// Whether `Accept-Encoding` lists `encoding` without `q=0`.
+fn accepts(headers: &HeaderMap, encoding: &str) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .any(|item| {
+            let mut parameters = item.split(';').map(str::trim);
+            parameters
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(encoding))
+                && !parameters.any(|parameter| {
+                    parameter
+                        .strip_prefix("q=")
+                        .or_else(|| parameter.strip_prefix("Q="))
+                        .and_then(|q| q.parse::<f32>().ok())
+                        == Some(0.0)
+                })
+        })
 }
 
 fn collect(root: &Path, directory: &Path, files: &mut HashMap<String, Bytes>) -> io::Result<()> {

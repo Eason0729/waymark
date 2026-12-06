@@ -81,7 +81,8 @@ export default defineConfig({
 			adapter: adapter({
 				pages: '../target/dashboard/dist',
 				assets: '../target/dashboard/dist',
-				fallback: 'index.html'
+				fallback: 'index.html',
+				precompress: true
 			}),
 			compilerOptions: {
 				runes: ({ filename }) => (filename.includes('node_modules') ? undefined : true)
