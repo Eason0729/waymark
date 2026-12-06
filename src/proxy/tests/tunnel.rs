@@ -40,7 +40,7 @@ impl Fixture {
         Self::with_limiter(tunnel, RateLimiter::default()).await
     }
     async fn with_limiter(tunnel: Option<AssignedTunnel>, limiter: RateLimiter) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let (core, _) = Core::start(CoreOptions::new(
             CoreConfig {
                 zone: "example.test".into(),

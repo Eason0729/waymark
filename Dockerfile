@@ -16,7 +16,7 @@ RUN case "$TARGETARCH" in \
     && if [ "$TARGETARCH" = "$BUILDARCH" ]; then toolchain=; \
        else toolchain="gcc-$cross-linux-gnu libc6-dev-$libc-cross"; fi \
     && apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates clang libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch $toolchain \
+    ca-certificates clang cmake libclang-dev protobuf-compiler libprotobuf-dev pkg-config patch $toolchain \
     && rm -rf /var/lib/apt/lists/* \
     && rustup target add --toolchain 1.97.1 "$rust_target" \
     && echo "$rust_target" > /rust-target

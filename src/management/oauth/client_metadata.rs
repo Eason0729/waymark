@@ -19,7 +19,7 @@ fn client_tls() -> Result<rustls::ClientConfig> {
         return Ok(config.clone());
     }
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .map_err(unavailable)?
@@ -226,7 +226,7 @@ mod tests {
             axum::serve(listener, router).await.unwrap();
         });
         // Test the response decoder with loopback; production resolves and pins public IPs first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

@@ -45,7 +45,7 @@ async fn key_generation_and_environment_help_do_not_start_core_or_disclose_confi
 
 #[tokio::test]
 async fn environment_only_start_uses_unix_and_sigterm_releases_state() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let directory = directory();
     let state = directory.path().join("state");
     let dashboard = directory.path().join("dashboard");

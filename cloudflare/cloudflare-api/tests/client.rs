@@ -18,7 +18,7 @@ async fn server_at(
     path: &str,
     responses: Vec<(u16, Value)>,
 ) -> (Cloudflare, tokio::task::JoinHandle<Vec<String>>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}{path}", listener.local_addr().unwrap());
     let http = reqwest::Client::builder()

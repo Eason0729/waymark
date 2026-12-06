@@ -83,7 +83,7 @@ impl DockerSource {
             return Err(Error::Configuration("empty socket path or zero duration"));
         }
         let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::ring::default_provider(),
+            rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .map_err(|_| Error::Configuration("cannot configure HTTP client"))?
