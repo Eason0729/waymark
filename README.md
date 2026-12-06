@@ -1,8 +1,74 @@
 # Waymark
 
-Waymark is a centralized distributed reverse proxy for Docker services and local processes.
+centralized distributed reverse proxy for Docker services and local processes.
 
-It uses Cloudflare Tunnel to expose services under single Cloudflare DNS zone.
+Waymark isn't just another nginx, it's an opinionated hosting convention, here is how to use it:
+
+1. Deploy on one of your machines:
+```yaml
+services:
+  core:
+    image: "ghcr.io/eason0729/waymark-core"
+    network_mode: host
+    environment:
+      - WAYMARK_ZONE=my-domain.com
+      - WAYMARK_CLOUDFLARE_ACCOUNT_ID=<redacted>
+      - WAYMARK_CLOUDFLARE_ZONE_ID=<redacted>
+      - WAYMARK_CLOUDFLARE_API_TOKEN=<redacted>
+    volumes:
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+```
+
+2. On every machine:
+```yaml
+services:
+  edge:
+    image: "ghcr.io/eason0729/waymark-edge"
+    network_mode: host
+    environment:
+      - WAYMARK_ZONE=my-domain.com
+    volumes:
+      - ./data:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+```
+
+3. Add a web service:
+```yaml
+services:
+  llumen:
+    image: ghcr.io/pinkfuwa/llumen:nightly
+    environment:
+      - TRUSTED_HEADER=Remote-User
+      - API_KEY=<redacted>
+    volumes:
+      - ./data:/data
+    labels:
+      - waymark.host=llumen
+      - waymark.port=80
+      - waymark.auth=user # middleware
+```
+
+The opinionated hosting convention is simple:
+- one folder for each application
+- one docker compose for each application
+- every deployment is defined by docker compose and label, NO fancy `code as infrastructure`.
+
+## Quick Start
+
+Ask claude `code`/`codex`/`antigravity` to use [waymark-install](./.agents/skills) skill.
+
+## Feature
+
+- distributed: run on multiple machines, the data is synced!
+- minimal middleware: auth middleware, MCP auth.
+- plain docker-compose: waymark is designed to work with plain docker compose instead of bringing *unique management convention.
+
+## Screenshot
+
+![Dashboard listing installations, domains, users and MCP access](screenshot/dashboard.webp)
+
+![Sign-in page](screenshot/login.webp)
 
 ## Component
 
@@ -10,76 +76,13 @@ It uses Cloudflare Tunnel to expose services under single Cloudflare DNS zone.
 - Edge: proxy docker service.
 - Devkit: t3 code + code-server + reverse proxy.
 
-## Quick Start
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshot/architecture-dark.svg">
+  <img alt="Visitors reach my-domain.com on Cloudflare. Cloudflare forwards each hostname through a tunnel to Core, Edge or Devkit. Core manages DNS and tunnels, and Edge and Devkit ask Core who the user is." src="screenshot/architecture-light.svg">
+</picture>
 
-### Run Core
+- design doc: [feature-map.md](feature-map.md)
+- interconnect protocol: proto/waymark/interconnect/v1
 
-You need Docker with Compose, `just`, a Cloudflare DNS zone, and a Cloudflare API token with account tunnel management and zone DNS record management permissions.
-
-Build the images and create the configuration:
-
-```sh
-just image-build
-cp .env.example .env
-```
-
-Set `WAYMARK_ZONE`, `WAYMARK_CLOUDFLARE_ACCOUNT_ID`, `WAYMARK_CLOUDFLARE_ZONE_ID`, and `WAYMARK_CLOUDFLARE_API_TOKEN` in `.env`. The management hostname defaults to `dashboard.<zone>`.
-
-```sh
-docker compose --profile core up -d
-docker compose --profile core logs -f core
-```
-
-On first initialization, the logs contain the generated administrator password and dashboard URL. Core state is stored in `./data/core` by default. See [.env.example](.env.example) for configuration and state management.
-
-### Expose a Docker service
-
-Add labels to a running container on the Core or Edge machine. For example, with `WAYMARK_ZONE=example.com`:
-
-```yaml
-services:
-  app:
-    image: nginx
-    labels:
-      waymark.host: app
-      waymark.port: "80"
-      waymark.auth: user
-```
-
-Waymark exposes the service at `https://app.example.com`.
-
-| Label | Description |
-| --- | --- |
-| `waymark.host` | Hostname label under the configured zone. |
-| `waymark.port` | Backend port, from 1 to 65535. |
-| `waymark.path` | Public path prefix; defaults to `/mcp` for MCP services, otherwise `/`, and is forwarded without rewriting. |
-| `waymark.auth` | Required authorization policy. |
-
-Authorization policies include `public`, `user`, `admin`, `user:<name>`, `optional-user`, `mcp`, `mcp:admin`, and `mcp:user:<name>`.
-
-### Add an Edge
-
-On the Edge machine, make the Edge image and `compose.yaml` available, then install Edge using the Core dashboard URL:
-
-```sh
-docker compose --profile edge run --rm edge install --core https://dashboard.example.com
-docker compose --profile edge up -d
-```
-
-Open the approval URL printed by the installation command and approve it as an administrator. Edge stores its credentials and state in `./data/edge` by default.
-
-### Proxy a local process
-
-Install Devkit on the development machine, connect it to Core, and proxy a local port:
-
-```sh
-just devkit-install
-devkit install --core https://dashboard.example.com
-devkit proxy --port 1234 --domain app
-```
-
-Approve the installation in the dashboard. The proxy exposes `http://127.0.0.1:1234` at `https://app.<zone>`. The default policy is `public`; use `--authorization user` to require a signed-in user.
-
-## Project documentation
-
-- [Feature map](feature-map.md): system behavior and protocol contract.
+> [!TIP]
+> devkit is an example of consuming interconnect protocol(client)

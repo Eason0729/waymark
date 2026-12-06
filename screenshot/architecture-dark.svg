@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="620" viewBox="0 0 1000 620" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" fill="#e6edf3">
+<title>Waymark architecture</title>
+<style>.mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; }</style>
+<defs>
+  <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#4493f8"/></marker>
+  <marker id="c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#6e7681"/></marker>
+</defs>
+
+<!-- column headers -->
+<g font-size="12" font-weight="600" fill="#9198a1" letter-spacing="1.2" text-anchor="middle">
+  <text x="110" y="28">VISITORS</text><text x="380" y="28">CLOUDFLARE</text><text x="765" y="28">YOUR MACHINES</text>
+</g>
+
+<!-- Core manages Cloudflare -->
+<path d="M765 80V58H380V78" fill="none" stroke="#6e7681" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#c)"/>
+<text x="572" y="51" font-size="12" fill="#9198a1" text-anchor="middle">manages DNS &amp; tunnels</text>
+
+<!-- visitors -->
+<rect x="40" y="168" width="140" height="56" rx="12" fill="#151b23" stroke="#3d444d"/>
+<g transform="translate(58,186)" fill="none" stroke="#9198a1" stroke-width="1.6"><rect x="0" y="0" width="22" height="18" rx="3"/><line x1="0" y1="5" x2="22" y2="5"/></g>
+<text x="92" y="201" font-size="15" font-weight="600">Browser</text>
+
+<rect x="40" y="348" width="140" height="56" rx="12" fill="#151b23" stroke="#3d444d"/>
+<path transform="translate(58,365)" d="M11 0C12 7 15 10 22 11C15 12 12 15 11 22C10 15 7 12 0 11C7 10 10 7 11 0Z" fill="#9198a1"/>
+<text x="92" y="374" font-size="15" font-weight="600">AI agent</text>
+<text x="92" y="391" font-size="11" fill="#9198a1">via MCP</text>
+
+<line x1="180" y1="196" x2="268" y2="196" stroke="#4493f8" stroke-width="2" marker-end="url(#a)"/>
+<line x1="180" y1="376" x2="268" y2="376" stroke="#4493f8" stroke-width="2" marker-end="url(#a)"/>
+<text x="224" y="186" font-size="11" fill="#9198a1" text-anchor="middle">https</text>
+<text x="224" y="366" font-size="11" fill="#9198a1" text-anchor="middle">https</text>
+
+<!-- cloudflare -->
+<rect x="270" y="80" width="220" height="480" rx="16" fill="#221a12" stroke="#8a4f1c"/>
+<path transform="translate(323,93)" d="M7 20H25A6 6 0 0 0 25 8A8 8 0 0 0 10 7A6.5 6.5 0 0 0 7 20Z" fill="none" stroke="#f0883e" stroke-width="1.8" stroke-linejoin="round"/>
+<text x="358" y="111" font-size="15" font-weight="600" fill="#f0883e">my-domain.com</text>
+<rect x="282" y="132" width="196" height="26" rx="13" fill="#0d1117" stroke="#8a4f1c"/><text x="380" y="149" class="mono" font-size="12" text-anchor="middle">dashboard.my-domain.com</text>
+<rect x="282" y="322" width="196" height="26" rx="13" fill="#0d1117" stroke="#8a4f1c"/><text x="380" y="339" class="mono" font-size="12" text-anchor="middle">llumen.my-domain.com</text>
+<rect x="282" y="483" width="196" height="26" rx="13" fill="#0d1117" stroke="#8a4f1c"/><text x="380" y="500" class="mono" font-size="12" text-anchor="middle">t3.my-domain.com</text>
+<rect x="282" y="515" width="196" height="26" rx="13" fill="#0d1117" stroke="#8a4f1c"/><text x="380" y="532" class="mono" font-size="12" text-anchor="middle">code.my-domain.com</text>
+
+<!-- tunnels -->
+<line x1="490" y1="145" x2="600" y2="145" stroke="#4493f8" stroke-opacity="0.18" stroke-width="12" stroke-linecap="round"/><line x1="492" y1="145" x2="592" y2="145" stroke="#4493f8" stroke-width="2" marker-end="url(#a)"/><text x="545" y="131" font-size="11" fill="#9198a1" text-anchor="middle">tunnel</text>
+<line x1="490" y1="335" x2="600" y2="335" stroke="#4493f8" stroke-opacity="0.18" stroke-width="12" stroke-linecap="round"/><line x1="492" y1="335" x2="592" y2="335" stroke="#4493f8" stroke-width="2" marker-end="url(#a)"/><text x="545" y="321" font-size="11" fill="#9198a1" text-anchor="middle">tunnel</text>
+<line x1="490" y1="510" x2="600" y2="510" stroke="#4493f8" stroke-opacity="0.18" stroke-width="12" stroke-linecap="round"/><line x1="492" y1="510" x2="592" y2="510" stroke="#4493f8" stroke-width="2" marker-end="url(#a)"/><text x="545" y="496" font-size="11" fill="#9198a1" text-anchor="middle">tunnel</text>
+
+<!-- core -->
+<rect x="600" y="80" width="330" height="130" rx="12" fill="#151b23" stroke="#3d444d"/><text x="624" y="110" font-size="17" font-weight="600">Core</text><text x="906" y="110" font-size="12" fill="#9198a1" text-anchor="end">machine A</text>
+<text x="624" y="128" font-size="13" fill="#9198a1">dashboard · login · users</text>
+<rect x="624" y="152" width="180" height="30" rx="8" fill="#0d1117" stroke="#3d444d"/><g transform="translate(634,162)" fill="#9198a1"><rect x="0" y="5" width="5" height="5" rx="1"/><rect x="6" y="5" width="5" height="5" rx="1"/><rect x="12" y="5" width="5" height="5" rx="1"/><rect x="6" y="-1" width="5" height="5" rx="1"/></g><text x="658" y="172"  font-size="13">your containers</text>
+
+<!-- edge -->
+<rect x="600" y="260" width="330" height="130" rx="12" fill="#151b23" stroke="#3d444d"/><text x="624" y="290" font-size="17" font-weight="600">Edge</text><text x="906" y="290" font-size="12" fill="#9198a1" text-anchor="end">machine B</text>
+<rect x="624" y="300" width="120" height="30" rx="8" fill="#0d1117" stroke="#3d444d"/><g transform="translate(634,310)" fill="#9198a1"><rect x="0" y="5" width="5" height="5" rx="1"/><rect x="6" y="5" width="5" height="5" rx="1"/><rect x="12" y="5" width="5" height="5" rx="1"/><rect x="6" y="-1" width="5" height="5" rx="1"/></g><text x="658" y="320"  font-size="13">llumen</text>
+<text x="756" y="320" class="mono" font-size="12" fill="#9198a1">waymark.host=llumen</text>
+<text x="624" y="362" class="mono" font-size="12" fill="#4493f8">→ llumen.my-domain.com</text>
+
+<!-- devkit -->
+<rect x="600" y="460" width="330" height="100" rx="12" fill="#151b23" stroke="#3d444d"/><text x="624" y="490" font-size="17" font-weight="600">Devkit</text><text x="906" y="490" font-size="12" fill="#9198a1" text-anchor="end">laptop</text>
+<rect x="624" y="508" width="130" height="30" rx="8" fill="#0d1117" stroke="#3d444d"/><g transform="translate(634,518)" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1L6 5.5L1 10"/><line x1="9" y1="11" x2="16" y2="11"/></g><text x="658" y="528"  font-size="13">t3 code</text>
+<rect x="764" y="508" width="142" height="30" rx="8" fill="#0d1117" stroke="#3d444d"/><g transform="translate(774,518)" fill="none" stroke="#9198a1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1L6 5.5L1 10"/><line x1="9" y1="11" x2="16" y2="11"/></g><text x="798" y="528"  font-size="13">code-server</text>
+
+<!-- sign-in checks to core -->
+<path d="M930 510H958V145H934" fill="none" stroke="#6e7681" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#c)"/>
+<path d="M930 335H958" fill="none" stroke="#6e7681" stroke-width="1.5" stroke-dasharray="5 4"/>
+<text transform="translate(974,327) rotate(90)" font-size="12" fill="#9198a1" text-anchor="middle">who is this user?</text>
+
+<!-- footer -->
+<text x="500" y="604" font-size="13" fill="#9198a1" text-anchor="middle">Every machine dials out to Cloudflare. No inbound ports, no public IP.</text>
+</svg>
