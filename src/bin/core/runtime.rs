@@ -207,7 +207,7 @@ where
         },
     )
     .map_err(io::Error::other)?;
-    let management = dashboard::router(core.clone());
+    let management = dashboard::router(core.clone(), &config.dashboard_dir)?;
     let router = tunnel_router(config.core.hostname.clone(), management, proxy.router());
     let docker =
         waymark::docker::DockerSource::new(config.docker.clone()).map_err(io::Error::other)?;

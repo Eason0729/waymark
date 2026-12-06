@@ -33,7 +33,6 @@ reqwest.workspace = true
 # Enable a Rustls crypto provider for tokio-tungstenite's TLS connector.
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
-rust-embed-for-web = { workspace = true, features = ["always-embed"] }
 rustix.workspace = true
 sea-orm.workspace = true
 sea-orm-migration.workspace = true
@@ -107,7 +106,6 @@ prost-types = "0.14"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "query", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
-rust-embed-for-web = { version = "11.4.1", default-features = false }
 rustix = { version = "1", features = ["process", "fs"] }
 rcgen = "0.13.2"
 sha2 = "0.10"

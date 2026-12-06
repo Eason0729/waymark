@@ -32,6 +32,9 @@ fn directory() -> tempfile::TempDir {
         .unwrap()
 }
 fn settings(path: &Path) -> Config {
+    let dashboard = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/core-start/dashboard");
+    std::fs::create_dir_all(&dashboard).unwrap();
+    std::fs::write(dashboard.join("index.html"), "<html>dashboard</html>").unwrap();
     let args = config::command()
         .try_get_matches_from([
             "core",
@@ -48,6 +51,8 @@ fn settings(path: &Path) -> Config {
             &data_encoding::BASE64.encode(&[42; 32]),
             "--state-dir",
             path.to_str().unwrap(),
+            "--dashboard-dir",
+            dashboard.to_str().unwrap(),
             "--docker-socket",
             path.join("missing-docker.sock").to_str().unwrap(),
         ])

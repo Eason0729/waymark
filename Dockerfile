@@ -51,7 +51,8 @@ RUN --mount=type=cache,target=/build/target,sharing=locked \
     && pnpm --dir dashboard build \
     && cargo build --release --locked --target "$(cat /rust-target)" \
         --bin core \
-    && cp "/build/target/$(cat /rust-target)/release/core" /build/core
+    && cp "/build/target/$(cat /rust-target)/release/core" /build/core \
+    && cp -r /build/target/dashboard/dist /build/dashboard-dist
 
 FROM build AS edge-build
 RUN --mount=type=cache,target=/build/target,sharing=locked \
@@ -73,6 +74,8 @@ ENTRYPOINT ["/usr/local/bin/edge"]
 CMD ["start"]
 
 FROM runtime AS core
+ENV WAYMARK_DASHBOARD_DIR=/usr/share/waymark/dashboard
+COPY --from=core-build /build/dashboard-dist /usr/share/waymark/dashboard
 COPY --from=core-build /build/core /usr/local/bin/core
 ENTRYPOINT ["/usr/local/bin/core"]
 CMD ["start"]

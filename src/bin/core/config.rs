@@ -1,6 +1,9 @@
 //! Deployment settings are environment variables; help derives from the same defaults.
 use clap::{Arg, ArgMatches, Command, value_parser};
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 use waymark::management::{CoreConfig, authentication::EncryptionKey};
 use zeroize::Zeroizing;
 
@@ -10,6 +13,7 @@ pub(crate) struct Config {
     pub zone_id: String,
     pub api_token: Zeroizing<String>,
     pub state_dir: PathBuf,
+    pub dashboard_dir: PathBuf,
     pub socket: Option<PathBuf>,
     pub docker: waymark::docker::DockerConfig,
     /// `None` reads or creates `encryption.key` in the state directory.
@@ -19,6 +23,10 @@ pub(crate) struct Config {
 const STATE_DIR_HELP: &str = "Persistent directory (default: <workspace>/target/waymark/core)";
 #[cfg(not(feature = "development"))]
 const STATE_DIR_HELP: &str = "Persistent directory";
+#[cfg(feature = "development")]
+const DASHBOARD_DIR_HELP: &str = "Dashboard build (default: <workspace>/target/dashboard/dist)";
+#[cfg(not(feature = "development"))]
+const DASHBOARD_DIR_HELP: &str = "Dashboard build";
 fn setting(name: &str, env: &str, help: &str) -> Arg {
     Arg::new(name.to_owned())
         .long(name.to_owned())
@@ -35,6 +43,7 @@ pub(crate) fn command() -> Command {
         .arg(setting("api-token", "WAYMARK_CLOUDFLARE_API_TOKEN", "Cloudflare API token").required(true))
         .arg(setting("encryption-key", "WAYMARK_ENCRYPTION_KEY", "Base64-encoded 32-byte encryption key (default: <state-dir>/encryption.key, created on first start)"))
         .arg(setting("state-dir", "WAYMARK_STATE_DIR", STATE_DIR_HELP).value_parser(value_parser!(PathBuf)))
+        .arg(setting("dashboard-dir", "WAYMARK_DASHBOARD_DIR", DASHBOARD_DIR_HELP).value_parser(value_parser!(PathBuf)))
         .arg(setting("socket", "WAYMARK_SOCKET", "Private Unix socket (default: <state-dir>/core.sock)").value_parser(value_parser!(PathBuf)))
         .arg(setting("docker-socket", "WAYMARK_DOCKER_SOCKET", "Docker socket").default_value("/var/run/docker.sock").value_parser(value_parser!(PathBuf)))
         .arg(setting("log", "WAYMARK_LOG", "Tracing filter").default_value("warn,core=info,waymark::management=info,waymark::proxy=info,waymark::interconnect=info,waymark::docker=info,cloudflared=info"));
@@ -59,6 +68,7 @@ impl Config {
         let (account_id, zone_id) = cloudflare_ids(args)?;
         let encryption_key = encryption_key(args)?;
         let state_dir = state_dir(args)?;
+        let dashboard_dir = dashboard_dir(args)?;
         let api_token = Zeroizing::new(text(args, "api-token"));
         if api_token.is_empty() {
             return Err(io::Error::other("WAYMARK_CLOUDFLARE_API_TOKEN is required"));
@@ -69,6 +79,7 @@ impl Config {
             zone_id,
             api_token,
             state_dir,
+            dashboard_dir,
             socket: args.get_one::<PathBuf>("socket").cloned(),
             docker: waymark::docker::DockerConfig {
                 socket_path: args.get_one::<PathBuf>("docker-socket").unwrap().clone(),
@@ -143,4 +154,13 @@ fn state_dir(args: &ArgMatches) -> io::Result<PathBuf> {
         return Err(io::Error::other("WAYMARK_STATE_DIR must be absolute"));
     }
     Ok(state_dir)
+}
+fn dashboard_dir(args: &ArgMatches) -> io::Result<PathBuf> {
+    args.get_one::<PathBuf>("dashboard-dir")
+        .cloned()
+        .or_else(|| {
+            cfg!(feature = "development")
+                .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/dashboard/dist"))
+        })
+        .ok_or_else(|| io::Error::other("set WAYMARK_DASHBOARD_DIR to locate the dashboard build"))
 }

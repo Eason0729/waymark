@@ -48,6 +48,9 @@ async fn environment_only_start_uses_unix_and_sigterm_releases_state() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let directory = directory();
     let state = directory.path().join("state");
+    let dashboard = directory.path().join("dashboard");
+    std::fs::create_dir(&dashboard).unwrap();
+    std::fs::write(dashboard.join("index.html"), "<html>dashboard</html>").unwrap();
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = proxy.local_addr().unwrap();
     // Deny CONNECT locally so this command test never reaches Cloudflare or changes DNS.
@@ -76,6 +79,7 @@ async fn environment_only_start_uses_unix_and_sigterm_releases_state() {
             data_encoding::BASE64.encode(&[42; 32]),
         )
         .env("WAYMARK_STATE_DIR", &state)
+        .env("WAYMARK_DASHBOARD_DIR", &dashboard)
         .env(
             "WAYMARK_DOCKER_SOCKET",
             directory.path().join("missing.sock"),
