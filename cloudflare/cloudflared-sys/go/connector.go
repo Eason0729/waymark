@@ -9,11 +9,13 @@ import (
 	"net/url"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cloudflare/cloudflared/client"
 	"github.com/cloudflare/cloudflared/config"
 	"github.com/cloudflare/cloudflared/connection"
+	cfdcrypto "github.com/cloudflare/cloudflared/crypto"
 	"github.com/cloudflare/cloudflared/edgediscovery/allregions"
 	"github.com/cloudflare/cloudflared/features"
 	"github.com/cloudflare/cloudflared/ingress"
@@ -126,6 +128,8 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 	if err != nil {
 		return failure(failureProtocol, err)
 	}
+	tlsFallback := &guardedNotifier{notify: notify}
+	defer tlsFallback.close()
 	tlsConfigs := make(map[connection.Protocol]*tls.Config)
 	for _, p := range connection.ProtocolList {
 		settings := p.TLSSettings()
@@ -134,6 +138,7 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 			return failure(failureTLS, err)
 		}
 		tlsConfig.NextProtos = settings.NextProtos
+		attachTLSFallbackWarning(tlsConfig, tlsFallback.send)
 		tlsConfigs[p] = tlsConfig
 	}
 	region := cfg.credentials.Endpoint
@@ -195,4 +200,47 @@ func newOrchestrator(ctx context.Context, service string, log *zerolog.Logger) (
 		return nil, nil, failure(failureOrchestrator, err)
 	}
 	return orchestrator, dialer, nil
+}
+
+type guardedNotifier struct {
+	mu     sync.RWMutex
+	closed bool
+	notify statusFunc
+}
+
+func (g *guardedNotifier) send(status, detail uint32) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if !g.closed {
+		g.notify(status, detail)
+	}
+}
+
+func (g *guardedNotifier) close() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+}
+
+func isPostQuantumCurve(id tls.CurveID) bool {
+	return id == tls.X25519MLKEM768 || id == cfdcrypto.P256Kyber768Draft00
+}
+
+func packTLSFallback(version uint16, curve tls.CurveID) uint32 {
+	return (uint32(version) << 16) | uint32(curve)
+}
+
+func attachTLSFallbackWarning(tlsConfig *tls.Config, notify statusFunc) {
+	previous := tlsConfig.VerifyConnection
+	tlsConfig.VerifyConnection = func(cs tls.ConnectionState) error {
+		if previous != nil {
+			if err := previous(cs); err != nil {
+				return err
+			}
+		}
+		if cs.Version < tls.VersionTLS13 || !isPostQuantumCurve(cs.CurveID) {
+			notify(statusTLSFallback, packTLSFallback(cs.Version, cs.CurveID))
+		}
+		return nil
+	}
 }

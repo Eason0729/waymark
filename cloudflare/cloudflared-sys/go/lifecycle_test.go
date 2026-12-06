@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/cloudflare/cloudflared/connection"
+	cfdcrypto "github.com/cloudflare/cloudflared/crypto"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 )
@@ -150,4 +153,82 @@ func TestObserverCloseWaitsForCallback(t *testing.T) {
 		t.Fatal("observer Close did not complete")
 	}
 	observer.Close() // Idempotent; no remaining dispatcher can invoke the sink.
+}
+
+func TestTLSFallbackWarningAllowsAndReportsClassicalConnections(t *testing.T) {
+	type notice struct {
+		status uint32
+		detail uint32
+	}
+	var notices []notice
+	notifier := &guardedNotifier{
+		notify: func(status, detail uint32) {
+			notices = append(notices, notice{status: status, detail: detail})
+		},
+	}
+	cfg := &tls.Config{}
+	attachTLSFallbackWarning(cfg, notifier.send)
+
+	// Post-quantum TLS 1.3 handshakes do not warn.
+	for _, curve := range []tls.CurveID{tls.X25519MLKEM768, cfdcrypto.P256Kyber768Draft00} {
+		if err := cfg.VerifyConnection(tls.ConnectionState{
+			Version: tls.VersionTLS13,
+			CurveID: curve,
+		}); err != nil {
+			t.Fatalf("unexpected error for PQ curve %v: %v", curve, err)
+		}
+	}
+	if len(notices) != 0 {
+		t.Fatalf("unexpected fallback notices for PQ handshakes: %v", notices)
+	}
+
+	// Classical fallback is allowed and reported.
+	if err := cfg.VerifyConnection(tls.ConnectionState{
+		Version: tls.VersionTLS13,
+		CurveID: tls.CurveP256,
+	}); err != nil {
+		t.Fatalf("classical fallback should be allowed: %v", err)
+	}
+	if err := cfg.VerifyConnection(tls.ConnectionState{
+		Version: tls.VersionTLS12,
+		CurveID: tls.X25519,
+	}); err != nil {
+		t.Fatalf("TLS 1.2 fallback should be allowed: %v", err)
+	}
+	expected := []notice{
+		{status: statusTLSFallback, detail: packTLSFallback(tls.VersionTLS13, tls.CurveP256)},
+		{status: statusTLSFallback, detail: packTLSFallback(tls.VersionTLS12, tls.X25519)},
+	}
+	if len(notices) != len(expected) || notices[0] != expected[0] || notices[1] != expected[1] {
+		t.Fatalf("got notices %v, want %v", notices, expected)
+	}
+
+	// Closing the notifier stops further callbacks.
+	notifier.close()
+	if err := cfg.VerifyConnection(tls.ConnectionState{
+		Version: tls.VersionTLS13,
+		CurveID: tls.CurveP256,
+	}); err != nil {
+		t.Fatalf("closed notifier should still allow fallback: %v", err)
+	}
+	if len(notices) != len(expected) {
+		t.Fatalf("closed notifier still emitted a callback: %v", notices)
+	}
+
+	// Existing VerifyConnection failures are preserved without emitting fallback warnings.
+	sentinel := errors.New("verify failed")
+	called := false
+	strictCfg := &tls.Config{
+		VerifyConnection: func(tls.ConnectionState) error { return sentinel },
+	}
+	attachTLSFallbackWarning(strictCfg, func(uint32, uint32) { called = true })
+	if !errors.Is(strictCfg.VerifyConnection(tls.ConnectionState{
+		Version: tls.VersionTLS13,
+		CurveID: tls.CurveP256,
+	}), sentinel) {
+		t.Fatal("existing VerifyConnection error was not preserved")
+	}
+	if called {
+		t.Fatal("fallback warning fired despite VerifyConnection failure")
+	}
 }

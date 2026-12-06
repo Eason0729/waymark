@@ -14,6 +14,7 @@ const (
 	statusDisconnected
 	statusStopped
 	statusFailed
+	statusTLSFallback
 )
 
 // connectorRun owns cancellation and completion for one native connector execution.

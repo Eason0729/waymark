@@ -22,8 +22,10 @@
 #define WM_DISCONNECTED 2
 #define WM_STOPPED 3
 #define WM_FAILED 4
+#define WM_TLS_FALLBACK 5
 
-/** Receives connector status and the established provider-connection count.
+/** Receives connector status and a status-specific value (established provider-connection count,
+ * or (tls_version << 16) | curve_id when status is WM_TLS_FALLBACK).
  * Context storage remains owned by the caller until wm_tunnel_wait returns. */
 typedef void (*wm_status_callback)(uintptr_t context, uint32_t status, uint32_t connections);
 

@@ -80,6 +80,7 @@ fn failure_stage(stage: u32) -> ConnectorFailureStage {
 pub struct Connector {
     cancel: CancellationToken,
     events: watch::Receiver<ConnectorEvent>,
+    tls_fallback: watch::Receiver<Option<(u16, u16)>>,
     completion: watch::Receiver<Option<Result<(), ConnectorError>>>,
 }
 
@@ -94,11 +95,16 @@ impl Drop for StopOnDrop {
     }
 }
 
-struct CallbackSender(*mut watch::Sender<ConnectorEvent>);
+struct CallbackState {
+    events: watch::Sender<ConnectorEvent>,
+    tls_fallback: watch::Sender<Option<(u16, u16)>>,
+}
 
-// SAFETY: `watch::Sender<ConnectorEvent>` is `Send + Sync`, and ownership of the
-// allocation moves exclusively to the completion thread which drops it only after
-// `wm_tunnel_wait` guarantees no further callbacks can run.
+struct CallbackSender(*mut CallbackState);
+
+// SAFETY: `CallbackState` contains only `watch::Sender`s which are `Send + Sync`, and
+// ownership of the allocation moves exclusively to the completion thread which drops it
+// only after `wm_tunnel_wait` guarantees no further callbacks can run.
 unsafe impl Send for CallbackSender {}
 
 impl Drop for CallbackSender {
@@ -108,21 +114,29 @@ impl Drop for CallbackSender {
     }
 }
 
-unsafe extern "C" fn status(context: usize, native: u32, connections: u32) {
+unsafe extern "C" fn status(context: usize, native: u32, detail: u32) {
     // The callback runs only library code. Abort on an unexpected panic rather
     // than unwinding through C/Go or silently losing the connector's state.
     if std::panic::catch_unwind(|| {
         // SAFETY: The completion thread owns this allocation, created with `Box::into_raw`
         // before start and dropped only after `wm_tunnel_wait` reports callback quiescence.
-        let sender = unsafe { &*(context as *const watch::Sender<ConnectorEvent>) };
+        let state = unsafe { &*(context as *const CallbackState) };
+        if native == sys::WM_TLS_FALLBACK {
+            let version = (detail >> 16) as u16;
+            let curve_id = (detail & 0xffff) as u16;
+            state.tls_fallback.send_replace(Some((version, curve_id)));
+            return;
+        }
         let event = match native {
             sys::WM_CONNECTING => ConnectorEvent::Connecting,
-            sys::WM_CONNECTED => ConnectorEvent::Connected { connections },
+            sys::WM_CONNECTED => ConnectorEvent::Connected {
+                connections: detail,
+            },
             sys::WM_DISCONNECTED => ConnectorEvent::Disconnected,
             sys::WM_STOPPED => ConnectorEvent::Stopped,
             _ => ConnectorEvent::Failed,
         };
-        sender.send_replace(event);
+        state.events.send_replace(event);
     })
     .is_err()
     {
@@ -150,7 +164,11 @@ impl Connector {
         let token = CString::new(config.token).map_err(|_| ConnectorError::InvalidString)?;
         let service = CString::new(config.service).map_err(|_| ConnectorError::InvalidString)?;
         let (event_sender, events) = watch::channel(ConnectorEvent::Connecting);
-        let callback_ptr = Box::into_raw(Box::new(event_sender));
+        let (tls_fallback_sender, tls_fallback) = watch::channel(None);
+        let callback_ptr = Box::into_raw(Box::new(CallbackState {
+            events: event_sender,
+            tls_fallback: tls_fallback_sender,
+        }));
         let context = callback_ptr as usize;
         let callback_data = CallbackSender(callback_ptr);
         let (completion_sender, completion) = watch::channel(None);
@@ -213,6 +231,7 @@ impl Connector {
         Ok(Self {
             cancel,
             events,
+            tls_fallback,
             completion,
         })
     }
@@ -240,7 +259,9 @@ impl Connector {
     /// Log connection changes until the connector completes, or shut it down when `stop` fires.
     pub async fn run(mut self, stop: &CancellationToken) -> Result<(), ConnectorError> {
         let mut events = self.subscribe();
+        let mut tls_fallback = self.tls_fallback.clone();
         let mut events_open = true;
+        let mut tls_fallback_open = true;
         loop {
             tokio::select! {
                 biased;
@@ -250,6 +271,19 @@ impl Connector {
                         tracing::error!(%error, "Cloudflare tunnel connector failed");
                     }
                     return result;
+                }
+                changed = tls_fallback.changed(), if tls_fallback_open => {
+                    if changed.is_err() {
+                        tls_fallback_open = false;
+                        continue;
+                    }
+                    if let Some((version, curve_id)) = *tls_fallback.borrow_and_update() {
+                        tracing::warn!(
+                            tls_version = %tls_version_label(version),
+                            curve = %curve_label(curve_id),
+                            "Cloudflare tunnel fell back to classical TLS key exchange"
+                        );
+                    }
                 }
                 changed = events.changed(), if events_open => {
                     if changed.is_err() {
@@ -268,6 +302,24 @@ impl Connector {
                 }
             }
         }
+    }
+}
+
+fn tls_version_label(version: u16) -> String {
+    match version {
+        0x0303 => "TLSv1.2".into(),
+        0x0304 => "TLSv1.3".into(),
+        other => format!("0x{other:04x}"),
+    }
+}
+
+fn curve_label(curve_id: u16) -> String {
+    match curve_id {
+        0x0017 => "CurveP256".into(),
+        0x0018 => "CurveP384".into(),
+        0x0019 => "CurveP521".into(),
+        0x001d => "X25519".into(),
+        other => format!("0x{other:04x}"),
     }
 }
 
