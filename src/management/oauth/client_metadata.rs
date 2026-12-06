@@ -2,10 +2,9 @@
 use super::{OAuthClientMetadata, validation::client_url};
 use crate::management::error::{Error, Result};
 use futures_util::StreamExt;
-use rustls_platform_verifier::BuilderVerifierExt;
 use std::{
     net::{IpAddr, SocketAddr},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
     time::Duration,
 };
 use tokio::sync::Semaphore;
@@ -18,14 +17,7 @@ fn client_tls() -> Result<rustls::ClientConfig> {
     if let Some(config) = TLS_CONFIG.get() {
         return Ok(config.clone());
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(unavailable)?
-    .with_platform_verifier()
-    .map_err(unavailable)?
-    .with_no_client_auth();
+    let config = crate::tls::prefer_pq_client_config().map_err(unavailable)?;
     Ok(TLS_CONFIG.get_or_init(|| config).clone())
 }
 
