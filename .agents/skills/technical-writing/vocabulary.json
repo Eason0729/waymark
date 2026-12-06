@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "concept": "user enrollment",
+      "preferred_term": "enrollment",
+      "meaning": "An administrator adds a user account, or a user sets up an authentication factor such as TOTP.",
+      "language": "en",
+      "scope": "waymark",
+      "reason": "Agents confuse enrollment with registration; registration names OAuth client registration.",
+      "alternatives": [
+        "registration",
+        "sign-up"
+      ],
+      "sources": [
+        {
+          "kind": "user-feedback",
+          "reference": "AGENTS.md: Common mistake; feature-map.md: Dashboard"
+        }
+      ]
+    },
+    {
+      "concept": "OAuth dynamic client registration",
+      "preferred_term": "client registration",
+      "meaning": "An OAuth client sends its metadata to Core and receives a client ID.",
+      "language": "en",
+      "scope": "waymark",
+      "reason": "Agents confuse registration with user enrollment.",
+      "alternatives": [
+        "client enrollment"
+      ],
+      "sources": [
+        {
+          "kind": "user-feedback",
+          "reference": "AGENTS.md: Common mistake"
+        },
+        {
+          "kind": "standard",
+          "reference": "https://www.rfc-editor.org/rfc/rfc7591",
+          "evidence": "exact-term",
+          "verified_on": "2026-12-06"
+        }
+      ]
+    }
+  ],
+  "unresolved": []
+}
