@@ -28,7 +28,7 @@ index aa716163..f8258539 100644
    const hashToken = (token: string) =>
      digest
 diff --git a/apps/server/src/server.ts b/apps/server/src/server.ts
-index 49166920..c4557faf 100644
+index cffb7dfe..c1385ac4 100644
 --- a/apps/server/src/server.ts
 +++ b/apps/server/src/server.ts
 @@ -25,6 +25,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -37,9 +37,9 @@ index 49166920..c4557faf 100644
  import * as Deferred from "effect/Deferred";
 +import * as Config from "effect/Config";
  import * as Effect from "effect/Effect";
+ import * as Exit from "effect/Exit";
  import * as Option from "effect/Option";
- import * as Ref from "effect/Ref";
-@@ -381,6 +382,8 @@ const layerHttpServer = Layer.unwrap(
+@@ -406,6 +407,8 @@ const layerHttpServer = Layer.unwrap(
    Effect.gen(function* () {
      const config = yield* ServerConfig.ServerConfig;
      const migrationProgress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
@@ -48,7 +48,7 @@ index 49166920..c4557faf 100644
      // Before binding: a host the policy does not allow must never listen, not even briefly.
      const policy = yield* ManagedPolicy.ManagedPolicy;
      const bindHost = yield* ManagedLimits.checkServerReachability(policy, {
-@@ -403,8 +406,7 @@ const layerHttpServer = Layer.unwrap(
+@@ -430,8 +433,7 @@ const layerHttpServer = Layer.unwrap(
          return server;
        },
        {

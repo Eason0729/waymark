@@ -1,8 +1,8 @@
 diff --git a/apps/server/src/auth/EnvironmentAuth.ts b/apps/server/src/auth/EnvironmentAuth.ts
-index 658e5787..072441f2 100644
+index 888a9a6b..fc052e90 100644
 --- a/apps/server/src/auth/EnvironmentAuth.ts
 +++ b/apps/server/src/auth/EnvironmentAuth.ts
-@@ -60,6 +60,7 @@ import { requestUrl } from "../requestUrl.ts";
+@@ -62,6 +62,7 @@ import { requestUrl } from "../requestUrl.ts";
  
  const DEFAULT_SESSION_SUBJECT = "cli-issued-session";
  export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstrap";
@@ -10,7 +10,7 @@ index 658e5787..072441f2 100644
  /** Sessions and pairing links T3 Connect minted for a device signed in to the linked account. */
  export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
  
-@@ -881,11 +882,35 @@ export const make = Effect.gen(function* () {
+@@ -916,11 +917,35 @@ export const make = Effect.gen(function* () {
      ...config.devAllowedOrigins,
    ]);
  
