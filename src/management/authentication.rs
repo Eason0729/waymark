@@ -40,7 +40,7 @@ impl Default for AuthenticationPolicy {
             challenge_lifetime: Duration::from_secs(300),
             totp_enrollment_lifetime: Duration::from_secs(600),
             installation_lifetime: Duration::from_secs(600),
-            oauth_access_token_lifetime: Duration::from_secs(3600),
+            oauth_access_token_lifetime: Duration::from_secs(90 * 86400),
             challenge_attempts: 5,
             recovery_code_count: 10,
             maximum_records: 10000,

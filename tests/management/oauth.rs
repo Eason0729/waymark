@@ -526,6 +526,7 @@ async fn token_endpoint_redeems_a_code_without_fetching_the_client_document() {
     let (status, body) = exchange(&authorization.client_id, Some(&verifier)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["token_type"], "Bearer");
+    assert_eq!(body["expires_in"], 90 * 86400);
     let token = body["access_token"].as_str().unwrap();
     let consent_details = f
         .core
