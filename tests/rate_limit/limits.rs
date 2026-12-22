@@ -119,6 +119,26 @@ fn forwarded_ip_is_only_trusted_on_a_tunnel_connection() {
         Some("203.0.113.9".parse().unwrap())
     );
 }
+#[test]
+fn addresses_of_one_ipv6_64_share_a_limit() {
+    for (address, limited) in [
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::"),
+        ("2001:db8:1:2:ffff::1", "2001:db8:1:2::"),
+        ("2001:db8:1:3::1", "2001:db8:1:3::"),
+        ("::ffff:192.0.2.1", "192.0.2.1"),
+    ] {
+        let mut request = http::Request::new(());
+        let peer = std::net::SocketAddr::new(address.parse().unwrap(), 1234);
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        assert_eq!(
+            waymark::rate_limit::client_ip(&request),
+            Some(limited.parse().unwrap()),
+            "{address}"
+        );
+    }
+}
 
 /// Requests admitted from `ip` before the first refusal.
 fn admitted(limiter: &RateLimiter, ip: IpAddr, traffic: Traffic) -> u64 {
