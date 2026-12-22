@@ -86,6 +86,15 @@ test('a member cannot approve; missing requests are reported', async ({ page }) 
 	await expect(page.getByRole('button', { name: 'Approve installation' })).toHaveCount(0);
 });
 
+test('an error page from outside Core shows its status', async ({ page }) => {
+	await page.route('**/web/me', (route) =>
+		route.fulfill({ status: 502, contentType: 'text/html', body: '<h1>Bad gateway</h1>' })
+	);
+	await page.goto('/');
+	await expect(page.getByRole('heading', { name: '502' })).toBeVisible();
+	await expect(page.getByText('The request could not be completed')).toBeVisible();
+});
+
 test('rejects invalid passwords and external return URLs', async ({ page }) => {
 	await page.goto('/login');
 	await login(page, 'admin', 'wrong password');

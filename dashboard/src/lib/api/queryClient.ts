@@ -1,4 +1,4 @@
-import { redirect } from '@sveltejs/kit';
+import { error, redirect } from '@sveltejs/kit';
 import {
 	MutationCache,
 	QueryCache,
@@ -6,8 +6,8 @@ import {
 	type FetchQueryOptions,
 	type QueryKey
 } from '@tanstack/svelte-query';
-import { loginUrl, type User } from './client';
-import { goToSignIn, sessionExpired } from './errors';
+import { ApiError, loginUrl, type User } from './client';
+import { goToSignIn, message, sessionExpired } from './errors';
 import { meQuery } from './queries';
 
 export const queryClient = new QueryClient({
@@ -36,9 +36,9 @@ export const queryClient = new QueryClient({
 export async function requireUser(url: URL): Promise<User> {
 	try {
 		return await queryClient.ensureQueryData({ ...meQuery(), revalidateIfStale: true });
-	} catch (error) {
-		if (sessionExpired(error)) redirect(302, loginUrl(url));
-		throw error;
+	} catch (cause) {
+		if (sessionExpired(cause)) redirect(302, loginUrl(url));
+		error(cause instanceof ApiError ? cause.status : 503, message(cause));
 	}
 }
 
