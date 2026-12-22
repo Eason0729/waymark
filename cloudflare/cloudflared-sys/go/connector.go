@@ -32,6 +32,10 @@ import (
 const reportedVersion = "2026.10.3"
 const gracePeriod = 3 * time.Second
 
+// Waymark only proxies HTTP and WebSockets; HTTP/2 over TCP avoids UDP/QUIC policing while
+// keeping 4 HA connections and post-quantum TLS 1.3.
+const tunnelProtocol = "http2"
+
 // connectorConfig holds decoded tunnel credentials and the local ingress service value.
 type connectorConfig struct {
 	credentials connection.Credentials
@@ -124,7 +128,7 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 		return err
 	}
 	dns := origins.NewDNSResolverService(origins.NewDNSDialer(), &log, origins.NewMetrics(prometheus.NewRegistry()))
-	protocol, err := connection.NewProtocolSelector("auto", &log)
+	protocol, err := connection.NewProtocolSelector(tunnelProtocol, &log)
 	if err != nil {
 		return failure(failureProtocol, err)
 	}
@@ -149,9 +153,7 @@ func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc
 		NamedTunnel:      &connection.TunnelProperties{Credentials: cfg.credentials},
 		ProtocolSelector: protocol, EdgeTLSConfigs: tlsConfigs,
 		RPCTimeout: 5 * time.Second, WriteStreamTimeout: 30 * time.Second,
-		QUICConnectionLevelFlowControlLimit: 30 * 1024 * 1024,
-		QUICStreamLevelFlowControlLimit:     6 * 1024 * 1024,
-		NoPrechecks:                         true, OriginDNSService: dns, OriginDialerService: dialer,
+		NoPrechecks: true, OriginDNSService: dns, OriginDialerService: dialer,
 	}
 	gracefulShutdown := requestGracefulShutdown(ctx, daemonCtx, stopDaemon, gracePeriod)
 	err = supervisor.StartTunnelDaemon(daemonCtx, tunnelConfig, orchestrator, signal.New(make(chan struct{})), gracefulShutdown)

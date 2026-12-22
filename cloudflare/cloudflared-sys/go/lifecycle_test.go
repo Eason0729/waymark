@@ -239,6 +239,20 @@ func TestTLSFallbackWarningAllowsAndReportsClassicalConnections(t *testing.T) {
 	}
 }
 
+func TestTunnelProtocolUsesHTTP2WithoutFallback(t *testing.T) {
+	log := zerolog.Nop()
+	selector, err := connection.NewProtocolSelector(tunnelProtocol, &log)
+	if err != nil {
+		t.Fatalf("NewProtocolSelector(%q): %v", tunnelProtocol, err)
+	}
+	if selector.Current() != connection.HTTP2 {
+		t.Fatalf("got protocol %v, want %v", selector.Current(), connection.HTTP2)
+	}
+	if _, hasFallback := selector.Fallback(); hasFallback {
+		t.Fatal("expected HTTP/2 protocol without fallback")
+	}
+}
+
 func TestHTTP2WebsocketOverUnixOrigin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
