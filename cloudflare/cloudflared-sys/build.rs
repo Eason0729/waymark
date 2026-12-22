@@ -65,7 +65,7 @@ fn main() {
     let build = BuildEnvironment::from_cargo();
     fs::create_dir_all(build.out.join("tmp")).expect("create build-local temporary directory");
     let staged = stage_cloudflared_module(&build);
-    patch_observer(&build, &staged);
+    patch_cloudflared(&build, &staged);
     let modfile = write_staged_modfile(&build, &staged);
     if env::var_os("WAYMARK_GO_TEST").is_some() {
         test_go_connector(&build, &modfile);
@@ -80,6 +80,7 @@ fn declare_rerun_triggers() {
         "include/waymark_cloudflared.h",
         "go",
         "patches/observer.patch",
+        "patches/http2_websocket_url.patch",
     ] {
         println!("cargo:rerun-if-changed={input}");
     }
@@ -139,10 +140,36 @@ fn stage_cloudflared_module(build: &BuildEnvironment) -> PathBuf {
     staged
 }
 
-/// Apply the observer lifetime patch to the staged module.
-fn patch_observer(build: &BuildEnvironment, staged: &Path) {
-    let source = staged.join("connection/observer.go");
-    let patched = build.out.join("observer.go");
+/// Apply Waymark's patches to the staged cloudflared module.
+fn patch_cloudflared(build: &BuildEnvironment, staged: &Path) {
+    apply_patch(
+        build,
+        staged,
+        "connection/observer.go",
+        "patches/observer.patch",
+        "observer.go",
+        "apply pinned observer lifetime patch",
+    );
+    apply_patch(
+        build,
+        staged,
+        "connection/http2.go",
+        "patches/http2_websocket_url.patch",
+        "http2.go",
+        "apply HTTP/2 WebSocket URL patch",
+    );
+}
+
+fn apply_patch(
+    build: &BuildEnvironment,
+    staged: &Path,
+    target_relpath: &str,
+    patch_relpath: &str,
+    scratch_name: &str,
+    operation: &str,
+) {
+    let source = staged.join(target_relpath);
+    let patched = build.out.join(scratch_name);
     run(
         Command::new("patch")
             .env("TMPDIR", build.out.join("tmp"))
@@ -150,10 +177,10 @@ fn patch_observer(build: &BuildEnvironment, staged: &Path) {
             .arg("--output")
             .arg(&patched)
             .arg(&source)
-            .arg(build.root.join("patches/observer.patch")),
-        "apply pinned observer lifetime patch",
+            .arg(build.root.join(patch_relpath)),
+        operation,
     );
-    fs::copy(&patched, &source).expect("install observer lifetime patch");
+    fs::copy(&patched, &source).expect(operation);
 }
 
 /// Write a module file that replaces cloudflared with the staged copy, plus its lockfile.

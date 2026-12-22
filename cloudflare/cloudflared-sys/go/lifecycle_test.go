@@ -1,11 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -230,5 +236,98 @@ func TestTLSFallbackWarningAllowsAndReportsClassicalConnections(t *testing.T) {
 	}
 	if called {
 		t.Fatal("fallback warning fired despite VerifyConnection failure")
+	}
+}
+
+func TestHTTP2WebsocketOverUnixOrigin(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	t.Chdir(t.TempDir())
+	const sockPath = "origin.sock"
+	listener, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	defer listener.Close()
+
+	var observedHost string
+	var observedUpgrade string
+	serverDone := make(chan error, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			serverDone <- acceptErr
+			return
+		}
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		req, readErr := http.ReadRequest(reader)
+		if readErr != nil {
+			serverDone <- readErr
+			return
+		}
+		observedHost = req.Host
+		observedUpgrade = req.Header.Get("Upgrade")
+		_, writeErr := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		if writeErr != nil {
+			serverDone <- writeErr
+			return
+		}
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(reader, buf); err != nil {
+			serverDone <- err
+			return
+		}
+		_, writeErr = conn.Write(buf)
+		serverDone <- writeErr
+	}()
+
+	log := zerolog.Nop()
+	observer := connection.NewObserver(&log)
+	defer observer.Close()
+
+	orch, _, err := newOrchestrator(ctx, "unix:"+sockPath, &log)
+	if err != nil {
+		t.Fatalf("newOrchestrator: %v", err)
+	}
+	h2 := connection.NewHTTP2Connection(nil, orch, nil, observer, 0, nil, &log)
+
+	bodyReader, bodyWriter := io.Pipe()
+	serverErrCh := make(chan error, 1)
+	go func() {
+		_, _ = io.WriteString(bodyWriter, "ping")
+		err := <-serverDone
+		_ = bodyWriter.Close()
+		serverErrCh <- err
+	}()
+
+	req := (&http.Request{
+		Method: http.MethodGet,
+		Host:   "dashboard.example.test",
+		URL:    &url.URL{Path: "/interconnect"},
+		Header: http.Header{
+			connection.InternalUpgradeHeader: []string{connection.WebsocketUpgrade},
+		},
+		Body: bodyReader,
+	}).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	h2.ServeHTTP(rec, req)
+
+	if err := <-serverErrCh; err != nil {
+		t.Fatalf("unix origin server error: %v", err)
+	}
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got HTTP/2 response status %d, want %d", rec.Code, http.StatusOK)
+	}
+	if rec.Body.String() != "ping" {
+		t.Fatalf("got tunneled websocket payload %q, want %q", rec.Body.String(), "ping")
+	}
+	if observedHost != "dashboard.example.test" {
+		t.Fatalf("origin saw Host %q, want %q", observedHost, "dashboard.example.test")
+	}
+	if observedUpgrade != "websocket" {
+		t.Fatalf("origin saw Upgrade %q, want %q", observedUpgrade, "websocket")
 	}
 }
