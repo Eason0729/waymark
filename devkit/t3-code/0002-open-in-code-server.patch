@@ -1,16 +1,16 @@
 diff --git a/apps/web/src/components/chat/OpenInPicker.tsx b/apps/web/src/components/chat/OpenInPicker.tsx
-index ad8f0033..9fcb584c 100644
+index 42841a22..43ca3fc2 100644
 --- a/apps/web/src/components/chat/OpenInPicker.tsx
 +++ b/apps/web/src/components/chat/OpenInPicker.tsx
-@@ -1,7 +1,6 @@
+@@ -2,7 +2,6 @@ import { useAtomValue } from "@effect/atom-react";
  import { ThreadDetailsControl } from "./ThreadDetailsControl";
  import {
    AuthOrchestrationOperateScope,
 -  buildRemoteOpenUrl,
    EditorId,
    type EnvironmentId,
-   type ResolvedKeybindingsConfig,
-@@ -16,6 +15,7 @@ import { usePreferredEditor } from "../../editorPreferences";
+ } from "@t3tools/contracts";
+@@ -15,6 +14,7 @@ import { usePreferredEditor } from "../../editorPreferences";
  import { editorLabelForPlatform } from "../../editorLabels";
  import type { MessageResolver } from "../../i18n/messages";
  import {
@@ -18,16 +18,16 @@ index ad8f0033..9fcb584c 100644
    openRemoteEditorUrl,
    useRemoteCapableEditors,
    useRemoteOpenHint,
-@@ -106,7 +106,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+@@ -105,7 +105,7 @@ export const OpenInPicker = memo(function OpenInPicker({
    const isHostEditorDenied = remote.mode === "local-exec" && !canOperateHost;
    const canOpenEditor = remote.mode !== "remote-unavailable" && !isHostEditorDenied;
    const [menuOpen, setMenuOpen] = useComposerMenuState(isHostEditorDenied);
 -  const remoteCapableEditors = useRemoteCapableEditors();
 +  const remoteCapableEditors = useRemoteCapableEditors(remote);
    const [remoteHintSeen, markRemoteHintSeen] = useRemoteOpenHint();
-   const environmentLabel = useEnvironment(environmentId)?.label ?? null;
-   // Remote editors run on the viewing machine; only desktop can probe that PATH.
-@@ -121,7 +121,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+   const environmentLabel = useAtomValue(
+     environmentCatalog.catalogValueAtom,
+@@ -123,7 +123,7 @@ export const OpenInPicker = memo(function OpenInPicker({
      if (!editor || isEditorUnavailable(editor)) return false;
      if (remote.mode === "remote-unavailable") return false;
      if (remote.mode === "remote-links") {
@@ -36,7 +36,7 @@ index ad8f0033..9fcb584c 100644
          editor,
          ...remote.host,
          absolutePath: openInCwd,
-@@ -212,7 +212,7 @@ export const OpenInPicker = memo(function OpenInPicker({
+@@ -209,7 +209,7 @@ export const OpenInPicker = memo(function OpenInPicker({
                )}
              </MenuItem>
            ))}
@@ -46,7 +46,7 @@ index ad8f0033..9fcb584c 100644
                {environmentLabel !== null
                  ? gt`Opens over SSH. Needs your key on ${{ environment: environmentLabel }}`
 diff --git a/apps/web/src/components/chat/OpenInPickerShortcut.ts b/apps/web/src/components/chat/OpenInPickerShortcut.ts
-index a43ccdd1..7227f2b9 100644
+index 1f9d571a..eb3ab891 100644
 --- a/apps/web/src/components/chat/OpenInPickerShortcut.ts
 +++ b/apps/web/src/components/chat/OpenInPickerShortcut.ts
 @@ -1,5 +1,4 @@
@@ -56,7 +56,7 @@ index a43ccdd1..7227f2b9 100644
    type EnvironmentId,
    type ResolvedKeybindingsConfig,
 @@ -13,7 +12,12 @@ import { isOpenFavoriteEditorShortcut } from "../../keybindings";
- import { m } from "../../i18n/messages";
+ 
  import { announce } from "../../lib/announce";
  import { useOwnerWindow } from "../../lib/ownerWindow";
 -import { openRemoteEditorUrl, useRemoteCapableEditors, useRemoteOpenState } from "../../remoteOpen";
@@ -69,8 +69,8 @@ index a43ccdd1..7227f2b9 100644
  import { registerCommands } from "../../shortcuts/dispatcher";
  import { shellEnvironment } from "../../state/shell";
  import { useAtomCommand } from "../../state/use-atom-command";
-@@ -58,7 +62,7 @@ export function useOpenFavoriteEditorShortcut({
- }) {
+@@ -59,7 +63,7 @@ export function useOpenFavoriteEditorShortcut({
+   const m = useMessages();
    const openInEditorMutation = useAtomCommand(shellEnvironment.openInEditor, "open in editor");
    const remote = useRemoteOpenState(environmentId);
 -  const remoteCapableEditors = useRemoteCapableEditors();
@@ -78,9 +78,9 @@ index a43ccdd1..7227f2b9 100644
    // Matches the picker: remote editors run on the viewing machine.
    const [preferredEditor] = usePreferredEditor(
      remote.mode === "local-exec" ? availableEditors : remoteCapableEditors,
-@@ -81,7 +85,7 @@ export function useOpenFavoriteEditorShortcut({
+@@ -82,7 +86,7 @@ export function useOpenFavoriteEditorShortcut({
        event.preventDefault();
-       const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+       const label = editorLabelForPlatform(preferredEditor, navigator.platform, m);
        if (remote.mode === "remote-links") {
 -        const url = buildRemoteOpenUrl({
 +        const url = buildRemoteEditorUrl({
@@ -88,7 +88,7 @@ index a43ccdd1..7227f2b9 100644
            ...remote.host,
            absolutePath: openInCwd,
 diff --git a/apps/web/src/fileContextMenu.ts b/apps/web/src/fileContextMenu.ts
-index cbebbd40..892d0b7e 100644
+index 02c29450..83fc7100 100644
 --- a/apps/web/src/fileContextMenu.ts
 +++ b/apps/web/src/fileContextMenu.ts
 @@ -1,6 +1,5 @@
@@ -115,7 +115,7 @@ index cbebbd40..892d0b7e 100644
    const mode = environmentId !== null && remoteOpen.isResolved ? remoteOpen.state.mode : null;
    // Shell actions run on the server host, which is the viewer's machine only in local-exec.
    const canOperateHost = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
-@@ -163,7 +163,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
+@@ -166,7 +166,7 @@ export function useFileContextMenu(environmentId: EnvironmentId | null) {
      if (action !== "open" && !reveal && !capabilities.editorIds.includes(editor)) return;
  
      if (remoteHost !== null) {
