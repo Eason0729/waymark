@@ -60,6 +60,9 @@ pub enum Error {
     ChallengeUnavailable,
     AuthenticationFailed,
     AuthenticationLimit,
+    TotpLimit {
+        retry_after_seconds: u64,
+    },
     AdministratorRequired,
     ReturnUrlInvalid,
     TokenInvalid,
@@ -174,6 +177,7 @@ impl Error {
             Self::ChallengeUnavailable => "challenge_unavailable",
             Self::AuthenticationFailed => "authentication_failed",
             Self::AuthenticationLimit => "authentication_limit",
+            Self::TotpLimit { .. } => "totp_limit",
             Self::AdministratorRequired => "administrator_required",
             Self::ReturnUrlInvalid => "return_url_invalid",
             Self::TokenInvalid => "token_invalid",
@@ -322,9 +326,10 @@ impl Error {
             Self::HostnameUsed | Self::LabelUsed | Self::LabelUsedByCore => Kind::AlreadyExists,
             Self::ConnectionReplaced => Kind::Aborted,
             Self::InstallationUnavailable => Kind::Gone,
-            Self::AuthenticationLimit | Self::InstallationLimit | Self::TemporarilyUnavailable => {
-                Kind::ResourceExhausted
-            }
+            Self::AuthenticationLimit
+            | Self::TotpLimit { .. }
+            | Self::InstallationLimit
+            | Self::TemporarilyUnavailable => Kind::ResourceExhausted,
             Self::ServiceStopped
             | Self::ConnectionClosed
             | Self::CallCancelled

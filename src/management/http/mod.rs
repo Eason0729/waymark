@@ -47,7 +47,16 @@ impl IntoResponse for Error {
                 details,
             },
         };
-        (status(self.kind()), Json(error)).into_response()
+        let mut response = (status(self.kind()), Json(error)).into_response();
+        if let Error::TotpLimit {
+            retry_after_seconds,
+        } = self
+        {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, retry_after_seconds.into());
+        }
+        response
     }
 }
 pub(crate) fn status(kind: Kind) -> StatusCode {

@@ -2,6 +2,7 @@
 mod encryption;
 mod passwords;
 mod second_factor;
+mod totp_backoff;
 pub(crate) use passwords::Passwords;
 pub(crate) use second_factor::*;
 
@@ -23,6 +24,7 @@ pub(crate) struct Authentication {
     pub policy: AuthenticationPolicy,
     pub key: EncryptionKey,
     pub passwords: Passwords,
+    pub totp_backoff: totp_backoff::TotpBackoff,
 }
 
 impl Authentication {
@@ -32,6 +34,7 @@ impl Authentication {
             passwords: Passwords::new(policy.password_workers).await?,
             policy,
             key,
+            totp_backoff: Default::default(),
         })
     }
 }

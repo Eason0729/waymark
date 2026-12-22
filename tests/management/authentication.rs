@@ -252,6 +252,49 @@ async fn totp_consumption_and_recovery_code_races_are_single_use() {
     assert_ne!(a.is_ok(), b.is_ok());
 }
 #[tokio::test]
+async fn wrong_totp_codes_delay_every_challenge_but_not_recovery_codes() {
+    let f = Fixture::new().await;
+    let codes = f.enable_totp().await;
+    let recovery = codes["codes"][0]["code"].as_str().unwrap();
+    let mut errors = Vec::new();
+    // Failures past the free ones only lengthen the delay, so a slow run still reaches it.
+    for _ in 0..3 {
+        let pending = f.s.sign_in("admin", &f.password, None).await.unwrap();
+        for _ in 0..5 {
+            let result =
+                f.s.complete_login_challenge(
+                    pending.challenge_id(),
+                    pending.challenge_token(),
+                    Some("wrong!"),
+                    None,
+                )
+                .await;
+            errors.push(result.err().unwrap());
+        }
+    }
+    assert!(
+        errors[..11]
+            .iter()
+            .all(|e| *e == Error::AuthenticationFailed)
+    );
+    let limited = errors
+        .into_iter()
+        .find(|e| matches!(e, Error::TotpLimit { .. }))
+        .expect("a delay");
+    let response = axum::response::IntoResponse::into_response(limited);
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(response.headers().contains_key(header::RETRY_AFTER));
+    let pending = f.s.sign_in("admin", &f.password, None).await.unwrap();
+    f.s.complete_login_challenge(
+        pending.challenge_id(),
+        pending.challenge_token(),
+        None,
+        Some(recovery),
+    )
+    .await
+    .unwrap();
+}
+#[tokio::test]
 async fn factor_changes_preserve_current_sessions() {
     let f = Fixture::new().await;
     let codes = f.enable_totp().await;

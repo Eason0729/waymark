@@ -10,6 +10,7 @@ use crate::management::{
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use tokio::time::Instant;
 
 const TOTP_STEP_SECONDS: i64 = 30;
 
@@ -75,7 +76,8 @@ pub(crate) async fn accept_totp_step(
 }
 
 /// Verify the account's second factor: nothing without MFA, otherwise exactly one TOTP code or
-/// unused recovery code. A successful factor is consumed; a failed one changes nothing.
+/// unused recovery code. A successful factor is consumed; a wrong TOTP code counts toward the
+/// backoff.
 pub(crate) async fn verify_second_factor(
     tx: &Tx,
     account: &Account,
@@ -90,7 +92,14 @@ pub(crate) async fn verify_second_factor(
             let secret = authentication
                 .key
                 .unseal(&totp_context(&account.user_id), sealed_secret)?;
-            accept_totp_step(tx, account, &secret, account.totp_digits, code, at).await
+            let backoff = &authentication.totp_backoff;
+            backoff.check(Instant::now())?;
+            let accepted =
+                accept_totp_step(tx, account, &secret, account.totp_digits, code, at).await;
+            if accepted == Err(Error::AuthenticationFailed) {
+                backoff.record_failure(Instant::now());
+            }
+            accepted
         }
         (Some(_), None, Some(code)) => {
             let hash = authentication.key.keyed_digest(code.as_bytes());
