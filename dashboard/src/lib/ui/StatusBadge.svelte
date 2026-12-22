@@ -6,7 +6,7 @@
 	const tones: Record<Tone, string> = {
 		neutral: 'bg-muted text-muted-foreground',
 		positive: 'bg-success-soft text-success font-medium',
-		pending: 'bg-primary-soft text-primary font-medium'
+		pending: 'bg-primary-soft text-primary-text font-medium'
 	};
 </script>
 

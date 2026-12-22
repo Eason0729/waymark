@@ -33,7 +33,7 @@
 	const navLinkBase =
 		'flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors duration-150 max-md:size-11 max-md:justify-center max-md:p-0 max-md:[&_svg]:size-5';
 	const navLinkInactive = 'text-muted-foreground hover:bg-interactive-hover hover:text-foreground';
-	const navLinkActive = 'bg-primary-soft font-medium text-primary';
+	const navLinkActive = 'bg-primary-soft font-medium text-primary-text';
 </script>
 
 <header

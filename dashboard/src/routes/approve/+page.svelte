@@ -91,7 +91,7 @@
 <svelte:head><title>Approve installation · Waymark</title></svelte:head>
 <main id="main">
 	<section class={approvalShellClass}>
-		<a class="mb-4 inline-block text-[13px] text-muted-foreground hover:text-primary" href="/">
+		<a class="mb-4 inline-block text-[13px] text-muted-foreground hover:text-primary-text" href="/">
 			← Dashboard
 		</a>
 		<div class={approvalCardClass} aria-busy={loading}>
