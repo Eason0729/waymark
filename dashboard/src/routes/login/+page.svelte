@@ -91,9 +91,9 @@
 					: '';
 			const login =
 				sameHost && decodeURIComponent(target.pathname).replace(/\/+$/, '') === '/login';
+			const development = import.meta.env.DEV && target.origin === page.url.origin;
 			if (
-				target.protocol === 'https:' &&
-				!target.port &&
+				(development || (target.protocol === 'https:' && !target.port)) &&
 				!target.username &&
 				!target.password &&
 				(sameHost || dnsLabel.test(siblingLabel)) &&
