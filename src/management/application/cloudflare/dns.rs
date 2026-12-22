@@ -8,12 +8,12 @@ use super::*;
 enum RecordAction<'a> {
     /// The proxied CNAME to the tunnel exists.
     Keep,
-    /// Replace the CNAME record with this ID.
+    /// Replace the tunnel CNAME record with this ID.
     Replace(&'a str),
     Create,
 }
 
-/// Waymark only writes CNAME records; any other record at the hostname is not its own.
+/// Waymark only writes CNAMEs to tunnels; any other record at the hostname is not its own.
 fn record_action<'a>(
     records: &'a [DnsRecord],
     hostname: &str,
@@ -23,10 +23,19 @@ fn record_action<'a>(
         Some(dns) if is_tunnel_record(dns, hostname, target) && dns.proxied == Some(true) => {
             Ok(RecordAction::Keep)
         }
-        Some(dns) => Ok(RecordAction::Replace(&dns.id)),
+        Some(dns) if targets_any_tunnel(dns) => Ok(RecordAction::Replace(&dns.id)),
         None if records.is_empty() => Ok(RecordAction::Create),
-        None => Err(Error::DnsRecordConflict),
+        _ => Err(Error::DnsRecordConflict),
     }
+}
+
+fn targets_any_tunnel(record: &DnsRecord) -> bool {
+    record.content.as_ref().is_some_and(|content| {
+        content
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".cfargotunnel.com")
+    })
 }
 
 /// A CNAME from `hostname` to the tunnel's DNS target.
@@ -113,16 +122,18 @@ mod tests {
     }
 
     #[test]
-    fn publishing_keeps_replaces_or_creates_only_a_cname() {
+    fn publishing_keeps_replaces_or_creates_only_a_tunnel_cname() {
         let ours = record("r1", "CNAME", "T1.cfargotunnel.com.", true);
         let unproxied = record("r1", "CNAME", TARGET, false);
         let other_tunnel = record("r1", "CNAME", "t2.cfargotunnel.com", true);
+        let other_provider = record("r1", "CNAME", "pages.example.net", true);
         let address = record("r2", "A", "192.0.2.1", true);
         let cases = [
             (vec![], Ok(RecordAction::Create)),
             (vec![ours], Ok(RecordAction::Keep)),
             (vec![unproxied], Ok(RecordAction::Replace("r1"))),
             (vec![other_tunnel], Ok(RecordAction::Replace("r1"))),
+            (vec![other_provider], Err(Error::DnsRecordConflict)),
             (vec![address], Err(Error::DnsRecordConflict)),
         ];
         for (records, expected) in &cases {
