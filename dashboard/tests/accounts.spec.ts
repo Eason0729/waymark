@@ -134,6 +134,19 @@ test('administrators enroll users, manage access, and reset credentials', async 
 	expect((await api(page, `/web/users/${user.id}`, 'DELETE')).status).toBe(403);
 });
 
+test('saving access keeps a change another administrator made', async ({ page }) => {
+	const user = await enroll(page, 'shared-user');
+	await page.goto(`/users/${user.id}`);
+	const access = page.getByRole('form', { name: 'Access', exact: true });
+	await access.getByLabel('Disabled', { exact: true }).check();
+	const path = `/web/users/${user.id}`;
+	expect((await api(page, path, 'PATCH', { admin: true })).status).toBe(200);
+	await access.getByRole('button', { name: 'Save access' }).click();
+	await expect(access.getByRole('status')).toHaveText('Change saved.');
+	await expect(access.getByLabel('Administrator', { exact: true })).toBeChecked();
+	expect((await api(page, path)).data).toMatchObject({ admin: true, disabled: true });
+});
+
 test('password changes clear the form and replace the sign-in password', async ({ page }) => {
 	await enroll(page, 'password-user');
 	await switchUser(page, 'password-user');

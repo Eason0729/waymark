@@ -45,19 +45,23 @@
 	// svelte-ignore state_referenced_locally
 	const id = user.id;
 	const self = $derived(me.data?.id === id);
-	// svelte-ignore state_referenced_locally
-	let admin = $state(user.admin);
-	// svelte-ignore state_referenced_locally
-	let disabled = $state(user.disabled);
+	let admin = $derived(user.admin);
+	let disabled = $derived(user.disabled);
 	let password = $state('');
 	let confirming = $state(false);
 	const lastAdministratorHint = 'Keep at least one enabled administrator.';
 
 	async function saveAccess() {
+		// Another administrator may have changed the other field since this page loaded.
+		const changes = {
+			...(admin !== user.admin && { admin }),
+			...(disabled !== user.disabled && { disabled })
+		};
+		if (Object.keys(changes).length === 0) return;
 		const saved = result(
 			await api.PATCH('/web/users/{user_id}', {
 				params: { path: { user_id: id }, header: csrf },
-				body: { admin, disabled }
+				body: changes
 			})
 		);
 		queryClient.setQueryData(queryKeys.user(id), saved);
