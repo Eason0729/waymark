@@ -126,6 +126,8 @@ fn code_server(state: &Path, socket: PathBuf) -> io::Result<Program> {
         "600".into(),
         "--auth".into(),
         "none".into(),
+        // A proxied loopback page would share the origin of the unauthenticated code-server.
+        "--disable-proxy".into(),
         "--disable-telemetry".into(),
         "--disable-update-check".into(),
     ];
