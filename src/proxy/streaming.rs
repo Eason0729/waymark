@@ -264,6 +264,7 @@ impl StreamGate {
         resume_by: &mut Option<Instant>,
         cancel: &CancellationToken,
     ) -> ControlFlow<AuthorizationError> {
+        let started = Instant::now();
         let deadline = *resume_by;
         let result = tokio::select! {
             biased;
@@ -278,6 +279,22 @@ impl StreamGate {
             }
             result = self.cache.authenticate(&reauthentication.token, cancel) => result,
         };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        if elapsed_ms >= 50 {
+            tracing::debug!(
+                label = %reauthentication.label,
+                elapsed_ms,
+                ok = result.is_ok(),
+                "Slow stream reauthentication"
+            );
+        } else {
+            tracing::trace!(
+                label = %reauthentication.label,
+                elapsed_ms,
+                ok = result.is_ok(),
+                "Stream reauthenticated"
+            );
+        }
         if matches!(result, Err(AuthenticationError::Unavailable))
             && self.connection_changed(connection)
         {

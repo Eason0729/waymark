@@ -69,14 +69,22 @@ impl BackendConnector for DockerBackend {
 
 /// Connect to one backend address, giving up after two seconds.
 async fn connect(address: &SocketAddr) -> io::Result<TcpStream> {
-    tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(address))
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(address))
         .await
         .unwrap_or_else(|_| {
             Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Docker backend connection timed out",
             ))
-        })
+        });
+    tracing::debug!(
+        %address,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        ok = result.is_ok(),
+        "Opened Docker backend connection"
+    );
+    result
 }
 
 #[allow(clippy::too_many_lines, clippy::excessive_nesting)]

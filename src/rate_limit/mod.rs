@@ -6,7 +6,7 @@ pub use rate_limits::{
     Budget, RateLimitConfig, RateLimitError, RateLimiter, RequestPermit, SsoLimiter, Traffic,
     UnclassifiedPermit,
 };
-pub use streaming::{ScheduledBody, ScheduledIo};
+pub use streaming::{BodyTiming, ScheduledBody, ScheduledIo};
 
 use axum::extract::ConnectInfo;
 use http::Request;

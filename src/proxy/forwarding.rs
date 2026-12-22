@@ -2,12 +2,14 @@ use std::{
     pin::Pin,
     sync::{
         Arc, RwLock,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     task::{Context, Poll},
+    time::Instant,
 };
 
 use crate::protocol::{ErrorCode, OperationError, User, validation};
+use crate::rate_limit::BodyTiming;
 use axum::body::Body;
 use futures_util::future::BoxFuture;
 use http::{HeaderMap, Request, Response, StatusCode, header};
@@ -229,6 +231,114 @@ fn set_forwarded_user(headers: &mut HeaderMap, user: Option<&User>) {
     );
 }
 
+/// Per-request timing collected for `GuardedBody` when `debug` logging is active.
+#[derive(Default)]
+struct GateTiming {
+    gate_pauses: AtomicU64,
+    gate_wait_us: AtomicU64,
+    first_frame_us: AtomicU64,
+    last_frame_us: AtomicU64,
+    max_gap_us: AtomicU64,
+}
+
+impl GateTiming {
+    fn record_frame(&self, started: Instant, previous: &mut Option<Instant>) {
+        let now = Instant::now();
+        let since_start = now.saturating_duration_since(started).as_micros() as u64;
+        let _ = self.first_frame_us.compare_exchange(
+            0,
+            since_start.max(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        self.last_frame_us.store(since_start, Ordering::Relaxed);
+        if let Some(prev) = previous.replace(now) {
+            let gap = now.saturating_duration_since(prev).as_micros() as u64;
+            self.max_gap_us.fetch_max(gap, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Optional per-request timing summary emitted at `debug` level.
+struct ForwardTrace {
+    started: Instant,
+    method: http::Method,
+    host: String,
+    path: String,
+    content_length: Option<u64>,
+    instance: String,
+    body: Arc<BodyTiming>,
+    gate: Arc<GateTiming>,
+}
+
+impl ForwardTrace {
+    fn start(request: &Request<Body>, forwarding: &Forwarding, backend: &Backend) -> Option<Self> {
+        if !tracing::enabled!(tracing::Level::DEBUG) {
+            return None;
+        }
+        let content_length = request
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        let trace = Self {
+            started: Instant::now(),
+            method: request.method().clone(),
+            host: forwarding.hostname.clone(),
+            path: request.uri().path().to_owned(),
+            content_length,
+            instance: backend.instance_id.clone(),
+            body: Arc::new(BodyTiming::default()),
+            gate: Arc::new(GateTiming::default()),
+        };
+        tracing::debug!(
+            method = %trace.method,
+            host = %trace.host,
+            path = %trace.path,
+            content_length = ?trace.content_length,
+            instance = %trace.instance,
+            "Forwarding request"
+        );
+        Some(trace)
+    }
+
+    fn log_result(&self, status: Option<StatusCode>) {
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let req_bytes = self.body.bytes.load(Ordering::Relaxed);
+        let req_frames = self.body.frames.load(Ordering::Relaxed);
+        let inner_waits = self.body.inner_waits.load(Ordering::Relaxed);
+        let inner_wait_ms = self.body.inner_wait_us.load(Ordering::Relaxed) / 1000;
+        let sched_waits = self.body.sched_waits.load(Ordering::Relaxed);
+        let sched_wait_ms = self.body.sched_wait_us.load(Ordering::Relaxed) / 1000;
+        let gate_pauses = self.gate.gate_pauses.load(Ordering::Relaxed);
+        let gate_wait_ms = self.gate.gate_wait_us.load(Ordering::Relaxed) / 1000;
+        let first_frame_ms = self.gate.first_frame_us.load(Ordering::Relaxed) / 1000;
+        let last_frame_ms = self.gate.last_frame_us.load(Ordering::Relaxed) / 1000;
+        let max_gap_ms = self.gate.max_gap_us.load(Ordering::Relaxed) / 1000;
+        tracing::debug!(
+            method = %self.method,
+            host = %self.host,
+            path = %self.path,
+            instance = %self.instance,
+            status = ?status.map(|s| s.as_u16()),
+            content_length = ?self.content_length,
+            elapsed_ms,
+            req_bytes,
+            req_frames,
+            first_frame_ms,
+            last_frame_ms,
+            max_gap_ms,
+            inner_waits,
+            inner_wait_ms,
+            sched_waits,
+            sched_wait_ms,
+            gate_pauses,
+            gate_wait_ms,
+            "Forwarded exchange response headers"
+        );
+    }
+}
+
 /// Forward one exchange to a backend of this route.
 /// Private exchanges wait for authorization before and after the upstream call.
 pub(crate) async fn forward(
@@ -247,21 +357,43 @@ pub(crate) async fn forward(
     };
     let gate = authorization.as_ref().map(|a| a.gate.clone());
     wait_for_authorization(gate.as_ref()).await?;
+    let trace = ForwardTrace::start(&request, &forwarding, &backend);
     let upgrade = is_websocket_upgrade(&request);
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut request));
     rewrite_for_backend(&mut request, &forwarding, upgrade, user);
+    let body_timing = trace.as_ref().map(|t| t.body.clone());
+    let gate_timing = trace.as_ref().map(|t| (t.started, t.gate.clone()));
     let request = request.map(|body| {
-        Body::new(GuardedBody::new(
-            crate::rate_limit::ScheduledBody::ingress(body, permit.clone()),
-            backend.cancel.clone(),
-            gate.clone(),
-            None,
-        ))
+        Body::new(
+            GuardedBody::new(
+                crate::rate_limit::ScheduledBody::ingress(body, permit.clone())
+                    .with_timing(body_timing),
+                backend.cancel.clone(),
+                gate.clone(),
+                None,
+            )
+            .with_timing(gate_timing),
+        )
     });
     let mut upstream = match send_to_backend(&backend, request, gate.as_ref()).await {
-        Ok(upstream) => upstream,
-        Err(Failure::Authorization(error)) => return Err(error),
-        Err(Failure::Response(response)) => return Ok(*response),
+        Ok(upstream) => {
+            if let Some(trace) = &trace {
+                trace.log_result(Some(upstream.status()));
+            }
+            upstream
+        }
+        Err(Failure::Authorization(error)) => {
+            if let Some(trace) = &trace {
+                trace.log_result(None);
+            }
+            return Err(error);
+        }
+        Err(Failure::Response(response)) => {
+            if let Some(trace) = &trace {
+                trace.log_result(Some(response.status()));
+            }
+            return Ok(*response);
+        }
     };
     wait_for_authorization(gate.as_ref()).await?;
     if upstream.status() == StatusCode::SWITCHING_PROTOCOLS {
@@ -461,6 +593,9 @@ struct GuardedBody<B> {
     waiting: Option<BoxFuture<'static, ()>>,
     ended: bool,
     _authorization: Option<StreamAuthorization>,
+    timing: Option<(Instant, Arc<GateTiming>)>,
+    last_frame: Option<Instant>,
+    gate_paused: Option<Instant>,
 }
 
 impl<B> GuardedBody<B> {
@@ -477,7 +612,35 @@ impl<B> GuardedBody<B> {
             waiting: None,
             ended: false,
             _authorization: authorization,
+            timing: None,
+            last_frame: None,
+            gate_paused: None,
         }
+    }
+
+    fn with_timing(mut self, timing: Option<(Instant, Arc<GateTiming>)>) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    fn record_gate_open(&mut self) {
+        if let Some(paused) = self.gate_paused.take()
+            && let Some((_, timing)) = &self.timing
+        {
+            timing
+                .gate_wait_us
+                .fetch_add(paused.elapsed().as_micros() as u64, Ordering::Relaxed);
+        }
+    }
+
+    fn record_gate_pause(&mut self) {
+        if let Some((_, timing)) = &self.timing
+            && self.gate_paused.is_none()
+        {
+            self.gate_paused = Some(Instant::now());
+            timing.gate_pauses.fetch_add(1, Ordering::Relaxed);
+        }
+        tracing::trace!("GuardedBody paused by stream authorization gate");
     }
 }
 
@@ -507,9 +670,17 @@ where
             .into())));
         }
         let frame = if let Some(gate) = &this.gate {
-            match std::task::ready!(gate.poll_when_open(cx, &mut this.waiting, |cx| {
+            let mut inner_polled = false;
+            let result = gate.poll_when_open(cx, &mut this.waiting, |cx| {
+                inner_polled = true;
                 this.inner.as_mut().poll_frame(cx)
-            })) {
+            });
+            if inner_polled {
+                this.record_gate_open();
+            } else if result.is_pending() {
+                this.record_gate_pause();
+            }
+            match std::task::ready!(result) {
                 Ok(frame) => frame,
                 Err(error) => {
                     this.ended = true;
@@ -519,6 +690,9 @@ where
         } else {
             std::task::ready!(this.inner.as_mut().poll_frame(cx))
         };
+        if let Some((started, timing)) = &this.timing {
+            timing.record_frame(*started, &mut this.last_frame);
+        }
         this.ended = !matches!(frame, Some(Ok(_)));
         Poll::Ready(frame.map(|r| r.map_err(Into::into)))
     }
