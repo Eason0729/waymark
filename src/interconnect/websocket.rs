@@ -216,7 +216,8 @@ pub async fn dial(
         Some(tokio_tungstenite::Connector::Plain)
     };
     let (socket, response) =
-        tokio_tungstenite::connect_async_tls_with_config(request, Some(config()), false, connector)
+        // Disable Nagle so small HTTP/2 HEADERS/DATA frames do not stall waiting for ACKs.
+        tokio_tungstenite::connect_async_tls_with_config(request, Some(config()), true, connector)
             .await?;
     if response
         .headers()
@@ -245,4 +246,57 @@ pub async fn dial(
         return Err(DialError::CoreAuthenticationFailed);
     }
     Ok(WebSocketIo::new(socket))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+
+    const TEST_SECRET: &str = "installation-secret";
+
+    #[allow(clippy::result_large_err)]
+    fn handshake_response(req: &Request, mut res: Response) -> Result<Response, ErrorResponse> {
+        let challenge = req
+            .headers()
+            .get(core_authentication::CHALLENGE_HEADER)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let proof = core_authentication::proof(TEST_SECRET, challenge);
+        res.headers_mut().insert(
+            "sec-websocket-protocol",
+            http::HeaderValue::from_static(SUBPROTOCOL),
+        );
+        res.headers_mut()
+            .insert(VERSION_HEADER, http::HeaderValue::from_static(VERSION));
+        res.headers_mut().insert(
+            core_authentication::PROOF_HEADER,
+            http::HeaderValue::from_str(&proof).unwrap(),
+        );
+        Ok(res)
+    }
+
+    #[tokio::test]
+    async fn dial_disables_nagle() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let _ws = tokio_tungstenite::accept_hdr_async(stream, handshake_response)
+                .await
+                .unwrap();
+        });
+
+        let io = dial(&format!("ws://{addr}{PATH}"), "access-token", TEST_SECRET)
+            .await
+            .unwrap();
+        let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = io.socket.get_ref() else {
+            panic!("expected plain TCP stream for loopback ws://");
+        };
+        assert!(tcp.nodelay().unwrap());
+        drop(io);
+        server.await.unwrap();
+    }
 }
