@@ -253,6 +253,36 @@ func TestTunnelProtocolUsesHTTP2WithoutFallback(t *testing.T) {
 	}
 }
 
+func TestGuardedLogWriterFiltersAndStopsOnClose(t *testing.T) {
+	type record struct {
+		level uint32
+		text  string
+	}
+	var records []record
+	writer := &guardedLogWriter{
+		emit: func(level uint32, message []byte) {
+			records = append(records, record{level: level, text: string(message)})
+		},
+	}
+	logger := zerolog.New(writer).Level(toZerologLevel(logInfo))
+	logger.Debug().Msg("hidden-debug")
+	logger.Info().Msg("visible-info")
+	logger.Warn().Msg("visible-warn")
+	logger.Error().Msg("visible-error")
+	writer.close()
+	logger.Error().Msg("after-close")
+
+	if len(records) != 3 {
+		t.Fatalf("got %d log records (%v), want 3", len(records), records)
+	}
+	if records[0].level != logInfo || records[1].level != logWarn || records[2].level != logError {
+		t.Fatalf("unexpected log levels: %v", records)
+	}
+	if toZerologLevel(logInfo+1) != zerolog.Disabled {
+		t.Fatal("levels above info must stay disabled")
+	}
+}
+
 func TestHTTP2WebsocketOverUnixOrigin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -144,6 +144,45 @@ unsafe extern "C" fn status(context: usize, native: u32, detail: u32) {
     }
 }
 
+unsafe extern "C" fn log_message(
+    _context: usize,
+    level: u32,
+    message: *const std::ffi::c_char,
+    len: usize,
+) {
+    if std::panic::catch_unwind(|| {
+        if message.is_null() || len == 0 {
+            return;
+        }
+        // SAFETY: Go allocates a temporary C buffer of `len` bytes valid for the callback duration.
+        let bytes = unsafe { std::slice::from_raw_parts(message.cast::<u8>(), len) };
+        let text = String::from_utf8_lossy(bytes);
+        match level {
+            sys::WM_LOG_ERROR => tracing::error!(target: "cloudflared::connector", "{text}"),
+            sys::WM_LOG_WARN => tracing::warn!(target: "cloudflared::connector", "{text}"),
+            sys::WM_LOG_INFO => tracing::info!(target: "cloudflared::connector", "{text}"),
+            _ => (),
+        }
+    })
+    .is_err()
+    {
+        std::process::abort();
+    }
+}
+
+/// Cap embedded `cloudflared` logs at `info`: upstream `debug` dumps raw HTTP headers including cookies.
+fn connector_log_level() -> u32 {
+    if tracing::enabled!(target: "cloudflared::connector", tracing::Level::INFO) {
+        sys::WM_LOG_INFO
+    } else if tracing::enabled!(target: "cloudflared::connector", tracing::Level::WARN) {
+        sys::WM_LOG_WARN
+    } else if tracing::enabled!(target: "cloudflared::connector", tracing::Level::ERROR) {
+        sys::WM_LOG_ERROR
+    } else {
+        sys::WM_LOG_OFF
+    }
+}
+
 fn native_result(code: i32) -> Result<(), ConnectorError> {
     if code == sys::WM_OK as i32 {
         Ok(())
@@ -198,6 +237,7 @@ impl Connector {
             })
             .map_err(|e| ConnectorError::Worker(e.to_string()))?;
         let mut handle = 0;
+        let max_log_level = connector_log_level();
         // SAFETY: Both strings remain allocated during start, which copies them.
         // The Go implementation does not modify these input buffers. Callback data
         // is owned by the already running completion thread until wait returns.
@@ -206,6 +246,8 @@ impl Connector {
                 token.as_ptr().cast_mut(),
                 service.as_ptr().cast_mut(),
                 Some(status),
+                Some(log_message),
+                max_log_level,
                 context,
                 &mut handle,
             )

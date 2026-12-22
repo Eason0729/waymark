@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
@@ -80,14 +81,80 @@ func parseConfig(token, service string) (connectorConfig, error) {
 	return connectorConfig{credentials: tunnelToken.Credentials(), service: service}, nil
 }
 
+const (
+	logOff uint32 = iota
+	logError
+	logWarn
+	logInfo
+)
+
+type logFunc func(level uint32, message []byte)
+
+type guardedLogWriter struct {
+	mu     sync.RWMutex
+	closed bool
+	emit   logFunc
+}
+
+func (w *guardedLogWriter) Write(p []byte) (int, error) {
+	return w.WriteLevel(zerolog.InfoLevel, p)
+}
+
+func (w *guardedLogWriter) WriteLevel(level zerolog.Level, p []byte) (int, error) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	if !w.closed && w.emit != nil {
+		w.emit(mapZerologLevel(level), bytes.TrimRight(p, "\r\n"))
+	}
+	return len(p), nil
+}
+
+func (w *guardedLogWriter) close() {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+}
+
+func mapZerologLevel(level zerolog.Level) uint32 {
+	switch level {
+	case zerolog.ErrorLevel, zerolog.FatalLevel, zerolog.PanicLevel:
+		return logError
+	case zerolog.WarnLevel:
+		return logWarn
+	default:
+		return logInfo
+	}
+}
+
+// Cap at info: upstream cloudflared logs raw HTTP request headers (including cookies) at debug.
+func toZerologLevel(maxLevel uint32) zerolog.Level {
+	switch maxLevel {
+	case logError:
+		return zerolog.ErrorLevel
+	case logWarn:
+		return zerolog.WarnLevel
+	case logInfo:
+		return zerolog.InfoLevel
+	default:
+		return zerolog.Disabled
+	}
+}
+
 // runConnector uses the daemon API, without CLI signal handlers, metrics listeners or updates.
-func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc) error {
+func runConnector(parent context.Context, cfg connectorConfig, notify statusFunc, emitLog logFunc, maxLogLevel uint32) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	if ctx.Err() != nil {
 		return nil
 	}
-	log := zerolog.Nop()
+	var log zerolog.Logger
+	if emitLog != nil && maxLogLevel != logOff {
+		writer := &guardedLogWriter{emit: emitLog}
+		defer writer.close()
+		log = zerolog.New(writer).Level(toZerologLevel(maxLogLevel))
+	} else {
+		log = zerolog.Nop()
+	}
 	observer := connection.NewObserver(&log)
 	// The committed observer patch adds Close so callback storage can be released safely.
 	defer observer.Close()
