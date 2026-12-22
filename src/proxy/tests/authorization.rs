@@ -259,6 +259,18 @@ async fn cookie_rules_forward_the_signed_in_user_and_strip_forged_identity() {
             "-|-|-|-",
         ),
         (
+            Authorization::OptionalAdmin,
+            user("root", true),
+            COOKIE,
+            "root|true|-|-",
+        ),
+        (
+            Authorization::OptionalAdmin,
+            user("alice", false),
+            COOKIE,
+            "-|-|-|-",
+        ),
+        (
             Authorization::Public,
             user("alice", false),
             COOKIE,
@@ -1355,6 +1367,43 @@ async fn optional_user_stream_ends_after_cookie_revocation() {
     drop(response);
     f.shutdown().await;
     upstream.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn optional_admin_stream_ends_after_demotion_and_stays_open_for_other_users() {
+    for admin in [true, false] {
+        let (upstream, sender) = sse().await;
+        let f = Fixture::new(
+            Api::user("alice", admin),
+            upstream.backend(),
+            Authorization::OptionalAdmin,
+            "/",
+        );
+        sender
+            .send(Ok(bytes::Bytes::from_static(b"first")))
+            .await
+            .unwrap();
+        let mut response = f.proxy.handle(request("/events", COOKIE)).await;
+        response.body_mut().frame().await.unwrap().unwrap();
+        f.api.set(Ok(user("alice", false)));
+        f.outlive_cache().await;
+        // Lets the reauthentication monitor, if any, finish before the next frame.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sender
+            .send(Ok(bytes::Bytes::from_static(b"second")))
+            .await
+            .unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(1), response.body_mut().frame())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.is_err(), admin);
+        // An anonymous stream is not reauthenticated.
+        assert_eq!(f.api.calls(), if admin { 2 } else { 1 });
+        drop(response);
+        f.shutdown().await;
+        upstream.shutdown().await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

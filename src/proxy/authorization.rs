@@ -18,6 +18,7 @@ pub enum Authorization {
     Admin,
     NamedUser(String),
     OptionalUser,
+    OptionalAdmin,
     Mcp,
     McpAdmin,
     McpUser(String),
@@ -30,6 +31,7 @@ impl std::str::FromStr for Authorization {
             "user" => Self::User,
             "admin" => Self::Admin,
             "optional-user" => Self::OptionalUser,
+            "optional-admin" => Self::OptionalAdmin,
             "mcp" => Self::Mcp,
             "mcp:admin" => Self::McpAdmin,
             _ => {
@@ -53,6 +55,7 @@ impl std::fmt::Display for Authorization {
             Self::Admin => f.write_str("admin"),
             Self::NamedUser(name) => write!(f, "user:{name}"),
             Self::OptionalUser => f.write_str("optional-user"),
+            Self::OptionalAdmin => f.write_str("optional-admin"),
             Self::Mcp => f.write_str("mcp"),
             Self::McpAdmin => f.write_str("mcp:admin"),
             Self::McpUser(name) => write!(f, "mcp:user:{name}"),
@@ -131,7 +134,9 @@ impl Authorization {
             _ if *self == Self::Public => return Decision::Anonymous,
             Credential::Malformed => return Decision::Deny(AuthorizationError::Malformed),
             Credential::Unavailable => return Decision::Deny(AuthorizationError::Unavailable),
-            Credential::Absent | Credential::Invalid if *self == Self::OptionalUser => {
+            Credential::Absent | Credential::Invalid
+                if matches!(self, Self::OptionalUser | Self::OptionalAdmin) =>
+            {
                 return Decision::Anonymous;
             }
             Credential::Absent | Credential::Invalid => {
@@ -153,7 +158,7 @@ impl Authorization {
         let allowed = match self {
             Self::Public | Self::OptionalUser => true,
             Self::User => user.is_some(),
-            Self::Admin => user.is_some_and(|u| u.admin),
+            Self::Admin | Self::OptionalAdmin => user.is_some_and(|u| u.admin),
             Self::NamedUser(n) => user.is_some_and(|u| u.name == *n),
             Self::Mcp => mcp.is_some(),
             Self::McpAdmin => mcp.flatten().is_some_and(|u| u.admin),
@@ -161,6 +166,8 @@ impl Authorization {
         };
         if allowed {
             Decision::Allow { user }
+        } else if *self == Self::OptionalAdmin {
+            Decision::Anonymous
         } else {
             Decision::Deny(AuthorizationError::Denied)
         }
@@ -399,6 +406,34 @@ mod tests {
                 Credential::Unavailable,
                 Decision::Deny(Unavailable),
             ),
+            // optional-admin: anyone but a signed-in administrator is anonymous.
+            (Authorization::OptionalAdmin, As(&root), allow(&root)),
+            (
+                Authorization::OptionalAdmin,
+                As(&alice),
+                Decision::Anonymous,
+            ),
+            (
+                Authorization::OptionalAdmin,
+                As(&root_token),
+                Decision::Anonymous,
+            ),
+            (Authorization::OptionalAdmin, Absent, Decision::Anonymous),
+            (
+                Authorization::OptionalAdmin,
+                Credential::Invalid,
+                Decision::Anonymous,
+            ),
+            (
+                Authorization::OptionalAdmin,
+                Credential::Malformed,
+                Decision::Deny(Malformed),
+            ),
+            (
+                Authorization::OptionalAdmin,
+                Credential::Unavailable,
+                Decision::Deny(Unavailable),
+            ),
             // mcp: an MCP bearer token covering this service address.
             (Authorization::Mcp, As(&token), allow(&token)),
             (Authorization::Mcp, As(&alice_token), allow(&alice_token)),
@@ -457,6 +492,7 @@ mod tests {
             "admin",
             "user:bob",
             "optional-user",
+            "optional-admin",
             "mcp",
             "mcp:admin",
             "mcp:user:bob",

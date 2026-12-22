@@ -408,16 +408,16 @@ impl Proxy {
         let permit = permit
             .classify(traffic)
             .map_err(|e| Box::new(e.response()))?;
-        let user = match route.rule().decide(credential, &route.label) {
-            Decision::Anonymous => None,
-            Decision::Allow { user } => user.cloned(),
+        let (allowed, user) = match route.rule().decide(credential, &route.label) {
+            Decision::Anonymous => (false, None),
+            Decision::Allow { user } => (true, user.cloned()),
             Decision::Deny(error) => {
                 return Err(Box::new(self.denied(route, request_uri, page_load, error)));
             }
         };
-        // An admitted, authenticated request stays authorized only while its token does.
+        // A request allowed by its identity stays authorized only while its token does.
         let stream = match (token, result) {
-            (Ok(Some(token)), Some(Ok(authentication))) => {
+            (Ok(Some(token)), Some(Ok(authentication))) if allowed => {
                 let reauthentication = Reauthentication {
                     rule: route.rule().clone(),
                     label: route.label.clone(),

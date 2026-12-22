@@ -44,6 +44,7 @@ Invalid labels reject the route.
 | `admin` | Require that user to be an administrator. |
 | `user:<name>` | Require the named user; administrator status does not override it. |
 | `optional-user` | Authenticate a presented cookie; absent or invalid credentials permit anonymous access. |
+| `optional-admin` | Authenticated admin presented cookie; absent or invalid credentials permit anonymous access. |
 | `mcp` | Require an authenticated MCP bearer token covering this service address. |
 | `mcp:admin` | Also require the approving user to be an administrator. |
 | `mcp:user:<name>` | Also require the approving user to match the name. |

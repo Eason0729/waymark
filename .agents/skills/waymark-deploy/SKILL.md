@@ -49,6 +49,7 @@ With zone `example.com`, this serves `https://app.example.com`.
 | `admin` | An administrator. |
 | `user:<name>` | Only the named user. |
 | `optional-user` | Authenticate a presented cookie; anonymous access is allowed. |
+| `optional-admin` | Authenticate an administrator's cookie; everyone else, including other signed-in users, is anonymous. |
 | `mcp` | MCP bearer token covering this service address. |
 | `mcp:admin` | MCP token approved by an administrator. |
 | `mcp:user:<name>` | MCP token approved by the named user. |
