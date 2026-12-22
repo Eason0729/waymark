@@ -18,8 +18,6 @@
 	import TotpSettings from './TotpSettings.svelte';
 
 	let password = $state('');
-	// A changed password restarts the authenticator forms.
-	let credentialVersion = $state(0);
 	const me = createQuery(() => meQuery());
 	const security = createQuery(() => securityQuery());
 
@@ -31,7 +29,6 @@
 			})
 		);
 		password = '';
-		credentialVersion += 1;
 	}
 </script>
 
@@ -55,9 +52,7 @@
 				>
 					<NewPasswordField id="new-password" bind:value={password} />
 				</AccountForm>
-				{#key credentialVersion}
-					<TotpSettings security={security.data} />
-				{/key}
+				<TotpSettings security={security.data} />
 			</div>
 			{#if me.data && !me.data.admin}
 				<ApprovalsCard />

@@ -147,6 +147,18 @@ test('saving access keeps a change another administrator made', async ({ page })
 	expect((await api(page, path)).data).toMatchObject({ admin: true, disabled: true });
 });
 
+test('a password change keeps unsaved recovery codes on the page', async ({ page }) => {
+	await enroll(page, 'recovery-user');
+	await switchUser(page, 'recovery-user');
+	const { codes } = await enableTotp(page);
+	const form = page.getByRole('form', { name: 'Password', exact: true });
+	await form.getByLabel('New password', { exact: true }).fill('The new private password!');
+	await proof(form, userPassword, codes[0]);
+	await form.getByRole('button', { name: 'Change password' }).click();
+	await expect(form.getByRole('status')).toContainText('Password changed');
+	expect(await page.locator('.recovery-codes code').allTextContents()).toEqual(codes);
+});
+
 test('password changes clear the form and replace the sign-in password', async ({ page }) => {
 	await enroll(page, 'password-user');
 	await switchUser(page, 'password-user');
