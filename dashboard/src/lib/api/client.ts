@@ -41,6 +41,7 @@ export const api = createClient<paths>({
 	}
 });
 
+/** An error body that is not JSON arrives as a string, despite its type. */
 export function result<T>(value: {
 	data?: T;
 	error?: components['schemas']['ErrorResponse'];
@@ -49,9 +50,9 @@ export function result<T>(value: {
 	if (!value.response.ok) {
 		throw new ApiError(
 			value.response.status,
-			value.error?.error.code ?? 'request_failed',
+			value.error?.error?.code ?? 'request_failed',
 			value.response.headers.get('retry-after'),
-			value.error?.error.details
+			value.error?.error?.details
 		);
 	}
 	return value.data as T;
