@@ -8,6 +8,7 @@
 	import Button from '#lib/ui/Button.svelte';
 	import ErrorMessage from '#lib/ui/ErrorMessage.svelte';
 	import Logo from '#lib/ui/Logo.svelte';
+	import TrailMap from './TrailMap.svelte';
 	import {
 		buttonClasses,
 		formLinksClass,
@@ -121,7 +122,8 @@
 
 <svelte:head><title>Sign in · Waymark</title></svelte:head>
 <main id="main">
-	<div class="backdrop relative isolate flex min-h-svh items-center overflow-hidden">
+	<div class="map relative isolate flex min-h-svh items-center overflow-hidden">
+		<TrailMap />
 		<section class="m-auto w-full max-w-[420px] px-4 py-6 lg:ml-[8vw]">
 			<div
 				class="{panelClass} border border-border p-8 shadow-[0_16px_48px_#0000001f] max-md:px-5 max-md:py-6"
@@ -221,24 +223,8 @@
 </main>
 
 <style>
-	.backdrop {
-		background:
-			radial-gradient(circle at 85% 50%, var(--primary-soft), transparent 60%), var(--background);
-	}
-	/* Honeycomb lines, fading out toward the card. */
-	.backdrop::before {
-		content: '';
-		position: absolute;
-		inset: 0;
-		z-index: -1;
-		background: var(--hexagon);
-		mask-image:
-			url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='41.57' height='72' viewBox='0 0 41.57 72'%3E%3Cpath d='M20.79 0L41.57 12V36L20.79 48L0 36V12ZM20.79 48V72' fill='none' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E"),
-			linear-gradient(to right, transparent 20%, black 75%);
-		mask-size:
-			41.57px 72px,
-			100% 100%;
-		mask-repeat: repeat, no-repeat;
-		mask-composite: intersect;
+	/* Reserved scrollbar space would leave a blank strip beside the map. */
+	:global(:root:has(#main > .map)) {
+		scrollbar-gutter: auto;
 	}
 </style>

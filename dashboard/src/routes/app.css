@@ -22,7 +22,8 @@
 	--success-soft: #22c55e26;
 	--ring: #f4521447;
 	--interactive-hover: #1818180e;
-	--hexagon: #ec5b2b4d;
+	--contour: #ec5b2b47;
+	--terrain: #ec5b2b07;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -42,7 +43,8 @@
 		--success: #4ade80;
 		--ring: #be3c0761;
 		--interactive-hover: #eeeeee17;
-		--hexagon: #ec5b2b40;
+		--contour: #ec5b2b3d;
+		--terrain: #ec5b2b0a;
 	}
 }
 
@@ -67,7 +69,6 @@
 	--color-success-soft: var(--success-soft);
 	--color-ring: var(--ring);
 	--color-interactive-hover: var(--interactive-hover);
-	--color-hexagon: var(--hexagon);
 }
 
 @layer base {
